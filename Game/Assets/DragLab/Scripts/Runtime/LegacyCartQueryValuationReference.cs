@@ -133,7 +133,7 @@ namespace DragLab.Runtime
                     string stockError=LegacyValidateVehicleListings(profile,catalog);if(stockError!=null)return stockError;
                     string economyError = PaidEconomy.ValidateState(profile); if (economyError != null) return economyError;
                     string careerError = CareerProgression.Validate(profile); if (careerError != null) return careerError;
-                    string businessError=GarageBusiness.Validate(profile);if(businessError!=null)return businessError;
+                    string businessError=LegacyCartQueryBusinessReference.Validate(profile);if(businessError!=null)return businessError;
                     using (var lookup = OwnershipValidationLookup.Capture(profile.cars, profile.engines, profile.parts))
                     {
                         var identities = new HashSet<string>(); var bindings = new HashSet<string>();

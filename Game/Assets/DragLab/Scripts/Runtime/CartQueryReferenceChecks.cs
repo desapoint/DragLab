@@ -5,6 +5,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
@@ -103,6 +105,7 @@ namespace DragLab.Runtime
                 CartQueryReferenceFeeTraversal(trace);
                 CartQueryReferenceApplyPreview(trace);
                 CartQueryReferenceValuation(trace);
+                CartQueryReferenceBusiness(trace);
                 int openPrerequisites = trace.Text.ToString().Split(new[] { "OPEN|" }, StringSplitOptions.None).Length - 1;
                 trace.Assert(openPrerequisites == 0,
                     "every required authored-topology fixture/vector resolved without an OPEN skip / remaining=" + openPrerequisites);
@@ -120,6 +123,49 @@ namespace DragLab.Runtime
             }
         }
 
+        /// <summary>Runs only the legacy business characterization and emits the decoded-fixture diagnostic.</summary>
+        public static void RunCartQueryReferenceBusinessDiagnostic()
+        {
+            string folder = CartQueryBusinessDiagnosticFolder();
+            Directory.CreateDirectory(folder);
+            var trace = new Trace((passed, label) => { }, folder, true);
+            trace.Add("S06D2B1L1DR2_BUSINESS_DECODE_DIAGNOSTIC_V1");
+            trace.Add("scope=CartQueryReferenceBusiness-only;oracle=live-vs-independent-frozen-legacy;typed-candidate=NONE;fixture-owner-normalization=NONE");
+            try
+            {
+                CartQueryReferenceBusiness(trace);
+            }
+            catch (Exception error)
+            {
+                trace.Assert(false, "focused business diagnostic completed / " + C0Error(error));
+                trace.Add("RUNNER_EXCEPTION|" + C0Error(error));
+            }
+            finally
+            {
+                File.WriteAllText(Path.Combine(folder, "S06D2B1L1DR2_BUSINESS_DECODE_DIAGNOSTIC.txt"),
+                    trace.Text.ToString().Replace("\r\n", "\n"), new UTF8Encoding(false));
+            }
+            if (trace.Failures != 0)
+                throw new InvalidOperationException("Focused business diagnostic had " + trace.Failures.ToString(CultureInfo.InvariantCulture) +
+                    " failing assertion(s); see " + folder);
+        }
+
+        static string CartQueryBusinessDiagnosticFolder()
+        {
+            string[] arguments = Environment.GetCommandLineArgs();
+            const string flag = "-draglabR2BusinessDiagnosticReportFolder";
+            for (int i = 0; i + 1 < arguments.Length; i++)
+                if (string.Equals(arguments[i], flag, StringComparison.Ordinal))
+                {
+                    if (string.IsNullOrWhiteSpace(arguments[i + 1]))
+                        throw new ArgumentException("The business diagnostic report folder argument is empty.", flag);
+                    return arguments[i + 1];
+                }
+            string projectRoot = Directory.GetParent(Directory.GetParent(Application.dataPath).FullName).FullName;
+            string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+            return Path.Combine(projectRoot, "reports", "save-refactor", "S06D2B1L1DR2", "business-diagnostic-" + stamp);
+        }
+
         static void CartQueryReferenceSourceHashes(Trace trace)
         {
             string root = Path.Combine(Application.dataPath, "DragLab", "Scripts");
@@ -131,6 +177,7 @@ namespace DragLab.Runtime
                 "Runtime/LegacyCartPreviewOracle.cs", "Runtime/LegacyC1CartApplyReference.cs",
                 "Runtime/LegacyMechanicalCatalogReference.cs", "Runtime/LegacyScopedSupplyReference.cs",
                 "Runtime/LegacyCartQueryReference.cs", "Runtime/LegacyCartQueryValuationReference.cs",
+                "Runtime/LegacyCartQueryBusinessReference.cs",
                 "Runtime/CartPreviewCharacterizationFixtures.cs", "Runtime/CartPreviewLiteralTestClone.cs",
                 "Runtime/CartApplyReferenceChecks.cs", "Runtime/OrderedCartApplyChecks.cs",
                 "Runtime/CartQueryReferenceChecks.cs", "../Editor/CartPreviewCharacterizationVerification.cs"
@@ -1550,6 +1597,535 @@ namespace DragLab.Runtime
             trace.Assert(CanonicalGraphEquivalent(fixture.Live, fixture.Frozen, fixture.Baseline, trace, "valuation-invalid-policy") &&
                 C0CatalogIndexSnapshot(fixture.Live.catalog) == C0CatalogIndexSnapshot(fixture.Frozen.catalog),
                 "invalid-policy quote validation side effects match on isolated profiles");
+        }
+
+        static void CartQueryReferenceBusiness(Trace trace)
+        {
+            var source = CartQueryBusinessAssignedProfile(trace, "business-assigned-valid");
+            if (source == null) return;
+            string carId = source.business.jobs[0].carId;
+            var baselineCase = CartQueryReferenceBuildCase(trace, "business-valid-assigned-hash", source, carId, null);
+            if (baselineCase == null) return;
+            CartQueryBusinessMatchCase(trace, "business-valid-assigned-hash", baselineCase.Fixture, true);
+            CartQueryBusinessValidateCase(trace, "business-valid-assigned-hash", baselineCase.Fixture, null);
+
+            var ordinaryDecoded = CartQueryBusinessFixture(trace, source, carId, "business-ordinary-assignment-decoded-negative-control");
+            if (ordinaryDecoded != null)
+            {
+                foreach (var profile in new[] { ordinaryDecoded.Live, ordinaryDecoded.Frozen })
+                {
+                    var job = CartQueryBusinessJobs(profile)[0];
+                    job.snapshot = (job.snapshot ?? string.Empty) + "-forced-hash-miss";
+                    job.snapshotJson = "\n" + job.snapshotJson;
+                }
+                CartQueryBusinessHashMissControl(trace, "business-ordinary-assignment-decoded-negative-control", ordinaryDecoded);
+                var ordinaryLiveCar = CartQueryBusinessCar(ordinaryDecoded.Live, carId);
+                var ordinaryFrozenCar = CartQueryBusinessCar(ordinaryDecoded.Frozen, carId);
+                bool ordinaryDecodedFalse = !SnapshotEquality.Serialized(CartQueryBusinessJobs(ordinaryDecoded.Live)[0].snapshotJson,
+                        CartQueryBusinessContents(ordinaryDecoded.Live, ordinaryLiveCar)) &&
+                    !SnapshotEquality.Serialized(CartQueryBusinessJobs(ordinaryDecoded.Frozen)[0].snapshotJson,
+                        CartQueryBusinessContents(ordinaryDecoded.Frozen, ordinaryFrozenCar));
+                trace.Assert(ordinaryDecodedFalse,
+                    "ordinary assigned fixture remains a negative decoded-fallback control on independent live/frozen graphs");
+                CartQueryBusinessMatchCase(trace, "business-ordinary-assignment-decoded-negative-control", ordinaryDecoded, false);
+                CartQueryBusinessValidateCase(trace, "business-ordinary-assignment-decoded-negative-control",
+                    ordinaryDecoded, "Invalid/dangling garage reservation.");
+            }
+
+            var latent = CartQueryBusinessFixture(trace, source, carId, "business-hash-first-malformed-latent");
+            if (latent != null)
+            {
+                CartQueryBusinessMutateJobs(latent, job => job.snapshotJson = "{");
+                CartQueryBusinessMatchCase(trace, "business-hash-first-malformed-latent", latent, true);
+                CartQueryBusinessValidateCase(trace, "business-hash-first-malformed-latent", latent, null);
+            }
+
+            var exactText = CartQueryBusinessFixture(trace, source, carId, "business-hash-miss-exact-text");
+            if (exactText != null)
+            {
+                CartQueryBusinessMutateJobs(exactText, job => job.snapshot = (job.snapshot ?? "") + "-forced-hash-miss");
+                CartQueryBusinessHashMissControl(trace, "business-hash-miss-exact-text", exactText);
+                bool exactPayload = JsonUtility.ToJson(CartQueryBusinessContents(exactText.Live,
+                        CartQueryBusinessCar(exactText.Live, carId))) == CartQueryBusinessJobs(exactText.Live)[0].snapshotJson &&
+                    JsonUtility.ToJson(CartQueryBusinessContents(exactText.Frozen,
+                        CartQueryBusinessCar(exactText.Frozen, carId))) == CartQueryBusinessJobs(exactText.Frozen)[0].snapshotJson;
+                trace.Assert(exactPayload, "business exact-text fixture's current contents serialize byte-for-byte to assigned snapshotJson before fallback call");
+                CartQueryBusinessMatchCase(trace, "business-hash-miss-exact-text", exactText, true);
+                CartQueryBusinessValidateCase(trace, "business-hash-miss-exact-text", exactText, null);
+            }
+
+            var decodedSource = CartQueryBusinessAssignedDecodedProfile(trace, "business-decoded-tolerance");
+            if (decodedSource != null)
+            {
+                string decodedCarId = decodedSource.business.jobs[0].carId;
+                var fourUlp = CartQueryBusinessFixture(trace, decodedSource, decodedCarId, "business-decoded-four-ulp");
+                if (fourUlp != null) CartQueryBusinessToleranceCase(trace, fourUlp, 4, true, "business-decoded-four-ulp");
+                var fiveUlp = CartQueryBusinessFixture(trace, decodedSource, decodedCarId, "business-decoded-five-ulp-mismatch");
+                if (fiveUlp != null) CartQueryBusinessToleranceCase(trace, fiveUlp, 5, false, "business-decoded-five-ulp-mismatch");
+            }
+            else
+            {
+                trace.Add("OPEN|business-decoded-tolerance|no authored assigned-car fixture with independently verified decoded contents");
+                trace.Assert(false, "decoded fallback/tolerance uses an authored assigned fixture with a clean independent decode baseline");
+            }
+
+            var malformed = CartQueryBusinessFixture(trace, source, carId, "business-hash-miss-malformed-payload");
+            if (malformed != null)
+            {
+                CartQueryBusinessMutateJobs(malformed, job =>
+                { job.snapshot = (job.snapshot ?? "") + "-forced-hash-miss"; job.snapshotJson = "{"; });
+                CartQueryReferenceCall expectedDecode = CartQueryReferenceInvoke(() => JsonUtility.FromJson<ReservedBuildSnapshot>("{"));
+                CartQueryBusinessMatchErrorCase(trace, "business-hash-miss-malformed-payload", malformed, expectedDecode.Error);
+                CartQueryBusinessValidateErrorCase(trace, "business-hash-miss-malformed-payload", malformed, expectedDecode.Error);
+            }
+
+            var badMetadata = CartQueryBusinessFixture(trace, source, carId, "business-metadata-before-match");
+            if (badMetadata != null)
+            {
+                CartQueryBusinessMutateJobs(badMetadata, job => { job.engineId = null; job.snapshot = "forced-hash-miss"; job.snapshotJson = "{"; });
+                CartQueryBusinessValidateCase(trace, "business-metadata-before-match", badMetadata, "Invalid/dangling garage reservation.");
+            }
+
+            var invalidState = CartQueryBusinessFixture(trace, source, carId, "business-invalid-state");
+            if (invalidState != null)
+            {
+                invalidState.Live.business.version = 2;
+                invalidState.Frozen.business.version = 2;
+                CartQueryBusinessValidateCase(trace, "business-invalid-state", invalidState, "Invalid business state.");
+            }
+
+            var receiptOnValidHash = CartQueryBusinessFixture(trace, source, carId, "business-receipt-after-hash-match");
+            if (receiptOnValidHash != null)
+            {
+                CartQueryBusinessMutateJobs(receiptOnValidHash, job => job.snapshotJson = "{");
+                foreach (var profile in new[] { receiptOnValidHash.Live, receiptOnValidHash.Frozen })
+                    profile.economyReceipts.Add(new EconomyReceipt { id = CartQueryBusinessJobs(profile)[0].id });
+                CartQueryBusinessMatchCase(trace, "business-receipt-after-hash-match", receiptOnValidHash, true);
+                CartQueryBusinessValidateCase(trace, "business-receipt-after-hash-match", receiptOnValidHash,
+                    "Invalid/dangling garage reservation.");
+            }
+
+            var receiptOrder = CartQueryBusinessFixture(trace, source, carId, "business-receipt-after-decoded-match");
+            if (receiptOrder != null)
+            {
+                CartQueryBusinessMutateJobs(receiptOrder, job =>
+                { job.snapshot = (job.snapshot ?? "") + "-forced-hash-miss"; job.snapshotJson = "{"; });
+                foreach (var profile in new[] { receiptOrder.Live, receiptOrder.Frozen })
+                    profile.economyReceipts.Add(new EconomyReceipt { id = CartQueryBusinessJobs(profile)[0].id });
+                var expectedDecode = CartQueryReferenceInvoke(() => JsonUtility.FromJson<ReservedBuildSnapshot>("{"));
+                CartQueryBusinessMatchErrorCase(trace, "business-receipt-after-match", receiptOrder, expectedDecode.Error);
+                CartQueryBusinessValidateErrorCase(trace, "business-receipt-after-match", receiptOrder, expectedDecode.Error);
+            }
+        }
+
+        static PlayerProfile CartQueryBusinessAssignedProfile(Trace trace, string label)
+        {
+            try
+            {
+                CartPreviewCharacterizationFixtures.CreateNormalized(out var profile, out var carId,
+                    CartQueryReferenceSeed + 0x31u);
+                var policy = GarageBusiness.DefaultPolicy();
+                if (policy.offers == null || !policy.offers.Any(offer => offer != null && offer.id == "photo-session"))
+                    throw new InvalidOperationException("The authored photo-session offer is unavailable.");
+                GarageBusiness.Assign(profile, policy, carId, "photo-session", CartPreviewCharacterizationFixtures.FixedNowTicks);
+                bool shape = profile.business?.jobs?.Count == 1 && profile.business.jobs[0] != null &&
+                    profile.cars.Single(car => car.instanceId == carId).garageJobId == profile.business.jobs[0].id &&
+                    profile.business.jobs[0].carId == carId &&
+                    profile.business.jobs[0].engineId == profile.cars.Single(car => car.instanceId == carId).engineAssemblyId &&
+                    profile.business.jobs[0].partIds != null;
+                trace.Assert(shape, label + " fixture is one actual GarageBusiness.Assign job with matching car/engine/part metadata");
+                return shape ? profile : null;
+            }
+            catch (Exception error)
+            {
+                trace.Add("OPEN|" + label + "|actual authored assigned-job fixture unavailable / " + C0Error(error));
+                trace.Assert(false, label + " actual assigned-job fixture is available");
+                return null;
+            }
+        }
+
+        static PlayerProfile CartQueryBusinessAssignedDecodedProfile(Trace trace, string label)
+        {
+            try
+            {
+                CartPreviewCharacterizationFixtures.CreateNormalized(out var profile, out var starterCarId,
+                    CartQueryReferenceSeed + 0x32u);
+                var sourceCar = CartQueryBusinessCar(profile, starterCarId);
+                if (sourceCar == null) throw new InvalidOperationException("The actual normalized starter car is missing.");
+                var authoredAwd = profile.catalog.Spec(sourceCar.vehicleId)?.awd;
+                if (authoredAwd == null) throw new InvalidOperationException("The actual starter model has no authored AWD calibration value.");
+                if (sourceCar.tune.awdConfigured)
+                    throw new InvalidOperationException("The bounded decoded-fallback setup requires the starter's inactive AWD tune slot.");
+                CartQueryBusinessPrepareDecodedContents(trace, profile, sourceCar, authoredAwd, label);
+                string sourceValidation = MechanicsOwnership.Validate(profile, profile.catalog);
+                if (sourceValidation != null) throw new InvalidOperationException("Authored AWD diagnostic setup is not a valid profile: " + sourceValidation);
+                var policy = GarageBusiness.DefaultPolicy();
+                GarageBusiness.Assign(profile, policy, starterCarId, "photo-session", CartPreviewCharacterizationFixtures.FixedNowTicks);
+                var car = CartQueryBusinessCar(profile, starterCarId);
+                var job = profile.business.jobs.Single(item => item.carId == starterCarId);
+                var contents = CartQueryBusinessContents(profile, car);
+                string json = job.snapshotJson;
+                bool independentDecodedBaseline = SnapshotEquality.Serialized("\n" + json, contents);
+                trace.Assert(independentDecodedBaseline,
+                    "business decoded-fallback fixture's authored contents equal independently decoded bounded contents before mutation / " + label);
+                if (!independentDecodedBaseline)
+                {
+                    var decoded = JsonUtility.FromJson<ReservedBuildSnapshot>(json);
+                    if (decoded == null)
+                        trace.Add("DECODED_BASELINE_DIFF|" + label + "|decoded snapshot is null");
+                    else
+                    {
+                        var authoredFields = FlattenNormalization(contents);
+                        var decodedFields = FlattenNormalization(decoded);
+                        var differences = NormalizationDiff(authoredFields, decodedFields);
+                        trace.Add("DECODED_BASELINE_DIFF|" + label + "|fieldPaths=" + differences.Count.ToString(CultureInfo.InvariantCulture));
+                        foreach (string difference in differences)
+                            trace.Add("DECODED_BASELINE_FIELD|" + label + "|" + difference);
+                    }
+                    throw new InvalidOperationException("The independently decoded contents do not equal the real fixture; refusing to normalize the owner.");
+                }
+                return profile;
+            }
+            catch (Exception error)
+            {
+                trace.Add("OPEN|" + label + "|could not build a real roundtrip-compatible assigned fixture without owner normalization / " + C0Error(error));
+                trace.Assert(false, label + " decoded fallback fixture has an independently verified clean source baseline");
+                return null;
+            }
+        }
+
+        static void CartQueryBusinessPrepareDecodedContents(Trace trace, PlayerProfile profile, OwnedCar car,
+            AwdSpec authoredAwd, string label)
+        {
+            if (car.tune.awd != null)
+                throw new InvalidOperationException("The bounded decoded-fallback setup requires the inactive AWD slot to be null before its authored copy.");
+            var before = CartQueryBusinessContents(profile, car);
+            var beforeFields = FlattenNormalization(before);
+            PartInstance[] parts = before.parts;
+            if (parts == null) throw new InvalidOperationException("The actual assigned car has no installed part snapshot.");
+            var originalPartRefs = (PartInstance[])parts.Clone();
+            var originalArrays = new EngineElement[parts.Length][];
+            var originalMembers = new EngineElement[parts.Length][];
+            var originalConditions = new ComponentCondition[parts.Length];
+            var originalPartIds = new string[parts.Length];
+            var originalPartDefinitionIds = new string[parts.Length];
+            var originalStorageIds = new string[parts.Length];
+            var originalMemberDefinitionIds = new string[parts.Length][];
+            var originalTune = car.tune;
+            var expectedPaths = new HashSet<string>(StringComparer.Ordinal);
+            expectedPaths.Add("$.tune.awd");
+            foreach (var authoredField in FlattenNormalization(authoredAwd))
+                expectedPaths.Add("$.tune.awd" + authoredField.Key.Substring(1));
+
+            for (int i = 0; i < parts.Length; i++)
+            {
+                PartInstance part = parts[i] ?? throw new InvalidOperationException("An actual installed part row is null.");
+                originalPartIds[i] = part.instanceId;
+                originalPartDefinitionIds[i] = part.definitionId;
+                originalStorageIds[i] = part.storageId;
+                originalConditions[i] = part.condition;
+                originalArrays[i] = part.condition?.elements;
+                originalMembers[i] = originalArrays[i] == null ? null : (EngineElement[])originalArrays[i].Clone();
+                originalMemberDefinitionIds[i] = originalMembers[i] == null ? null :
+                    originalMembers[i].Select(element => element?.definitionId).ToArray();
+                if (part.storageId == null) expectedPaths.Add("$.parts[" + i.ToString(CultureInfo.InvariantCulture) + "].storageId");
+                if (originalArrays[i] is TireCondition[])
+                    expectedPaths.Add("$.parts[" + i.ToString(CultureInfo.InvariantCulture) + "].condition.elements.$runtimeType");
+                if (originalArrays[i] != null)
+                    for (int j = 0; j < originalArrays[i].Length; j++)
+                        if (originalArrays[i][j] != null && originalArrays[i][j].definitionId == null)
+                            expectedPaths.Add("$.parts[" + i.ToString(CultureInfo.InvariantCulture) + "].condition.elements[" +
+                                j.ToString(CultureInfo.InvariantCulture) + "].definitionId");
+            }
+
+            RuntimeEntropy.IdentityObservation identities = RuntimeEntropy.BeginIdentityObservation(CartQueryIdentityCapacity);
+            try
+            {
+                // These bounded fixture edits only make the existing authored values structurally roundtrip-stable:
+                // null identifiers become empty strings, covariant tire array containers become their declared base
+                // array type while retaining the same real members, and inactive AWD receives the actual authored spec.
+                car.tune.awd = authoredAwd.Copy();
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    PartInstance part = parts[i];
+                    if (part.storageId == null) part.storageId = string.Empty;
+                    EngineElement[] elements = part.condition?.elements;
+                    if (elements is TireCondition[] tires)
+                    {
+                        var declaredArray = new EngineElement[tires.Length];
+                        Array.Copy(tires, declaredArray, tires.Length);
+                        part.condition.elements = declaredArray;
+                    }
+                    elements = part.condition?.elements;
+                    if (elements != null)
+                        foreach (EngineElement element in elements)
+                            if (element != null && element.definitionId == null) element.definitionId = string.Empty;
+                }
+            }
+            finally { identities.Dispose(); }
+
+            var after = CartQueryBusinessContents(profile, car);
+            var afterFields = FlattenNormalization(after);
+            var differences = NormalizationDiff(beforeFields, afterFields);
+            var differencePaths = new HashSet<string>(differences.Select(difference => difference.Split('|')[0].Trim()), StringComparer.Ordinal);
+            bool exactAllowedPaths = differencePaths.SetEquals(expectedPaths) && differences.Count == expectedPaths.Count;
+            bool memberReferences = after.parts != null && after.parts.Length == originalPartRefs.Length;
+            bool unchangedIdentities = memberReferences;
+            bool containerChangesOnly = memberReferences;
+            bool exactNullStringNormalization = memberReferences && ReferenceEquals(car.tune, originalTune);
+            if (memberReferences)
+                for (int i = 0; i < originalPartRefs.Length; i++)
+                {
+                    PartInstance part = after.parts[i];
+                    EngineElement[] elements = part?.condition?.elements;
+                    unchangedIdentities &= ReferenceEquals(part, originalPartRefs[i]) &&
+                        part.instanceId == originalPartIds[i] && part.definitionId == originalPartDefinitionIds[i] &&
+                        ReferenceEquals(part.condition, originalConditions[i]);
+                    exactNullStringNormalization &= (originalStorageIds[i] == null
+                        ? part?.storageId == string.Empty
+                        : string.Equals(part?.storageId, originalStorageIds[i], StringComparison.Ordinal));
+                    if (originalArrays[i] is TireCondition[])
+                    {
+                        containerChangesOnly &= elements != null && elements.GetType() == typeof(EngineElement[]) &&
+                            !ReferenceEquals(elements, originalArrays[i]) && originalMembers[i] != null && elements.Length == originalMembers[i].Length;
+                        if (elements != null && originalMembers[i] != null && elements.Length == originalMembers[i].Length)
+                            for (int j = 0; j < elements.Length; j++)
+                            {
+                                unchangedIdentities &= ReferenceEquals(elements[j], originalMembers[i][j]) &&
+                                    elements[j]?.id == originalMembers[i][j]?.id;
+                                exactNullStringNormalization &= (originalMemberDefinitionIds[i][j] == null
+                                    ? elements[j]?.definitionId == string.Empty
+                                    : string.Equals(elements[j]?.definitionId, originalMemberDefinitionIds[i][j], StringComparison.Ordinal));
+                            }
+                    }
+                    else
+                    {
+                        containerChangesOnly &= ReferenceEquals(elements, originalArrays[i]);
+                        if (elements != null && originalMembers[i] != null && elements.Length == originalMembers[i].Length)
+                            for (int j = 0; j < elements.Length; j++)
+                            {
+                                unchangedIdentities &= ReferenceEquals(elements[j], originalMembers[i][j]) &&
+                                    elements[j]?.id == originalMembers[i][j]?.id;
+                                exactNullStringNormalization &= (originalMemberDefinitionIds[i][j] == null
+                                    ? elements[j]?.definitionId == string.Empty
+                                    : string.Equals(elements[j]?.definitionId, originalMemberDefinitionIds[i][j], StringComparison.Ordinal));
+                            }
+                    }
+                }
+            var authored = FlattenNormalization(authoredAwd);
+            var copied = FlattenNormalization(car.tune.awd);
+            bool awdIsAuthoredCopy = authored.SequenceEqual(copied);
+            bool noGeneratedIds = identities.Count == 0 && identities.Closed && !identities.Overflowed;
+            trace.Add("BUSINESS_DECODE_FIXTURE_DIFF|" + label + "|allowed=" + expectedPaths.Count.ToString(CultureInfo.InvariantCulture) +
+                ";actual=" + differences.Count.ToString(CultureInfo.InvariantCulture) + ";identityEmissions=" + identities.Count.ToString(CultureInfo.InvariantCulture));
+            foreach (string difference in differences) trace.Add("BUSINESS_DECODE_FIXTURE_FIELD|" + label + "|" + difference);
+            trace.Assert(exactAllowedPaths, label + " decoded fixture changes exactly the approved AWD/string/container paths / expected=" +
+                expectedPaths.Count.ToString(CultureInfo.InvariantCulture) + ";actual=" + differences.Count.ToString(CultureInfo.InvariantCulture));
+            trace.Assert(memberReferences && unchangedIdentities && containerChangesOnly && exactNullStringNormalization && awdIsAuthoredCopy && noGeneratedIds,
+                label + " decoded fixture preserves actual installed parts/member references, member order/IDs, and emits no IDs / refs=" +
+                memberReferences + ";ids=" + unchangedIdentities + ";containers=" + containerChangesOnly +
+                ";nullStrings=" + exactNullStringNormalization + ";awd=" + awdIsAuthoredCopy +
+                ";generated=" + identities.Count.ToString(CultureInfo.InvariantCulture));
+        }
+
+        static C0Fixture CartQueryBusinessFixture(Trace trace, PlayerProfile source, string carId, string label)
+            => CartQueryReferenceBuildCase(trace, label, source, carId, null)?.Fixture;
+
+        static void CartQueryBusinessToleranceCase(Trace trace, C0Fixture fixture, int ulps, bool expectedMatch, string label)
+        {
+            string json = CartQueryBusinessJobs(fixture.Live)[0].snapshotJson;
+            bool pairPayloads = string.Equals(CartQueryBusinessJobs(fixture.Frozen)[0].snapshotJson, json, StringComparison.Ordinal) &&
+                string.Equals(CartQueryBusinessJobs(fixture.Frozen)[0].snapshot, CartQueryBusinessJobs(fixture.Live)[0].snapshot, StringComparison.Ordinal);
+            foreach (var job in CartQueryBusinessJobs(fixture.Live)) job.snapshot = (job.snapshot ?? "") + "-forced-hash-miss";
+            foreach (var job in CartQueryBusinessJobs(fixture.Frozen)) job.snapshot = (job.snapshot ?? "") + "-forced-hash-miss";
+            string decodedPayload = "\n" + json;
+            CartQueryBusinessJobs(fixture.Live)[0].snapshotJson = decodedPayload;
+            CartQueryBusinessJobs(fixture.Frozen)[0].snapshotJson = decodedPayload;
+            CartQueryBusinessHashMissControl(trace, label, fixture);
+            var liveCar = CartQueryBusinessCar(fixture.Live, fixture.CarId);
+            var frozenCar = CartQueryBusinessCar(fixture.Frozen, fixture.CarId);
+            double livePrior = liveCar.fluids.oilTemperatureC, frozenPrior = frozenCar.fluids.oilTemperatureC;
+            liveCar.fluids.oilTemperatureC = CQRNextPositiveDouble(livePrior, ulps);
+            frozenCar.fluids.oilTemperatureC = CQRNextPositiveDouble(frozenPrior, ulps);
+            bool equalSource = BitConverter.DoubleToInt64Bits(livePrior) == BitConverter.DoubleToInt64Bits(frozenPrior) &&
+                BitConverter.DoubleToInt64Bits(liveCar.fluids.oilTemperatureC) == BitConverter.DoubleToInt64Bits(frozenCar.fluids.oilTemperatureC);
+            bool exactTextMiss = JsonUtility.ToJson(CartQueryBusinessContents(fixture.Live, liveCar)) != decodedPayload &&
+                JsonUtility.ToJson(CartQueryBusinessContents(fixture.Frozen, frozenCar)) != decodedPayload;
+            bool decodedExpected = SnapshotEquality.Serialized(decodedPayload, CartQueryBusinessContents(fixture.Live, liveCar)) == expectedMatch &&
+                SnapshotEquality.Serialized(decodedPayload, CartQueryBusinessContents(fixture.Frozen, frozenCar)) == expectedMatch;
+            trace.Assert(pairPayloads && equalSource && exactTextMiss && decodedExpected,
+                label + " independent bounded JSON expectation reaches literal " + ulps + " ULP outcome before production/reference calls");
+            var live = CartQueryReferenceInvoke(() => CartQueryInvokeLegacyBusinessMatches(fixture.Live, liveCar, CartQueryBusinessJobs(fixture.Live)[0]));
+            var frozen = CartQueryReferenceInvoke(() => LegacyCartQueryBusinessReference.Matches(fixture.Frozen, frozenCar, CartQueryBusinessJobs(fixture.Frozen)[0]));
+            trace.Assert(CartQueryReferenceResultEqual(live, frozen) && live.Error == null && frozen.Error == null &&
+                live.Value is bool liveValue && frozen.Value is bool frozenValue && liveValue == expectedMatch && frozenValue == expectedMatch,
+                label + " old live and frozen matchers reach the independently expected decoded/tolerance result / expected=" + expectedMatch +
+                ";live=" + live.Text + ";frozen=" + frozen.Text);
+            CartQueryBusinessValidateCase(trace, label, fixture, expectedMatch ? null : "Invalid/dangling garage reservation.");
+        }
+
+        static void CartQueryBusinessMatchCase(Trace trace, string label, C0Fixture fixture, bool expectedMatch)
+        {
+            string liveBefore = SourceSnapshot(fixture.Live), frozenBefore = SourceSnapshot(fixture.Frozen);
+            string liveCatalog = CatalogSnapshot(fixture.Live), frozenCatalog = CatalogSnapshot(fixture.Frozen);
+            string liveIndex = C0CatalogIndexSnapshot(fixture.Live.catalog), frozenIndex = C0CatalogIndexSnapshot(fixture.Frozen.catalog);
+            string liveMarket = C0MarketIndexSnapshot(fixture.Live), frozenMarket = C0MarketIndexSnapshot(fixture.Frozen);
+            object[] liveRefs = C0ProfileReferences(fixture.Live).Concat(CartQueryBusinessReferences(fixture.Live)).ToArray();
+            object[] frozenRefs = C0ProfileReferences(fixture.Frozen).Concat(CartQueryBusinessReferences(fixture.Frozen)).ToArray();
+            var live = CartQueryReferenceInvoke(() => CartQueryInvokeLegacyBusinessMatches(fixture.Live,
+                CartQueryBusinessCar(fixture.Live, fixture.CarId), CartQueryBusinessJobs(fixture.Live)[0]));
+            var frozen = CartQueryReferenceInvoke(() => LegacyCartQueryBusinessReference.Matches(fixture.Frozen,
+                CartQueryBusinessCar(fixture.Frozen, fixture.CarId), CartQueryBusinessJobs(fixture.Frozen)[0]));
+            bool source = SourceSnapshot(fixture.Live) == liveBefore && SourceSnapshot(fixture.Frozen) == frozenBefore &&
+                CatalogSnapshot(fixture.Live) == liveCatalog && CatalogSnapshot(fixture.Frozen) == frozenCatalog &&
+                C0CatalogIndexSnapshot(fixture.Live.catalog) == liveIndex && C0CatalogIndexSnapshot(fixture.Frozen.catalog) == frozenIndex &&
+                C0MarketIndexSnapshot(fixture.Live) == liveMarket && C0MarketIndexSnapshot(fixture.Frozen) == frozenMarket &&
+                C0SameReferences(liveRefs, C0ProfileReferences(fixture.Live).Concat(CartQueryBusinessReferences(fixture.Live)).ToArray()) &&
+                C0SameReferences(frozenRefs, C0ProfileReferences(fixture.Frozen).Concat(CartQueryBusinessReferences(fixture.Frozen)).ToArray());
+            bool noIdentity = live.Identities != null && frozen.Identities != null && live.Identities.Count == 0 &&
+                frozen.Identities.Count == 0 && live.Identities.Closed && frozen.Identities.Closed;
+            trace.Assert(CartQueryReferenceResultEqual(live, frozen) && live.Error == null && frozen.Error == null &&
+                live.Value is bool liveValue && frozen.Value is bool frozenValue && liveValue == expectedMatch && frozenValue == expectedMatch,
+                label + " actual GarageBusiness.Matches and independent frozen Matches have the intended Boolean result / expected=" + expectedMatch +
+                ";live=" + live.Text + ";frozen=" + frozen.Text);
+            trace.Assert(source && noIdentity, label + " Matches preserves owner/catalog/index/reference values and emits no identities / source=" + source +
+                ";identity=" + C0IdentitySummary(live.Identities) + ";" + C0IdentitySummary(frozen.Identities));
+            trace.Add("BUSINESS_MATCH|" + label + "|live=" + live.Text + "|frozen=" + frozen.Text + "|jsonCalls=" +
+                live.JsonCalls + "/" + frozen.JsonCalls + "|sourceUnchanged=" + source + "|identities=" +
+                live.Identities.Count + "/" + frozen.Identities.Count);
+        }
+
+        static void CartQueryBusinessHashMissControl(Trace trace, string label, C0Fixture fixture)
+        {
+            string livePayload = CartQueryBusinessJobs(fixture.Live)[0].snapshotJson;
+            string frozenPayload = CartQueryBusinessJobs(fixture.Frozen)[0].snapshotJson;
+            try
+            {
+                CartQueryBusinessJobs(fixture.Live)[0].snapshotJson = null;
+                CartQueryBusinessJobs(fixture.Frozen)[0].snapshotJson = null;
+                CartQueryBusinessMatchCase(trace, label + ".hash-only-miss", fixture, false);
+            }
+            finally
+            {
+                CartQueryBusinessJobs(fixture.Live)[0].snapshotJson = livePayload;
+                CartQueryBusinessJobs(fixture.Frozen)[0].snapshotJson = frozenPayload;
+            }
+        }
+
+        static void CartQueryBusinessMatchErrorCase(Trace trace, string label, C0Fixture fixture, Exception expectedError)
+        {
+            string liveBefore = SourceSnapshot(fixture.Live), frozenBefore = SourceSnapshot(fixture.Frozen);
+            string liveCatalog = CatalogSnapshot(fixture.Live), frozenCatalog = CatalogSnapshot(fixture.Frozen);
+            string liveIndex = C0CatalogIndexSnapshot(fixture.Live.catalog), frozenIndex = C0CatalogIndexSnapshot(fixture.Frozen.catalog);
+            string liveMarket = C0MarketIndexSnapshot(fixture.Live), frozenMarket = C0MarketIndexSnapshot(fixture.Frozen);
+            object[] liveRefs = C0ProfileReferences(fixture.Live).Concat(CartQueryBusinessReferences(fixture.Live)).ToArray();
+            object[] frozenRefs = C0ProfileReferences(fixture.Frozen).Concat(CartQueryBusinessReferences(fixture.Frozen)).ToArray();
+            var live = CartQueryReferenceInvoke(() => CartQueryInvokeLegacyBusinessMatches(fixture.Live,
+                CartQueryBusinessCar(fixture.Live, fixture.CarId), CartQueryBusinessJobs(fixture.Live)[0]));
+            var frozen = CartQueryReferenceInvoke(() => LegacyCartQueryBusinessReference.Matches(fixture.Frozen,
+                CartQueryBusinessCar(fixture.Frozen, fixture.CarId), CartQueryBusinessJobs(fixture.Frozen)[0]));
+            bool source = SourceSnapshot(fixture.Live) == liveBefore && SourceSnapshot(fixture.Frozen) == frozenBefore &&
+                CatalogSnapshot(fixture.Live) == liveCatalog && CatalogSnapshot(fixture.Frozen) == frozenCatalog &&
+                C0CatalogIndexSnapshot(fixture.Live.catalog) == liveIndex && C0CatalogIndexSnapshot(fixture.Frozen.catalog) == frozenIndex &&
+                C0MarketIndexSnapshot(fixture.Live) == liveMarket && C0MarketIndexSnapshot(fixture.Frozen) == frozenMarket &&
+                C0SameReferences(liveRefs, C0ProfileReferences(fixture.Live).Concat(CartQueryBusinessReferences(fixture.Live)).ToArray()) &&
+                C0SameReferences(frozenRefs, C0ProfileReferences(fixture.Frozen).Concat(CartQueryBusinessReferences(fixture.Frozen)).ToArray());
+            bool noIdentity = live.Identities != null && frozen.Identities != null && live.Identities.Count == 0 &&
+                frozen.Identities.Count == 0 && live.Identities.Closed && frozen.Identities.Closed;
+            trace.Assert(expectedError != null && C0ErrorsEqual(live.Error, expectedError) &&
+                C0ErrorsEqual(frozen.Error, expectedError), label + " Matches exposes the exact independent decoder error before later predicates / expected=" +
+                C0Error(expectedError) + ";live=" + C0Error(live.Error) + ";frozen=" + C0Error(frozen.Error));
+            trace.Assert(source && noIdentity, label + " error path preserves owner/catalog/index/reference values and emits no identities / source=" + source +
+                ";identity=" + C0IdentitySummary(live.Identities) + ";" + C0IdentitySummary(frozen.Identities));
+        }
+
+        static void CartQueryBusinessValidateCase(Trace trace, string label, C0Fixture fixture, string expectedReturn)
+        {
+            CartQueryBusinessRunValidate(trace, label, fixture, expectedReturn, null);
+        }
+
+        static void CartQueryBusinessValidateErrorCase(Trace trace, string label, C0Fixture fixture, Exception expectedError)
+        {
+            CartQueryBusinessRunValidate(trace, label, fixture, null, expectedError);
+        }
+
+        static void CartQueryBusinessRunValidate(Trace trace, string label, C0Fixture fixture,
+            string expectedReturn, Exception expectedError)
+        {
+            string liveBefore = SourceSnapshot(fixture.Live), frozenBefore = SourceSnapshot(fixture.Frozen);
+            string liveCatalog = CatalogSnapshot(fixture.Live), frozenCatalog = CatalogSnapshot(fixture.Frozen);
+            string liveIndex = C0CatalogIndexSnapshot(fixture.Live.catalog), frozenIndex = C0CatalogIndexSnapshot(fixture.Frozen.catalog);
+            string liveMarket = C0MarketIndexSnapshot(fixture.Live), frozenMarket = C0MarketIndexSnapshot(fixture.Frozen);
+            object[] liveRefs = C0ProfileReferences(fixture.Live).Concat(CartQueryBusinessReferences(fixture.Live)).ToArray();
+            object[] frozenRefs = C0ProfileReferences(fixture.Frozen).Concat(CartQueryBusinessReferences(fixture.Frozen)).ToArray();
+            var live = CartQueryReferenceInvoke(() => GarageBusiness.Validate(fixture.Live));
+            var frozen = CartQueryReferenceInvoke(() => LegacyCartQueryBusinessReference.Validate(fixture.Frozen));
+            bool parity = CartQueryReferenceResultEqual(live, frozen);
+            bool expected = expectedError != null
+                ? C0ErrorsEqual(live.Error, expectedError) && C0ErrorsEqual(frozen.Error, expectedError)
+                : live.Error == null && frozen.Error == null && Equals(live.Value, expectedReturn) && Equals(frozen.Value, expectedReturn);
+            bool source = SourceSnapshot(fixture.Live) == liveBefore && SourceSnapshot(fixture.Frozen) == frozenBefore &&
+                CatalogSnapshot(fixture.Live) == liveCatalog && CatalogSnapshot(fixture.Frozen) == frozenCatalog &&
+                C0CatalogIndexSnapshot(fixture.Live.catalog) == liveIndex && C0CatalogIndexSnapshot(fixture.Frozen.catalog) == frozenIndex &&
+                C0MarketIndexSnapshot(fixture.Live) == liveMarket && C0MarketIndexSnapshot(fixture.Frozen) == frozenMarket &&
+                C0SameReferences(liveRefs, C0ProfileReferences(fixture.Live).Concat(CartQueryBusinessReferences(fixture.Live)).ToArray()) &&
+                C0SameReferences(frozenRefs, C0ProfileReferences(fixture.Frozen).Concat(CartQueryBusinessReferences(fixture.Frozen)).ToArray());
+            bool noIdentity = live.Identities != null && frozen.Identities != null && live.Identities.Count == 0 && frozen.Identities.Count == 0 &&
+                live.Identities.Closed && frozen.Identities.Closed;
+            trace.Assert(parity && expected, label + " live/frozen GarageBusiness.Validate matches independently pinned outcome / expected=" +
+                (expectedError == null ? "return:" + (expectedReturn ?? "<null>") : C0Error(expectedError)) +
+                ";live=" + live.Text + ";frozen=" + frozen.Text);
+            trace.Assert(source && noIdentity, label + " read-only validator preserves owner/catalog/index/reference values and emits no identities / source=" + source +
+                ";identity=" + C0IdentitySummary(live.Identities) + ";" + C0IdentitySummary(frozen.Identities));
+            trace.Add("BUSINESS_VALIDATE|" + label + "|live=" + live.Text + "|frozen=" + frozen.Text +
+                "|jsonCalls=" + live.JsonCalls + "/" + frozen.JsonCalls + "|sourceUnchanged=" + source +
+                "|identities=" + live.Identities.Count + "/" + frozen.Identities.Count);
+        }
+
+        static object[] CartQueryBusinessReferences(PlayerProfile profile)
+        {
+            var refs = new List<object> { profile?.business, profile?.business?.jobs, profile?.economyReceipts };
+            if (profile?.business?.jobs != null) foreach (var job in profile.business.jobs)
+            { refs.Add(job); refs.Add(job?.partIds); }
+            if (profile?.economyReceipts != null) foreach (var receipt in profile.economyReceipts) refs.Add(receipt);
+            return refs.ToArray();
+        }
+
+        static List<AssignedGarageJob> CartQueryBusinessJobs(PlayerProfile profile) => profile.business.jobs;
+        static void CartQueryBusinessMutateJobs(C0Fixture fixture, Action<AssignedGarageJob> mutate)
+        {
+            foreach (var profile in new[] { fixture.Live, fixture.Frozen })
+                foreach (var job in CartQueryBusinessJobs(profile)) mutate(job);
+        }
+        static OwnedCar CartQueryBusinessCar(PlayerProfile profile, string carId) => profile.cars.First(car => car.instanceId == carId);
+
+        static bool CartQueryInvokeLegacyBusinessMatches(PlayerProfile profile, OwnedCar car, AssignedGarageJob job)
+        {
+            var method = typeof(GarageBusiness).GetMethod("Matches", BindingFlags.NonPublic | BindingFlags.Static,
+                null, new[] { typeof(PlayerProfile), typeof(OwnedCar), typeof(AssignedGarageJob) }, null);
+            if (method == null) throw new MissingMethodException(typeof(GarageBusiness).FullName, "Matches(PlayerProfile, OwnedCar, AssignedGarageJob)");
+            try { return (bool)method.Invoke(null, new object[] { profile, car, job }); }
+            catch (TargetInvocationException error) when (error.InnerException != null)
+            {
+                ExceptionDispatchInfo.Capture(error.InnerException).Throw();
+                throw;
+            }
+        }
+
+        static ReservedBuildSnapshot CartQueryBusinessContents(PlayerProfile profile, OwnedCar car)
+        {
+            var parts = car.installed.slots.OrderBy(slot => slot.partInstanceId, StringComparer.Ordinal)
+                .Select(slot => profile.parts.Find(part => part.instanceId == slot.partInstanceId)).ToArray();
+            return new ReservedBuildSnapshot { fuel = car.fuel, fluids = car.fluids, tune = car.tune,
+                paint = car.paintHex, parts = parts };
+        }
+
+        static double CQRNextPositiveDouble(double value, int ulps)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value) || value < 0 || ulps < 1)
+                throw new ArgumentOutOfRangeException(nameof(value), "Expected a finite nonnegative source and positive ULP step.");
+            long bits = BitConverter.DoubleToInt64Bits(value);
+            return BitConverter.Int64BitsToDouble(checked(bits + ulps));
         }
 
         sealed class CartQueryInputObservation
