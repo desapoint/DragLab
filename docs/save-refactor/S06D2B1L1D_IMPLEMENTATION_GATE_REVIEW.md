@@ -2,7 +2,9 @@
 
 Status: **R2 reference preparation is committed as `f498dd521c5d26e25a25b810c2760212d1593ed7`. Conditional GO for one dormant four-purpose L1D production checkpoint, contingent on this documentation checkpoint being locally committed and the root-owned final pre-edit source/method freeze passing. HOLD for edits until both conditions are confirmed.** No caller conversion or S06/S07–S14 completion is approved.
 
-## Reviewed frozen documents
+## Historical reviewed frozen documents
+
+These are retained historical method-gate pins. The dated addenda below identify later reviewed contract revisions; they do not retroactively change these frozen review inputs.
 
 | Document | Reviewed SHA-256 |
 |---|---|
@@ -101,6 +103,8 @@ This review is read-only with respect to Game/tools and makes no candidate runti
 ### Bounded default-ledger initialization optimization — 2026-11-04
 
 **Decision: bounded GO to expand the existing `ScopedMarketReadSet.cs` manifest row for one ledger-construction optimization.** The pre-edit file matches SHA-256 `717FE5B0071B2C642DD0C9C9A3B26560FC8DE25EF81403863527AC622F1C8E0A`. In the current path, each default ledger row calls `StockByReference`, whose `SnapshotStock` scans the full market list to build positions and whose `CurrentStock` scans the growing reference-group dictionary. It then calls `ReadSourceStockUnits`, which repeats a linear group lookup. For a cold ledger over N rows this creates quadratic work despite the constructor already iterating each source row in order.
+
+Current reviewed contract pins for this addendum are design `4804AFCD91E0B86906F1A7DC1B957979AB56E46075BF7003CDE2CFF9D0164369`, test design `DA6107950292492FA2D782524986CD7C21E9D4CC8C1BFC205C0B1D777D7F3925`, and implementation manifest `07B64E161B8AEFE6F5B52E8F91E2CE419D074525DC865EB410B681A3DD3225B9`.
 
 Approve only the manifest change: in the nested `ScopedSupplyLedger` constructor, replace the full `StockByReference(stock).IdentityGroup` snapshot request with a narrow reference-group registration; add one private helper in `ScopedMarketReadSet` that reuses/assigns the same reference-keyed group in the existing encounter order; update `ReadSourceStockUnits` to register the group and return the same per-reference overlay value when present or raw source `stock.units` otherwise. Keep the constructor's first `stock.units` read first and keep the explicit `ReadSourceStockUnits` dereference before registration so null-row exceptions stay at the same point. Do not change group equivalence, alias dictionary order, overlay writes, held stock, positions, pricing, public entry points or any other `SnapshotStock`/`CurrentStock` caller. This removes only the unnecessary full snapshot/linear lookup work during default ledger initialization and adds no whole-owner/catalog scan, mirror, or lasting cache.
 
