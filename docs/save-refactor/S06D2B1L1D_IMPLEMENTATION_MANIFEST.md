@@ -12,6 +12,8 @@ The candidate runs synchronously on its owning thread without await/yield, callb
 
 ## Exact source roots and independent oracle mapping
 
+Diagnostic M established a nonserialized tire cache write on the typed sale path. The independently reviewed [tire validation amendment](S06D2B1L1D_TIRE_VALIDATION.md) bounds the additional routing edits and required checks.
+
 | Current source method and route | Source path, inclusive lines | File SHA-256 | Declaration/body SHA-256 | Candidate treatment and independent reference |
 |---|---|---|---|---|
 | `PartCart.Total(PlayerProfile,string,IEnumerable<PartCartLine>,ValuationPolicy,long,bool,bool)` — TotalOnly and Combined.Total | `Domain/PartCart.cs:46–92` | `D6A78BB5038234B0FDE0B0AD6DED505FCB628E07289DFCD2C1EF25BAB9038C05` | `5DA1B447B53182DFA20CACA02A1ADE4F77F325B86D5C6CDA4AB8F45E38DD5889` | Keep public body unchanged. Candidate copies its branch/read order into the typed Total evaluator, sharing authoritative C1 rules only at reached branches. Oracle: `LegacyCartQueryReference.TotalWithClock`. |
