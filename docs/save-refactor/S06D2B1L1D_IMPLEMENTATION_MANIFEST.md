@@ -209,3 +209,14 @@ The query projection may compute the legacy post-Apply cart-clear predicate from
 3. The independent legacy query, valuation, and business references pass the complete liveness set before production edits, including reservation import/hash/text/fallback branches, copied `GarageBusiness.Validate`/JSON match behavior, sale validation tolerance, clock timing, error order, catalog proof-cache bypass, and actual physical probe branches.
 4. Every requested physical route proves concrete `hasInstalledParts=true`, non-null actual installed component sequence and no authored resource/default-part fallback; source stays unchanged.
 5. One complete implementation checkpoint receives independent source/call-closure review, full mode matrix, static no-JSON/no-copy checks, Unity compile/runtime gates, final source/oracle hash checks and root-owned local commit. No caller activation occurs in this checkpoint.
+
+## Existing fitted hardware at the simulation boundary
+
+Luna-high approved a query-local guard for requested Current and Proposed inspections. The guard runs after authored build resolution and before `CarInspection.PrepareCar`. The shared simulation initializes fresh members and wet-clutch oil on its private parts. Existing fitted records must provide that data before the simulation runs.
+
+- Reject a nonempty concrete binding to a missing part. A chassis with absent categories or zero bindings still uses its actual concrete fitted sequence.
+- Require the exact member count for modeled fitted hardware, including four tire conditions. Check each member's registered category, fault and condition using the existing typed rules. Preserve the existing wrong-type error.
+- Require a captured wet-clutch fluid record at version 1 and within authored capacity. Zero oil remains valid.
+- Leave the existing creation behavior for virtual purchases in the operation's working set. Keep raw Apply, Total, Fee and the shared simulation outside this guard.
+
+Record a malformed-state rejection at `PhysicalResolve` with no partial inspection outputs. The pre-guard historical/tire evidence remains separate from verification of this boundary. The final source review, full matrix and player build are still required.
