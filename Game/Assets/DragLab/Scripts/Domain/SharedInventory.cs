@@ -107,12 +107,22 @@ namespace DragLab.Domain.Mechanics
         public static string Validate(PlayerProfile p,HashSet<string> identities)
             =>Validate(p,identities,false);
         internal static string Validate(PlayerProfile p,HashSet<string> identities,bool tolerateDealerDiscriminator)
+            =>ValidateCore(p,identities,tolerateDealerDiscriminator,CartApplyCatalogReaders.Live(p.catalog));
+        internal static string Validate(PlayerProfile p,HashSet<string> identities,
+            bool tolerateDealerDiscriminator,ICartCatalogRead profileCatalog,
+            Func<PartInstance,string> validatePart = null,
+            Func<ComponentCondition,TireCondition[]> readTires = null)
+            =>ValidateCore(p,identities,tolerateDealerDiscriminator,profileCatalog,validatePart,readTires);
+        private static string ValidateCore(PlayerProfile p,HashSet<string> identities,
+            bool tolerateDealerDiscriminator,ICartCatalogRead profileCatalog,
+            Func<PartInstance,string> validatePart = null,
+            Func<ComponentCondition,TireCondition[]> readTires = null)
         {
             if(p.inventory==null||p.inventory.storage==null||p.inventory.dealer==null)return "Missing inventory state.";
             var containers=new HashSet<string>();foreach(var s in p.inventory.storage)if(s==null||s.kind!=InventoryKind.Storage||string.IsNullOrWhiteSpace(s.id)||string.IsNullOrWhiteSpace(s.name)||!containers.Add(s.id))return "Invalid/duplicate storage container.";
             if(!containers.Contains(Garage))return "Garage storage is required.";
             foreach(var item in p.parts.Where(i=>i.location==PartLocation.Inventory))if(!containers.Contains(StorageOf(item.storageId)))return "Unknown part storage.";
-            foreach(var unit in p.looseEngineElements)if(!containers.Contains(StorageOf(unit.storageId))||!ValidUnit(p,unit))return "Invalid unit storage/condition.";
+            foreach(var unit in p.looseEngineElements)if(!containers.Contains(StorageOf(unit.storageId))||!ValidUnit(p,unit,profileCatalog))return "Invalid unit storage/condition.";
             foreach(var e in p.engines.Where(e=>string.IsNullOrEmpty(e.parentVehicleId)))if(!containers.Contains(StorageOf(e.storageId)))return "Unknown engine storage.";
             for(int index=0;index<p.inventory.dealer.Count;index++){
                 var stock=p.inventory.dealer[index];
@@ -127,29 +137,31 @@ namespace DragLab.Domain.Mechanics
                     var i=stock.part;
                     string id=i.instanceId;
                     if(i.location!=PartLocation.Inventory)return "Invalid dealer part at row "+index+" ("+id+"): stored part is marked "+i.location+".";
-                    string conditionError=i.Validate();
+                    string conditionError=validatePart==null?i.Validate():validatePart(i);
                     if(conditionError!=null)return "Invalid dealer part at row "+index+" ("+id+"): "+conditionError;
-                    var definition=p.catalog.Find(i.definitionId);
+                    var definition=profileCatalog.FindDefinition(i.definitionId);
                     if(definition==null)return "Invalid dealer part at row "+index+" ("+id+"): unknown definition "+i.definitionId+".";
                     if(!identities.Add(id))return "Duplicate dealer part identity at row "+index+": "+id+".";
                     if(definition.category!=PartCategory.Clutch&&i.condition.clutch!=null)return "Dealer part at row "+index+" has unrelated clutch state: "+id+".";
                     foreach(var e in i.condition.elements){
                         if(!EngineElements.FaultAllowed(definition.category,e))return "Invalid dealer descendant at row "+index+" ("+id+"): mismatched type or fault "+e.id+".";
                         if(!identities.Add(e.id))return "Duplicate dealer descendant at row "+index+" ("+id+"): "+e.id+".";
-                        if(!string.IsNullOrEmpty(e.definitionId)&&(p.catalog.Find(e.definitionId)==null||p.catalog.Find(e.definitionId).category!=definition.category))
+                        if(!string.IsNullOrEmpty(e.definitionId)&&(profileCatalog.FindDefinition(e.definitionId)==null||profileCatalog.FindDefinition(e.definitionId).category!=definition.category))
                             return "Invalid dealer descendant specification at row "+index+" ("+id+"): "+e.definitionId+".";
                     }
-                    foreach(var t in i.condition.tires)
-                        if(!string.IsNullOrEmpty(t.definitionId)&&(p.catalog.Find(t.definitionId)==null||p.catalog.Find(t.definitionId).category!=PartCategory.Tires))
+                    foreach(var t in (readTires==null?i.condition.tires:readTires(i.condition)))
+                        if(!string.IsNullOrEmpty(t.definitionId)&&(profileCatalog.FindDefinition(t.definitionId)==null||profileCatalog.FindDefinition(t.definitionId).category!=PartCategory.Tires))
                             return "Invalid dealer tire specification at row "+index+" ("+id+"): "+t.definitionId+".";
                 }
-                else {var u=stock.unit;if(!ValidUnit(p,u)||!identities.Add(u.element.id))return "Invalid/duplicate dealer unit.";}
+                else {var u=stock.unit;if(!ValidUnit(p,u,profileCatalog)||!identities.Add(u.element.id))return "Invalid/duplicate dealer unit.";}
             }
             return null;
         }
         static bool ValidUnit(PlayerProfile p,LooseEngineElement u)
+            =>ValidUnit(p,u,CartApplyCatalogReaders.Live(p.catalog));
+        internal static bool ValidUnit(PlayerProfile p,LooseEngineElement u,ICartCatalogRead profileCatalog)
         {
-            var d=u==null?null:p.catalog.Find(u.definitionId);if(d==null||u.element==null||u.element.Validate()!=null||u.unitPrice<0)return false;
+            var d=u==null?null:profileCatalog.FindDefinition(u.definitionId);if(d==null||u.element==null||u.element.Validate()!=null||u.unitPrice<0)return false;
             if(u.tireUnit)return d.category==PartCategory.Tires&&u.element is TireCondition&&u.tire.Validate()==null&&(string.IsNullOrEmpty(u.tire.definitionId)||u.tire.definitionId==u.definitionId);
             return EngineElements.Supported(d.category)&&EngineElements.FaultAllowed(d.category,u.element)&&u.tire==null&&(string.IsNullOrEmpty(u.element.definitionId)||u.element.definitionId==u.definitionId);
         }

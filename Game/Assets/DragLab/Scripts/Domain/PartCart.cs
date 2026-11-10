@@ -40,6 +40,7 @@ namespace DragLab.Domain.Mechanics
     {
         [Conditional("UNITY_EDITOR"),Conditional("DEVELOPMENT_BUILD")]
         internal static void RecordRuntimeJsonCall()=>RuntimeDataEncodingProbe.RecordJsonCall();
+        internal static long CaptureQueryDefaultNowTicks() => RuntimeEntropy.UtcNow.Ticks;
         [Serializable] internal sealed class Lines { public List<PartCartLine> entries=new List<PartCartLine>(); }
         internal static string CatalogSnapshot(MechanicalCatalog catalog,string id,PlayerProfile p)
         {RecordRuntimeJsonCall();return JsonUtility.ToJson(catalog.Spec(p.cars.Find(c=>c.instanceId==id).vehicleId))+string.Join("/",catalog.parts.Select(MarketCatalogLayout.Json));}

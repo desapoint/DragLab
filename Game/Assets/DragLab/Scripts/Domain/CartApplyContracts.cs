@@ -166,3 +166,150 @@ namespace DragLab.Domain.Mechanics
         void RecordEffect(CartApplyRowEffect effect);
     }
 }
+
+namespace DragLab.Domain.Mechanics
+{
+    internal enum CartQueryErrorStage
+    {
+        ApiRequest, TotalSetup, TotalDefaultTime, TotalRow, TotalPostpass,
+        FeeSetup, FeeMatch, FeeRow, FeePostpass, PhysicalSetup, PhysicalRow,
+        PhysicalResolve, Freshness
+    }
+
+    internal enum CartQueryClockReadProvenance { Unread, SuppliedNonzero, CallerProvider }
+
+    // These request nodes contain only owned scalars and arrays. Capturing them
+    // neither borrows a profile nor preserves a caller-owned mutable cart row.
+    internal sealed class CartQueryLine
+    {
+        readonly string[] positions;
+        internal readonly int RowIndex, Quantity;
+        internal readonly bool IsNull, Install, PreparedBlock, PositionsWereNull;
+        internal readonly CartAction Action;
+        internal readonly string DefinitionId, PreparationOwner, AssetId, Role, DestinationId;
+        internal readonly InventoryKind Destination;
+        internal string[] Positions => positions == null ? null : (string[])positions.Clone();
+
+        internal CartQueryLine(int rowIndex, PartCartLine row)
+        {
+            RowIndex = rowIndex;
+            IsNull = row == null;
+            if (row == null) { PositionsWereNull = true; return; }
+            Action = row.action; DefinitionId = row.definitionId; Quantity = row.quantity;
+            Install = row.install; PreparedBlock = row.preparedBlock; PreparationOwner = row.preparationOwner;
+            AssetId = row.assetId; Role = row.role; DestinationId = row.destinationId; Destination = row.destination;
+            PositionsWereNull = row.positions == null;
+            positions = row.positions == null ? null : row.positions.ToArray();
+        }
+
+        internal PartCartLine ToOwnedLine()
+        {
+            if (IsNull) return null;
+            var result = new PartCartLine
+            {
+                action = Action, definitionId = DefinitionId, quantity = Quantity, install = Install,
+                preparedBlock = PreparedBlock, preparationOwner = PreparationOwner, assetId = AssetId,
+                role = Role, destinationId = DestinationId, destination = Destination
+            };
+            if (positions == null) result.positions = null;
+            else result.positions.AddRange(positions);
+            return result;
+        }
+    }
+
+    internal sealed class CartQueryInput
+    {
+        readonly CartQueryLine[] rows;
+        internal readonly bool SourceWasNull;
+        internal readonly string CaptureErrorStage, CaptureErrorTypeName, CaptureErrorMessage, CaptureErrorParameterName;
+        internal readonly int CaptureErrorIndex;
+        internal CartQueryLine[] Rows => (CartQueryLine[])rows.Clone();
+        internal int Count => rows.Length;
+        internal bool HasCaptureError => CaptureErrorTypeName != null;
+        internal CartQueryLine RowAt(int index) => rows[index];
+
+        CartQueryInput(bool sourceWasNull, List<CartQueryLine> rows, string stage, string type,
+            string message, string parameter, int errorIndex)
+        {
+            SourceWasNull = sourceWasNull;
+            this.rows = rows.ToArray();
+            CaptureErrorStage = stage; CaptureErrorTypeName = type; CaptureErrorMessage = message;
+            CaptureErrorParameterName = parameter; CaptureErrorIndex = errorIndex;
+        }
+
+        internal static CartQueryInput Capture(IEnumerable<PartCartLine> source)
+        {
+            var captured = new List<CartQueryLine>();
+            if (source == null) return new CartQueryInput(true, captured, null, null, null, null, -1);
+            IEnumerator<PartCartLine> iterator = null;
+            string stage = "GetEnumerator", errorStage = null, errorType = null, errorMessage = null, errorParameter = null;
+            int nextIndex = 0, errorIndex = -1;
+            try
+            {
+                iterator = source.GetEnumerator();
+                while (true)
+                {
+                    stage = "MoveNext";
+                    if (!iterator.MoveNext()) break;
+                    stage = "Current";
+                    var row = iterator.Current;
+                    stage = "Row";
+                    captured.Add(new CartQueryLine(nextIndex, row));
+                    nextIndex++;
+                }
+            }
+            catch (Exception error)
+            {
+                errorStage = stage; errorType = error.GetType().FullName; errorMessage = error.Message;
+                errorParameter = (error as ArgumentException)?.ParamName; errorIndex = nextIndex;
+            }
+            finally
+            {
+                try { iterator?.Dispose(); }
+                catch (Exception error)
+                {
+                    // Disposal cannot replace the first observed traversal error.
+                    if (errorType == null)
+                    {
+                        errorStage = "Dispose"; errorType = error.GetType().FullName; errorMessage = error.Message;
+                        errorParameter = (error as ArgumentException)?.ParamName; errorIndex = nextIndex;
+                    }
+                }
+            }
+            return new CartQueryInput(false, captured, errorStage, errorType, errorMessage, errorParameter, errorIndex);
+        }
+
+        internal PartCartLine[] ToOwnedLines()
+        {
+            var result = new PartCartLine[rows.Length];
+            for (int i = 0; i < rows.Length; i++) result[i] = rows[i].ToOwnedLine();
+            return result;
+        }
+    }
+
+    internal sealed class CartQueryOutputRequest
+    {
+        readonly string[] targetCarIds;
+        internal readonly bool IncludeCurrent, IncludeProposed, RunUnassistedProbe;
+        internal static readonly CartQueryOutputRequest None = new CartQueryOutputRequest(null, false, false, false);
+        internal string[] TargetCarIds => targetCarIds == null ? null : (string[])targetCarIds.Clone();
+        internal bool IsCanonicalNone => targetCarIds == null && !IncludeCurrent && !IncludeProposed && !RunUnassistedProbe;
+
+        internal CartQueryOutputRequest(string[] targetCarIds, bool includeCurrent = false,
+            bool includeProposed = false, bool runUnassistedProbe = false)
+        {
+            this.targetCarIds = targetCarIds == null ? null : (string[])targetCarIds.Clone();
+            IncludeCurrent = includeCurrent; IncludeProposed = includeProposed; RunUnassistedProbe = runUnassistedProbe;
+        }
+    }
+
+    // A provider supplies time only: no mutable game-state inspection/mutation,
+    // query reentrancy, event pumping or yielding. Use the trusted clock seam.
+    internal readonly struct CartQueryClockInput
+    {
+        internal readonly long RequestedNowTicks;
+        internal readonly Func<long> CaptureDefaultNowAtLegacyPoint;
+        internal CartQueryClockInput(long requestedNowTicks, Func<long> captureDefaultNowAtLegacyPoint = null)
+        { RequestedNowTicks = requestedNowTicks; CaptureDefaultNowAtLegacyPoint = captureDefaultNowAtLegacyPoint; }
+    }
+}

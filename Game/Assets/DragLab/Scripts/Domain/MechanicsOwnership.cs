@@ -20,12 +20,32 @@ namespace DragLab.Domain.Mechanics
         // Real conflicting or duplicate identities remain invalid for all payments.
         public static string ValidateForQuote(PlayerProfile profile, MechanicalCatalog catalog)
         {
-            string invalid = Validate(profile, catalog);
-            if (invalid == null || invalid.IndexOf("dealer", StringComparison.OrdinalIgnoreCase) < 0)
-                return invalid;
-            // Quote validation preserves the legacy dealer metadata recovery, but performs
-            // it as a read-only validation rule instead of normalizing a JSON profile copy.
-            return ValidateCore(profile, catalog, true);
+            var explicitCatalog=CartApplyCatalogReaders.Live(catalog);
+            var profileCatalog=CartApplyCatalogReaders.Live(profile.catalog);
+            return ValidateForQuoteCore(profile,explicitCatalog,profileCatalog,
+                p=>GarageBusiness.Validate(p),
+                (p,reader)=>VehicleListings.Validate(p,catalog));
+        }
+        internal static string ValidateForQuoteTyped(PlayerProfile profile,
+            ICartCatalogRead explicitCatalog,ICartCatalogRead profileCatalog,
+            ReservedBuildContext reservations)
+            =>ValidateForQuoteCore(profile,explicitCatalog,profileCatalog,
+                p=>GarageBusiness.ValidateForQuery(p,reservations),
+                (p,reader)=>VehicleListings.ValidateForQuery(p,reader),
+                OrderedCartQueryProjection.ValidatePartForQuery,
+                OrderedCartQueryProjection.ReadQueryTires);
+        private static string ValidateForQuoteCore(PlayerProfile profile,
+            ICartCatalogRead explicitCatalog,ICartCatalogRead profileCatalog,
+            Func<PlayerProfile,string> validateBusiness,
+            Func<PlayerProfile,ICartCatalogRead,string> validateVehicleListings,
+            Func<PartInstance,string> validatePart = null,
+            Func<ComponentCondition,TireCondition[]> readTires = null)
+        {
+            string invalid=ValidateCoreTyped(profile,explicitCatalog,profileCatalog,
+                validateBusiness,validateVehicleListings,false,validatePart,readTires);
+            if(invalid==null||invalid.IndexOf("dealer",StringComparison.OrdinalIgnoreCase)<0)return invalid;
+            return ValidateCoreTyped(profile,explicitCatalog,profileCatalog,
+                validateBusiness,validateVehicleListings,true,validatePart,readTires);
         }
         // All other callers retain the original synchronous and atomic behavior.
         // Only detached settlement candidates use the stepwise iterator, so no
@@ -212,16 +232,24 @@ namespace DragLab.Domain.Mechanics
             return true;
         }
         public static string Validate(PlayerProfile profile, MechanicalCatalog catalog)
-            =>ValidateCore(profile,catalog,false);
+            =>ValidateCoreTyped(profile,CartApplyCatalogReaders.Live(catalog),
+                CartApplyCatalogReaders.Live(profile.catalog),p=>GarageBusiness.Validate(p),
+                (p,reader)=>VehicleListings.Validate(p,catalog),false);
 
-        static string ValidateCore(PlayerProfile profile, MechanicalCatalog catalog, bool tolerateDealerDiscriminator)
+        private static string ValidateCoreTyped(PlayerProfile profile,
+            ICartCatalogRead explicitCatalog,ICartCatalogRead profileCatalog,
+            Func<PlayerProfile,string> validateBusiness,
+            Func<PlayerProfile,ICartCatalogRead,string> validateVehicleListings,
+            bool tolerateDealerDiscriminator,
+            Func<PartInstance,string> validatePart = null,
+            Func<ComponentCondition,TireCondition[]> readTires = null)
         {
             if (profile.saveVersion != SaveVersion || profile.mechanicsVersion != MechanicsSchema.Version || profile.revision < 0 || profile.cash < 0) return "Invalid profile version/revision/cash.";
             if(profile.cars.Count == 0 ? !string.IsNullOrEmpty(profile.selectedOwnedVehicleId) || !string.IsNullOrEmpty(profile.selectedVehicleId) : !profile.cars.Any(c=>c.instanceId==profile.selectedOwnedVehicleId&&c.vehicleId==profile.selectedVehicleId))return "Invalid selected owned vehicle reference.";
-            string stockError=VehicleListings.Validate(profile,catalog);if(stockError!=null)return stockError;
+            string stockError=validateVehicleListings(profile,explicitCatalog);if(stockError!=null)return stockError;
             string economyError = PaidEconomy.ValidateState(profile); if (economyError != null) return economyError;
             string careerError = CareerProgression.Validate(profile); if (careerError != null) return careerError;
-            string businessError=GarageBusiness.Validate(profile);if(businessError!=null)return businessError;
+            string businessError=validateBusiness(profile);if(businessError!=null)return businessError;
             using (var lookup = OwnershipValidationLookup.Capture(profile.cars, profile.engines, profile.parts))
             {
                 var identities = new HashSet<string>(); var bindings = new HashSet<string>();
@@ -230,10 +258,10 @@ namespace DragLab.Domain.Mechanics
                 {
                     if(car.usedHistory==null||car.usedHistory.Count>16||car.usedHistory.Any(n=>string.IsNullOrWhiteSpace(n)||n.Length>160||n.Any(char.IsControl)))return "Invalid owned history.";
                     if(!MechanicsSchema.Finite(car.mileageKm)||car.mileageKm<0)return "Invalid owned mileage.";
-                    if (MassDynamics.ValidateInputs(catalog.Spec(car.vehicleId),car.tune) != null) return "Invalid owned mass/placement inputs.";
-                    if(car.serviceHardwareVersion!=1||car.fluids==null||car.fluids.Validate(catalog.Spec(car.vehicleId).fluids)!=null)return "Invalid owned fluids/service migration.";
+                    if (MassDynamics.ValidateInputs(explicitCatalog.Spec(car.vehicleId),car.tune) != null) return "Invalid owned mass/placement inputs.";
+                    if(car.serviceHardwareVersion!=1||car.fluids==null||car.fluids.Validate(explicitCatalog.Spec(car.vehicleId).fluids)!=null)return "Invalid owned fluids/service migration.";
                     if(car.thermalUtcTicks<0||car.thermalUtcTicks>DateTime.MaxValue.Ticks)return "Invalid owned thermal clock.";
-                    if (car.fuel == null || car.fuel.Validate(catalog.Spec(car.vehicleId).fuel) != null || !car.fuelInitialized || car.massVersion != 1) return "Invalid fuel/mass state.";
+                    if (car.fuel == null || car.fuel.Validate(explicitCatalog.Spec(car.vehicleId).fuel) != null || !car.fuelInitialized || car.massVersion != 1) return "Invalid fuel/mass state.";
                     if (!unique(car.instanceId) || !unique(car.chassisId) || car.installed == null || car.installed.version != MechanicsSchema.Version || car.installed.instanceId != car.instanceId || car.installed.vehicleDefinitionId != car.vehicleId) return "Invalid vehicle/chassis/build identity.";
                     var engine = lookup.FindEngine(car.engineAssemblyId);
                     if (string.IsNullOrEmpty(car.engineAssemblyId)) {
@@ -245,50 +273,50 @@ namespace DragLab.Domain.Mechanics
                         PartCategory category;
                         if (!Enum.TryParse(binding.slot, out category) || !Enum.IsDefined(typeof(PartCategory), category) || !slots.Add(binding.slot) || !bindings.Add(binding.partInstanceId)) return "Duplicate/invalid slot binding.";
                         var item = lookup.FindPart(binding.partInstanceId);
-                        var definition = item == null ? null : catalog.Find(item.definitionId);
+                        var definition = item == null ? null : explicitCatalog.FindDefinition(item.definitionId);
                         var location = MechanicalCatalog.EngineSlot(category) ? PartLocation.Assembly : PartLocation.Vehicle;
                         string owner = location == PartLocation.Assembly ? car.engineAssemblyId : car.instanceId;
-                        if (item == null || definition == null || definition.category != category || item.location != location || item.ownerId != owner || item.slot != binding.slot || !catalog.Fits(catalog.Spec(car.vehicleId), definition)) return "Part parent/fitment does not match its slot.";
+                        if (item == null || definition == null || definition.category != category || item.location != location || item.ownerId != owner || item.slot != binding.slot || !explicitCatalog.Fits(explicitCatalog.Spec(car.vehicleId), definition)) return "Part parent/fitment does not match its slot.";
                     }
                 }
                 foreach (var engine in profile.engines) {
                     if(engine.customName!=null&&(engine.customName.Length>VehicleCollection.NameLimit||engine.customName.Any(char.IsControl)))return "Invalid engine name.";
                     if(!unique(engine.instanceId)||engine.slots==null||engine.tune==null)return "Invalid/duplicate engine assembly.";
                     if(!string.IsNullOrEmpty(engine.parentVehicleId)) { var parent=lookup.FindCar(engine.parentVehicleId);if(parent==null||parent.engineAssemblyId!=engine.instanceId)return "Orphan attached engine assembly."; continue; }
-                    if(engine.fluids==null||engine.fluids.Validate(catalog.Spec(engine.vehicleDefinitionId).fluids)!=null)return "Invalid stored engine fluids.";
+                    if(engine.fluids==null||engine.fluids.Validate(explicitCatalog.Spec(engine.vehicleDefinitionId).fluids)!=null)return "Invalid stored engine fluids.";
                     var slots=new HashSet<string>();
                     foreach(var binding in engine.slots){
                         PartCategory category;
                         if(!Enum.TryParse(binding.slot,out category)||!MechanicalCatalog.EngineSlot(category)||!slots.Add(binding.slot)||!bindings.Add(binding.partInstanceId))return "Invalid/duplicate stored engine slot.";
-                        var item=lookup.FindPart(binding.partInstanceId);var d=item==null?null:catalog.Find(item.definitionId);
-                        if(d==null||d.category!=category||item.location!=PartLocation.Assembly||item.ownerId!=engine.instanceId||item.slot!=binding.slot||!catalog.Fits(catalog.Spec(engine.vehicleDefinitionId),d))return "Invalid stored engine descendant/fitment.";
+                        var item=lookup.FindPart(binding.partInstanceId);var d=item==null?null:explicitCatalog.FindDefinition(item.definitionId);
+                        if(d==null||d.category!=category||item.location!=PartLocation.Assembly||item.ownerId!=engine.instanceId||item.slot!=binding.slot||!explicitCatalog.Fits(explicitCatalog.Spec(engine.vehicleDefinitionId),d))return "Invalid stored engine descendant/fitment.";
                     }
                 }
-                foreach(var setup in profile.savedSetups)if(SavedSetups.Validate(setup,catalog)!=null||!unique(setup.id))return "Invalid/duplicate saved setup.";
+                foreach(var setup in profile.savedSetups)if(SavedSetups.Validate(setup,explicitCatalog)!=null||!unique(setup.id))return "Invalid/duplicate saved setup.";
                 foreach (var item in profile.parts)
-                    if (!unique(item.instanceId) || item.Validate() != null || catalog.Find(item.definitionId) == null || (item.location != PartLocation.Inventory) != bindings.Contains(item.instanceId)) return "Duplicate/invalid/orphan part instance.";
-                foreach(var loose in profile.looseEngineElements)if(loose==null||loose.element==null||loose.element.Validate()!=null||catalog.Find(loose.definitionId)==null||loose.unitPrice<0||!unique(loose.element.id))return "Invalid loose engine element.";
+                    if (!unique(item.instanceId) || (validatePart == null ? item.Validate() : validatePart(item)) != null || explicitCatalog.FindDefinition(item.definitionId) == null || (item.location != PartLocation.Inventory) != bindings.Contains(item.instanceId)) return "Duplicate/invalid/orphan part instance.";
+                foreach(var loose in profile.looseEngineElements)if(loose==null||loose.element==null||loose.element.Validate()!=null||explicitCatalog.FindDefinition(loose.definitionId)==null||loose.unitPrice<0||!unique(loose.element.id))return "Invalid loose engine element.";
                 foreach(var part in profile.parts)
                 {
-                    var definition=catalog.Find(part.definitionId);
+                    var definition=explicitCatalog.FindDefinition(part.definitionId);
                     if(definition!=null&&definition.category!=PartCategory.Clutch&&part.condition.clutch!=null)
                         return "Non-clutch components cannot own clutch-fluid state.";
                     foreach(var element in part.condition.elements??new EngineElement[0])
                         if(!EngineElements.FaultAllowed(definition.category,element)||!unique(element.id))
                             return "Invalid/duplicate typed element identity, category or fault.";
                 }
-                foreach(var part in profile.parts.Where(p=>catalog.Find(p.definitionId).category==PartCategory.Tires))
+                foreach(var part in profile.parts.Where(p=>explicitCatalog.FindDefinition(p.definitionId).category==PartCategory.Tires))
                     if(part.condition.elements==null||part.condition.elements.Length!=4||part.condition.elements.Any(e=>!(e is TireCondition)))return "Tire sets must contain four typed tire elements.";
                 if(profile.driving==null||profile.driving.guaranteedFittingParts<0||profile.driving.guaranteedFittingParts>20)return "Invalid market guarantee difficulty.";
                 // Validate dealer identities first, before market descendant enumeration.
-                string inventoryError=SharedInventory.Validate(profile,identities,tolerateDealerDiscriminator);if(inventoryError!=null)return inventoryError;
-                string marketError=PartsMarket.Validate(profile);if(marketError!=null)return marketError;
-                foreach(var item in profile.parts)foreach(var tire in item.condition.tires??new TireCondition[0])if(!string.IsNullOrEmpty(tire.definitionId)){
-                    var d=catalog.Find(tire.definitionId);if(d==null||d.category!=PartCategory.Tires)return "Invalid tire specification.";
+                string inventoryError=SharedInventory.Validate(profile,identities,tolerateDealerDiscriminator,profileCatalog,validatePart,readTires);if(inventoryError!=null)return inventoryError;
+                string marketError=PartsMarket.Validate(profile,profileCatalog,validatePart);if(marketError!=null)return marketError;
+                foreach(var item in profile.parts)foreach(var tire in (readTires==null?item.condition.tires:readTires(item.condition))??new TireCondition[0])if(!string.IsNullOrEmpty(tire.definitionId)){
+                    var d=explicitCatalog.FindDefinition(tire.definitionId);if(d==null||d.category!=PartCategory.Tires)return "Invalid tire specification.";
                     var owner=lookup.CarContainingPart(item.instanceId);
-                    if(owner!=null&&!catalog.Fits(catalog.Spec(owner.vehicleId),d))return "Incompatible individual tire.";
+                    if(owner!=null&&!explicitCatalog.Fits(explicitCatalog.Spec(owner.vehicleId),d))return "Incompatible individual tire.";
                 }
-                foreach(var item in profile.parts.Where(i=>catalog.Find(i.definitionId).category==PartCategory.Wheels)){if(item.condition.elements.Length!=4)return "Four wheel members required.";foreach(var e in item.condition.elements){var d=catalog.Find(string.IsNullOrEmpty(e.definitionId)?item.definitionId:e.definitionId);if(d==null||d.category!=PartCategory.Wheels||e.role!="wheel"||e.cylinder<0||e.cylinder>3)return "Invalid individual wheel specification.";var owner=lookup.CarContainingPart(item.instanceId);if(owner!=null&&!catalog.Fits(catalog.Spec(owner.vehicleId),d))return "Individual wheel does not fit.";}if(item.condition.elements.Select(e=>e.cylinder).Distinct().Count()!=4)return "Duplicate wheel positions.";}
+                foreach(var item in profile.parts.Where(i=>explicitCatalog.FindDefinition(i.definitionId).category==PartCategory.Wheels)){if(item.condition.elements.Length!=4)return "Four wheel members required.";foreach(var e in item.condition.elements){var d=explicitCatalog.FindDefinition(string.IsNullOrEmpty(e.definitionId)?item.definitionId:e.definitionId);if(d==null||d.category!=PartCategory.Wheels||e.role!="wheel"||e.cylinder<0||e.cylinder>3)return "Invalid individual wheel specification.";var owner=lookup.CarContainingPart(item.instanceId);if(owner!=null&&!explicitCatalog.Fits(explicitCatalog.Spec(owner.vehicleId),d))return "Individual wheel does not fit.";}if(item.condition.elements.Select(e=>e.cylinder).Distinct().Count()!=4)return "Duplicate wheel positions.";}
                 foreach(var car in profile.cars){if(car.engineRebuild!=null&&EngineRebuilds.Validate(profile,car)!=null)return "Invalid engine rebuild reservation.";}
                 var runs = new HashSet<string>();
                 foreach (var run in profile.runCheckpoints)
@@ -298,4 +326,3 @@ namespace DragLab.Domain.Mechanics
         }
     }
 }
-

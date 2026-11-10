@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using DragLab.Domain;
 namespace DragLab.Domain.Mechanics
 {
     [Serializable] public sealed class ReservedPartSupply {public string definitionId;public int units,generation;}
@@ -20,6 +21,25 @@ namespace DragLab.Domain.Mechanics
         public static bool Active(PlayerProfile p)=>p.inventory.cart!=null&&p.inventory.cart.version==1&&p.vehicleStock.completedRuns<=p.inventory.cart.expiresRun;
         public static bool SameCart(PlayerProfile p,string carId,IEnumerable<PartCartLine> rows)=>p.inventory.cart!=null&&p.inventory.cart.carId==carId&&Lines(p.inventory.cart.lines)==Lines(rows);
         public static bool Matches(PlayerProfile p,string carId,IEnumerable<PartCartLine> rows)=>Active(p)&&SameCart(p,carId,rows);
+        internal static bool SameCart(PlayerProfile p,string carId,CartQueryInput input)
+        {
+            var state=p.inventory.cart;
+            if(state==null||state.carId!=carId)return false;
+
+            // Legacy Lines evaluates its owner-side copy/serialization before it
+            // begins enumerating the requested rows. Materialize that side first.
+            var ownerRows=CartRowsSnapshot.Capture(state.lines);
+            if(input.SourceWasNull)CartRowsSnapshot.Capture(null);
+
+            var requestedRows=new List<PartCartLine>();
+            for(int i=0;i<input.Count;i++)requestedRows.Add(input.RowAt(i).ToOwnedLine());
+            if(input.HasCaptureError)
+                throw new CartQueryCapturedValidationException(input.CaptureErrorTypeName,
+                    input.CaptureErrorMessage,input.CaptureErrorParameterName);
+            return ownerRows.CartSignatureEquals(CartRowsSnapshot.Capture(requestedRows));
+        }
+        internal static bool Matches(PlayerProfile p,string carId,CartQueryInput input)
+            =>Active(p)&&SameCart(p,carId,input);
         static bool Same(MechanicalCatalog c,string a,string b)=>a==b||PartsMarket.ProductKey(c.Find(a))==PartsMarket.ProductKey(c.Find(b));
         public static int Held(PlayerProfile p,PartDefinition d,bool currentOnly=false)
         {if(!Active(p))return 0;var stock=PartsMarket.Stock(p,d);return p.inventory.cart.supply.Where(s=>(!currentOnly||s.generation==p.inventory.market.generation)&&(s.definitionId==d.id||stock!=null&&stock.definitions.Contains(s.definitionId))).Sum(s=>s.units);}
@@ -52,10 +72,12 @@ namespace DragLab.Domain.Mechanics
             if(!Active(p))ReleaseOldUsed(p,state,new HashSet<string>());
         }
         public static string Validate(PlayerProfile p)
+            =>Validate(p,CartApplyCatalogReaders.Live(p.catalog));
+        internal static string Validate(PlayerProfile p,ICartCatalogRead profileCatalog)
         {
             var state=p.inventory.cart;if(state==null)return null;
             if(state.version!=1||string.IsNullOrEmpty(state.carId)||state.lines==null||state.supply==null||state.lines.Count<1||state.lines.Count>100||state.createdRun<0||state.createdRun>p.vehicleStock.completedRuns||state.expiresRun!=(long)state.createdRun+LifetimeRaces||state.generation<0||state.generation>p.inventory.market.generation)return "Invalid cart reservation clock or owner.";
-            if(state.lines.Any(l=>l==null||!Enum.IsDefined(typeof(CartAction),l.action)||l.quantity<1||l.quantity>99||l.positions==null||l.definitionId!=null&&p.catalog.Find(l.definitionId)==null)||state.supply.Any(s=>s==null||s.units<0||s.units>25344||s.generation<0||s.generation>p.inventory.market.generation||p.catalog.Find(s.definitionId)==null))return "Invalid reserved stock or cart lines.";
+            if(state.lines.Any(l=>l==null||!Enum.IsDefined(typeof(CartAction),l.action)||l.quantity<1||l.quantity>99||l.positions==null||l.definitionId!=null&&profileCatalog.FindDefinition(l.definitionId)==null)||state.supply.Any(s=>s==null||s.units<0||s.units>25344||s.generation<0||s.generation>p.inventory.market.generation||profileCatalog.FindDefinition(s.definitionId)==null))return "Invalid reserved stock or cart lines.";
             if(Active(p))foreach(var row in p.inventory.market.parts){int held=state.supply.Where(s=>s.generation==p.inventory.market.generation&&row.definitions.Contains(s.definitionId)).Sum(s=>s.units);if(held>row.units)return "Reserved stock exceeds its original supply.";}
             return null;
         }

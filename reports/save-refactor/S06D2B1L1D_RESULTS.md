@@ -1,6 +1,6 @@
 # S06d2b1l1d dormant cart query — implementation diagnostics
 
-Status: **in progress; no checkpoint acceptance or caller cutover**. This checkpoint covers TotalOnly, FeeOnly, PhysicalOnly and Combined together. Runtime JSON manipulation and full-profile save clones remain prohibited completion gates for the complete refactor, which is not finished.
+The independent Luna-high reviewer accepted the dormant TotalOnly, FeeOnly, PhysicalOnly and Combined query after the final matrix, prerequisite regressions and Windows build. Live caller conversion remains a separate checkpoint. Runtime JSON manipulation and full-profile save clones remain prohibited completion gates for the complete refactor.
 
 ## Source preparation and review
 
@@ -189,3 +189,39 @@ Descriptive Editor medians were 46.0970 ms for Total, 50.0894 ms for Fee, 14.699
 `diagnostic-tire2-20261110-150132701` compiled and stopped at the phase selector because the new historical phase was absent from the selector allowlist. The following run used the corrected selector.
 
 `diagnostic-tire3-20261110-150228481` completed with **219 functional passes and two deliberate incomplete-suite failures**. All 2,183 frozen source hashes matched. The candidate reproduced all 29 historical preview vectors in their original fixture progression. It preserved source values, references, catalogue and market indexes, request state and Unity RNG. The selected runs observed zero runtime JSON calls or gameplay ID creation. The cold and warm owned/dealer tire controls passed exact quote checks, the malformed engine offer failed at its own component guard, and the two starter disclosure outcomes matched the independent legacy controls. The targeted run is separate from the full four-purpose suite.
+
+## Fitted-state guard and source audit
+
+`diagnostic-fitted1-20261110-151001920` exited 1 at 2026-11-10T15:32:56.2287824Z on two deliberate incomplete-suite gates, with **1,092 functional passes** and all 2,183 frozen source hashes unchanged. The four-purpose vectors and all 29 historical scenarios passed again. The unprepared block errors match at TotalPostpass, and removing an actual required fitted part produces the expected readiness failure when block validation is enabled. A detached engine and a chassis emptied through actual part removals preserve concrete Current and Proposed results, including an explicit empty component sequence. Authored petrol and diesel cars reach all 14 concrete member types, including the tire's consumed-life failure override. Malformed members, absent and partial piston arrays, absent tires, a dangling fitted binding, and missing or invalid wet-clutch fluid fail before inspection can fill missing values. No source repairs or partial physical outputs were observed.
+
+The independent Roslyn graph bound 422 Unity source files and 307 references against the frozen fitted run. Its 16,119 conservative edges include an authored-JSON load behind the simulation's non-fitted-catalogue fallback. The typed resolver sets `hasInstalledParts` and supplies a non-null component list, even for an empty chassis. The integrated query also checks these facts before entering `PrepareCar`. No other JSON edge was found in that conservative graph. The graph retains interface, delegate and framework dispatch records for review, so this result is scoped source evidence rather than a whole-program guarantee.
+
+## Mode isolation and block-read order
+
+`diagnostic-isolation1-20261110-153318073` exited 1 at 2026-11-10T15:36:20.1179432Z with 180 passes, one functional fixture failure and two deliberate incomplete-suite failures. All 2,183 hashes matched. The artificial cash-limit case changed its test price before independent catalogue pairing, which the fixture contract correctly rejected. The other cases passed, including two actual block targets in both row orders.
+
+`diagnostic-isolation2-20261110-153705896` exited 1 at 2026-11-10T15:38:58.7949142Z with **114 functional passes and one deliberate subset failure**. All 2,183 hashes matched. The cash-limit fixture now changes prices only inside the paired private catalogues and reaches the expected Physical row rejection while Total and Fee succeed. Total sale and Fee selected-row failures have separate errors and suppress their partial data. The two actual block targets are resolved once each in row order. The test traces show Fee and Physical following Total, no unrelated calculation for empty or sale-only Physical, zero block work when validation is disabled, and actual simulation advancement on a requested probe.
+
+The full matrix checks for open fixture prerequisites instead of an unconditional failure marker. The complete matrix, prerequisite regressions, Windows player build and final independent review have separate evidence below.
+
+## Final four-purpose matrix
+
+`diagnostic-full-final-20261110-153939930` exited 0 at 2026-11-10T16:23:05.9376113Z with **6,032 passes, zero failures, no open fixture prerequisites and no runner exception**. All 2,183 frozen source hashes matched. The reviewed source digests and closure boundaries are in the [implementation review](../../docs/save-refactor/S06D2B1L1D_IMPLEMENTATION_REVIEW.md). The prerequisite regressions and Windows build followed on the same frozen source.
+
+The final Editor medians were 53.6251 ms Total, 27.8817 ms Fee, 15.4701 ms Physical and 102.5436 ms Combined. Sale validation took 262.5266 ms, Move 22.1742 ms and the unassisted probe 407.7952 ms. Each series used seven timed samples after one warmup. The allocation counter again did not calibrate. These are same-thread descriptive measurements on a disposable fixture. The earlier H2/I3 comparison retains the controlled stock-ledger speedup baseline. Native frame time, device performance and caller activation require later evidence.
+
+## Prerequisites and build
+
+All seven Unity runs exited 0 using the same 2,183-path source manifest, SHA-256 `9102261885EE80DACF3B3A78E91B83F39BB00BC7DC8D64C7A52A9ED7B473EDCE`. Each run reported zero source changes.
+
+| Final run | Evidence |
+| --- | --- |
+| Full typed query | 6,032 checks passed. Trace SHA-256 `528544BA5DD61A0079C7F439D96156392F5750A7948D274094EEB70DA77115E7`. |
+| C1 raw Apply | 1,175 checks passed with zero open prerequisites. |
+| C1 malformed tires | 27 checks passed with zero open prerequisites. |
+| Earlier shared mechanics and parts browser | 219,335 checks passed. The earlier 219,338 run had the same 688 named assertions. Its extra three checks came from additional browser-pending polling iterations. |
+| Frozen legacy query reference | 785 checks passed. The old source-purity divergences are retained as legacy evidence. The typed historical replay separately passed all 29 cases. |
+| R1 reserved-build values | 7,730 checks passed with an empty runner-error file. |
+| Windows player | The development build reported success. `DragLab.exe` SHA-256 `437691663C5FB21231524F4886E60A10B1841F13E42FBBC93EE39FBD827930CD`. The fresh 4,157,952-byte `Assembly-CSharp.dll` SHA-256 is `B72F67F4616D4C6FC72DF36B5885BD649DBEACCC105499A362CBC3A4CC9C4F02`. |
+
+The Windows build used the player-only build entry point. The accepted scope is the dormant query and its shared validation seams. Live caller conversion and native or Android performance remain separate gates.

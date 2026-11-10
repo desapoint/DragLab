@@ -159,3 +159,324 @@ namespace DragLab.Domain.Mechanics
         static T[] Copy<T>(IEnumerable<T> values)=>values==null?null:values.ToArray();static T[] Clone<T>(T[] values)=>values==null?null:(T[])values.Clone();
     }
 }
+
+namespace DragLab.Domain.Mechanics
+{
+    internal static class CartQueryArrays
+    {
+        internal static T[] Copy<T>(IEnumerable<T> values) => values == null ? null : values.ToArray();
+        internal static T[] Clone<T>(T[] values) => values == null ? null : (T[])values.Clone();
+    }
+
+    internal sealed class CartQueryFailure
+    {
+        internal readonly CartQueryErrorStage Stage;
+        internal readonly string ErrorType, ErrorMessage, ErrorParameterName;
+        internal readonly int ErrorIndex;
+        internal CartQueryFailure(CartQueryErrorStage stage, string type, string message, string parameterName, int index)
+        { Stage = stage; ErrorType = type; ErrorMessage = message; ErrorParameterName = parameterName; ErrorIndex = index; }
+    }
+
+    internal sealed class CartQueryRequestError
+    {
+        internal readonly CartQueryErrorStage Stage = CartQueryErrorStage.ApiRequest;
+        internal readonly string ErrorType, ErrorMessage, ErrorParameterName;
+        internal readonly int ErrorIndex = -1;
+        internal CartQueryRequestError(Exception error)
+        { ErrorType = error.GetType().FullName; ErrorMessage = error.Message; ErrorParameterName = (error as ArgumentException)?.ParamName; }
+    }
+
+    // Selected same-turn observations only. This is not an exhaustive read set,
+    // cache key, concurrent-mutation certificate or permission to apply an action.
+    internal sealed class CartQueryReadProvenance
+    {
+        internal readonly string Kind, Key, ValueFingerprint;
+        internal readonly int SourceOrdinal;
+        internal CartQueryReadProvenance(string kind, string key, string fingerprint, int sourceOrdinal = -1)
+        { Kind = kind; Key = key; ValueFingerprint = fingerprint; SourceOrdinal = sourceOrdinal; }
+    }
+
+    internal abstract class CartQueryModeResult
+    {
+        readonly CartQueryReadProvenance[] dependencies;
+        internal readonly bool Success;
+        internal readonly CartQueryErrorStage ErrorStage;
+        internal readonly string ErrorType, ErrorMessage, ErrorParameterName;
+        internal readonly int ErrorIndex;
+        internal abstract CartQueryPurpose Purpose { get; }
+        internal CartQueryReadProvenance[] ReadProvenance => CartQueryArrays.Clone(dependencies);
+        protected CartQueryModeResult(CartQueryFailure failure, IEnumerable<CartQueryReadProvenance> dependencies)
+        {
+            Success = failure == null;
+            ErrorStage = failure?.Stage ?? default;
+            ErrorType = failure?.ErrorType; ErrorMessage = failure?.ErrorMessage; ErrorParameterName = failure?.ErrorParameterName;
+            ErrorIndex = failure?.ErrorIndex ?? -1;
+            this.dependencies = failure == null ? CartQueryArrays.Copy(dependencies) : null;
+        }
+    }
+
+    internal sealed class CartQuerySaleRow
+    {
+        internal readonly int RowIndex, RoundedPrice;
+        internal readonly CartAction Action;
+        internal readonly string RawAssetId;
+        internal readonly bool IsUnit;
+        internal CartQuerySaleRow(int rowIndex, CartAction action, string rawAssetId, bool isUnit, int roundedPrice)
+        { RowIndex = rowIndex; Action = action; RawAssetId = rawAssetId; IsUnit = isUnit; RoundedPrice = roundedPrice; }
+    }
+
+    internal sealed class CartQueryPurchaseRow
+    {
+        internal readonly int RowIndex, QuantityOrdinal, RequiredUnits, BasePrice, Cost, Fee, LocalUnits, ExpressUnits;
+        internal readonly int MarketSourceOrdinal, AvailableBefore, AvailableAfter;
+        internal readonly CartAction Action;
+        internal readonly string DefinitionId, Role;
+        internal CartQueryPurchaseRow(int rowIndex, int quantityOrdinal, CartAction action, string definitionId,
+            string role, int requiredUnits, int basePrice, int cost, int fee, int localUnits, int expressUnits,
+            int marketSourceOrdinal, int availableBefore, int availableAfter)
+        {
+            RowIndex = rowIndex; QuantityOrdinal = quantityOrdinal; Action = action; DefinitionId = definitionId;
+            Role = role; RequiredUnits = requiredUnits; BasePrice = basePrice; Cost = cost; Fee = fee;
+            LocalUnits = localUnits; ExpressUnits = expressUnits; MarketSourceOrdinal = marketSourceOrdinal;
+            AvailableBefore = availableBefore; AvailableAfter = availableAfter;
+        }
+    }
+
+    internal sealed class CartQueryFeeRow
+    {
+        internal readonly int RowIndex, Quantity, UnitsPerIteration, BasePrice, Fee, LocalUnits, ExpressUnits;
+        internal readonly int MarketSourceOrdinal, AvailableBefore, AvailableAfter;
+        internal readonly CartAction Action;
+        internal readonly string DefinitionId;
+        internal CartQueryFeeRow(int rowIndex, CartAction action, string definitionId, int quantity, int unitsPerIteration,
+            int basePrice, int fee, int localUnits, int expressUnits, int marketSourceOrdinal, int availableBefore, int availableAfter)
+        {
+            RowIndex = rowIndex; Action = action; DefinitionId = definitionId; Quantity = quantity;
+            UnitsPerIteration = unitsPerIteration; BasePrice = basePrice; Fee = fee; LocalUnits = localUnits;
+            ExpressUnits = expressUnits; MarketSourceOrdinal = marketSourceOrdinal;
+            AvailableBefore = availableBefore; AvailableAfter = availableAfter;
+        }
+    }
+
+    internal sealed class CartQueryBlockCheck
+    {
+        readonly string[] errors;
+        internal readonly string TargetCarId;
+        internal readonly bool Drivable;
+        internal string[] Errors => CartQueryArrays.Clone(errors);
+        internal CartQueryBlockCheck(string targetCarId, bool drivable, IEnumerable<string> errors)
+        { TargetCarId = targetCarId; Drivable = drivable; this.errors = CartQueryArrays.Copy(errors); }
+    }
+
+    internal sealed class CartQueryTotalResult : CartQueryModeResult
+    {
+        readonly CartQuerySaleRow[] saleRows;
+        readonly CartQueryPurchaseRow[] purchaseRows;
+        readonly CartQueryBlockCheck[] blockChecks;
+        readonly CartApplySupplyDelta[] supplyDeltas;
+        internal readonly bool HasTotal, HasEffectiveNowTicks, HasCashRead, HasSaleValuation;
+        internal readonly int Total;
+        internal readonly long EffectiveNowTicks;
+        internal readonly CartQueryClockReadProvenance ClockReadProvenance;
+        internal readonly OrderedCartApplyResult MoveState;
+        internal override CartQueryPurpose Purpose => CartQueryPurpose.TotalOnly;
+        internal CartQuerySaleRow[] SaleRows => CartQueryArrays.Clone(saleRows);
+        internal CartQueryPurchaseRow[] PurchaseRows => CartQueryArrays.Clone(purchaseRows);
+        internal CartQueryBlockCheck[] BlockChecks => CartQueryArrays.Clone(blockChecks);
+        internal CartApplySupplyDelta[] SupplyDeltas => CartQueryArrays.Clone(supplyDeltas);
+        internal CartApplyRowEffect[] Effects => MoveState?.Effects;
+        internal CartApplyIdentity[] Identities => MoveState?.Identities;
+        internal CartApplyPartSnapshot[] Parts => MoveState?.Parts;
+        internal CartApplyEngineSnapshot[] Engines => MoveState?.Engines;
+        internal CartApplyUnitSnapshot[] Units => MoveState?.Units;
+        internal CartApplyDealerSnapshot[] Dealer => MoveState?.Dealer;
+        internal CartApplyCarSnapshot[] Cars => MoveState?.Cars;
+        internal CartApplyOwnerSnapshot[] Owners => MoveState?.Owners;
+        internal CartQueryTotalResult(CartQueryFailure failure = null, int? total = null, long? effectiveNowTicks = null,
+            CartQueryClockReadProvenance clockReadProvenance = CartQueryClockReadProvenance.Unread, bool hasCashRead = false,
+            IEnumerable<CartQuerySaleRow> sales = null, IEnumerable<CartQueryPurchaseRow> purchases = null,
+            IEnumerable<CartQueryBlockCheck> blocks = null, IEnumerable<CartApplySupplyDelta> supply = null,
+            OrderedCartApplyResult moveState = null, IEnumerable<CartQueryReadProvenance> dependencies = null)
+            : base(failure, dependencies)
+        {
+            if (failure != null) return;
+            HasTotal = total.HasValue; Total = total ?? 0; HasEffectiveNowTicks = effectiveNowTicks.HasValue;
+            EffectiveNowTicks = effectiveNowTicks ?? 0; ClockReadProvenance = clockReadProvenance; HasCashRead = hasCashRead;
+            saleRows = CartQueryArrays.Copy(sales); purchaseRows = CartQueryArrays.Copy(purchases);
+            blockChecks = CartQueryArrays.Copy(blocks); supplyDeltas = CartQueryArrays.Copy(supply); MoveState = moveState;
+            HasSaleValuation = saleRows != null && saleRows.Length != 0;
+        }
+    }
+
+    internal sealed class CartQueryFeeResult : CartQueryModeResult
+    {
+        readonly CartQueryFeeRow[] rows;
+        readonly CartApplySupplyDelta[] supplyDeltas;
+        internal readonly bool HasDeliveryFee;
+        internal readonly int DeliveryFee;
+        internal override CartQueryPurpose Purpose => CartQueryPurpose.FeeOnly;
+        internal CartQueryFeeRow[] Rows => CartQueryArrays.Clone(rows);
+        internal CartApplySupplyDelta[] SupplyDeltas => CartQueryArrays.Clone(supplyDeltas);
+        internal CartQueryFeeResult(CartQueryFailure failure = null, int? deliveryFee = null,
+            IEnumerable<CartQueryFeeRow> rows = null, IEnumerable<CartApplySupplyDelta> supply = null,
+            IEnumerable<CartQueryReadProvenance> dependencies = null) : base(failure, dependencies)
+        {
+            if (failure != null) return;
+            HasDeliveryFee = deliveryFee.HasValue; DeliveryFee = deliveryFee ?? 0;
+            this.rows = CartQueryArrays.Copy(rows); supplyDeltas = CartQueryArrays.Copy(supply);
+        }
+    }
+
+    internal sealed class CartQueryWarningSnapshot
+    {
+        internal readonly string Title, Explanation, Suggestion;
+        internal readonly bool Critical;
+        internal CartQueryWarningSnapshot(string title, string explanation, string suggestion, bool critical)
+        { Title = title; Explanation = explanation; Suggestion = suggestion; Critical = critical; }
+    }
+
+    internal sealed class CartQueryMassSnapshot
+    {
+        internal readonly double ChassisKg, InstalledComponentKg, ClutchFluidDeltaKg, DryInstalledKg, DriverKg,
+            PayloadKg, FuelKg, FrontNormalLoadN, RearNormalLoadN, EngineInertiaKgM2, WheelInertiaKgM2,
+            CenterOfGravityFromFrontAxleM, CenterOfGravityHeightM, FrontWeightFraction;
+        internal CartQueryMassSnapshot(MassBreakdown value)
+        {
+            ChassisKg = value.chassisKg; InstalledComponentKg = value.installedComponentKg; ClutchFluidDeltaKg = value.clutchFluidDeltaKg;
+            DryInstalledKg = value.dryInstalledKg; DriverKg = value.driverKg; PayloadKg = value.payloadKg; FuelKg = value.fuelKg;
+            FrontNormalLoadN = value.frontNormalLoadN; RearNormalLoadN = value.rearNormalLoadN;
+            EngineInertiaKgM2 = value.engineInertiaKgM2; WheelInertiaKgM2 = value.wheelInertiaKgM2;
+            CenterOfGravityFromFrontAxleM = value.centerOfGravityFromFrontM;
+            CenterOfGravityHeightM = value.centerOfGravityHeightM; FrontWeightFraction = value.frontWeightFraction;
+        }
+    }
+
+    internal sealed class CartInspectionSnapshot
+    {
+        readonly InspectionCurvePoint[] curve;
+        readonly CartQueryWarningSnapshot[] warnings;
+        readonly double[] wheelRadiiIn, wheelMassesKg, wheelInertias, wheelGripFactors, wheelRollingLifeKm,
+            wheelSlidingLifeMj, gearRedlineMps, rpmAfterUpshift;
+        internal readonly double PeakHp, HpRpm, PeakTorque, TorqueRpm, BoostBar, WheelRadiusIn, WheelDiameterIn,
+            WheelMassKg, VehicleMassKg, EffectiveMassKg, WheelInertia, FlywheelMassKg, FlywheelInertia,
+            ClutchCapacityNm, ShiftSeconds, BrakeG, Condition, TurboSpoolSeconds, CoolingTransferPercent,
+            RadiatorWattsPerC, TireRollingLifeKm, TireSlidingLifeMj, TireGripFactor, LowestTireHealth,
+            SafeOperatingRpm, EngineTorqueHeadroomNm, Elapsed, TrapMps, MaxSlip, MaxClutchSlip, SlippingSeconds;
+        internal readonly string RpmLimitPart, TorqueLimitPart, Induction, Fueling, TransmissionName;
+        internal readonly bool Completed, ProbeFailed, ProbeComplete;
+        internal readonly TransmissionType Transmission;
+        internal readonly CartQueryMassSnapshot Mass;
+        internal InspectionCurvePoint[] Curve => CartQueryArrays.Clone(curve);
+        internal CartQueryWarningSnapshot[] Warnings => CartQueryArrays.Clone(warnings);
+        internal double[] WheelRadiiIn => CartQueryArrays.Clone(wheelRadiiIn);
+        internal double[] WheelMassesKg => CartQueryArrays.Clone(wheelMassesKg);
+        internal double[] WheelInertias => CartQueryArrays.Clone(wheelInertias);
+        internal double[] WheelGripFactors => CartQueryArrays.Clone(wheelGripFactors);
+        internal double[] WheelRollingLifeKm => CartQueryArrays.Clone(wheelRollingLifeKm);
+        internal double[] WheelSlidingLifeMj => CartQueryArrays.Clone(wheelSlidingLifeMj);
+        internal double[] GearRedlineMps => CartQueryArrays.Clone(gearRedlineMps);
+        internal double[] RpmAfterUpshift => CartQueryArrays.Clone(rpmAfterUpshift);
+        CartInspectionSnapshot(CarInspection source)
+        {
+            curve = source.curve.ToArray();
+            warnings = source.warnings.Select(w => w == null ? null : new CartQueryWarningSnapshot(w.title, w.explanation, w.suggestion, w.critical)).ToArray();
+            PeakHp = source.peakHp; HpRpm = source.hpRpm; PeakTorque = source.peakTorque; TorqueRpm = source.torqueRpm;
+            BoostBar = source.boostBar; WheelRadiusIn = source.wheelRadiusIn; WheelDiameterIn = source.wheelDiameterIn;
+            WheelMassKg = source.wheelMassKg; VehicleMassKg = source.vehicleMassKg; EffectiveMassKg = source.effectiveMassKg;
+            WheelInertia = source.wheelInertia; FlywheelMassKg = source.flywheelMassKg; FlywheelInertia = source.flywheelInertia;
+            ClutchCapacityNm = source.clutchCapacityNm; ShiftSeconds = source.shiftSeconds; BrakeG = source.brakeG;
+            Condition = source.condition; TurboSpoolSeconds = source.turboSpoolSeconds;
+            CoolingTransferPercent = source.coolingTransferPercent; RadiatorWattsPerC = source.radiatorWattsPerC;
+            TireRollingLifeKm = source.tireRollingLifeKm; TireSlidingLifeMj = source.tireSlidingLifeMj;
+            TireGripFactor = source.tireGripFactor; LowestTireHealth = source.lowestTireHealth;
+            SafeOperatingRpm = source.safeOperatingRpm; EngineTorqueHeadroomNm = source.engineTorqueHeadroomNm;
+            RpmLimitPart = source.rpmLimitPart; TorqueLimitPart = source.torqueLimitPart;
+            Mass = source.mass == null ? null : new CartQueryMassSnapshot(source.mass);
+            Elapsed = source.elapsed; TrapMps = source.trapMps; MaxSlip = source.maxSlip;
+            MaxClutchSlip = source.maxClutchSlip; SlippingSeconds = source.slippingSeconds;
+            Completed = source.completed; ProbeFailed = source.probeFailed; ProbeComplete = source.probeComplete;
+            Transmission = source.transmission; Induction = source.induction; Fueling = source.fueling; TransmissionName = source.transmissionName;
+            wheelRadiiIn = CartQueryArrays.Clone(source.wheelRadiiIn); wheelMassesKg = CartQueryArrays.Clone(source.wheelMassesKg);
+            wheelInertias = CartQueryArrays.Clone(source.wheelInertias); wheelGripFactors = CartQueryArrays.Clone(source.wheelGripFactors);
+            wheelRollingLifeKm = CartQueryArrays.Clone(source.wheelRollingLifeKm); wheelSlidingLifeMj = CartQueryArrays.Clone(source.wheelSlidingLifeMj);
+            gearRedlineMps = CartQueryArrays.Clone(source.gearRedlineMps); rpmAfterUpshift = CartQueryArrays.Clone(source.rpmAfterUpshift);
+        }
+        internal static CartInspectionSnapshot Capture(CarInspection source) => source == null ? null : new CartInspectionSnapshot(source);
+    }
+
+    internal sealed class CartBuildComponentSnapshot
+    {
+        internal readonly string Slot, DefinitionId;
+        internal readonly PartCategory Category;
+        internal readonly CartApplyIdentityRef Identity;
+        internal readonly CartApplyPartSnapshot Part;
+        internal CartBuildComponentSnapshot(string slot, string definitionId, PartCategory category,
+            CartApplyIdentityRef identity, CartApplyPartSnapshot part)
+        { Slot = slot; DefinitionId = definitionId; Category = category; Identity = identity; Part = part; }
+    }
+
+    internal sealed class CartBuildSnapshot
+    {
+        readonly string[] errors, warnings;
+        readonly CartBuildComponentSnapshot[] components;
+        internal readonly bool Drivable;
+        internal readonly float SafeRpm, SafeTorqueNm;
+        internal string[] Errors => CartQueryArrays.Clone(errors);
+        internal string[] Warnings => CartQueryArrays.Clone(warnings);
+        internal CartBuildComponentSnapshot[] Components => CartQueryArrays.Clone(components);
+        internal CartBuildSnapshot(bool drivable, IEnumerable<string> errors, IEnumerable<string> warnings,
+            float safeRpm, float safeTorqueNm, IEnumerable<CartBuildComponentSnapshot> components)
+        {
+            Drivable = drivable; this.errors = CartQueryArrays.Copy(errors); this.warnings = CartQueryArrays.Copy(warnings);
+            SafeRpm = safeRpm; SafeTorqueNm = safeTorqueNm; this.components = CartQueryArrays.Copy(components);
+        }
+    }
+
+    internal sealed class CartPhysicalPreview
+    {
+        internal readonly string TargetCarId;
+        internal readonly CartApplyIdentityRef CarIdentity;
+        internal readonly CartApplyIdentityRef? EngineIdentity;
+        internal readonly CartBuildSnapshot Build;
+        internal readonly CartApplyFuelSnapshot StartingFuel;
+        internal readonly CartApplyFluidSnapshot StartingFluids;
+        internal readonly CartInspectionSnapshot Inspection;
+        internal CartPhysicalPreview(string targetCarId, CartApplyIdentityRef carIdentity,
+            CartApplyIdentityRef? engineIdentity, CartBuildSnapshot build, CartApplyFuelSnapshot fuel,
+            CartApplyFluidSnapshot fluids, CartInspectionSnapshot inspection)
+        { TargetCarId = targetCarId; CarIdentity = carIdentity; EngineIdentity = engineIdentity; Build = build; StartingFuel = fuel; StartingFluids = fluids; Inspection = inspection; }
+    }
+
+    internal sealed class CartQueryPhysicalResult : CartQueryModeResult
+    {
+        readonly CartPhysicalPreview[] current, proposed;
+        internal readonly OrderedCartApplyResult ApplyResult;
+        internal override CartQueryPurpose Purpose => CartQueryPurpose.PhysicalOnly;
+        internal CartPhysicalPreview[] Current => CartQueryArrays.Clone(current);
+        internal CartPhysicalPreview[] Proposed => CartQueryArrays.Clone(proposed);
+        internal CartQueryPhysicalResult(CartQueryFailure failure = null, OrderedCartApplyResult applyResult = null,
+            IEnumerable<CartPhysicalPreview> current = null, IEnumerable<CartPhysicalPreview> proposed = null,
+            IEnumerable<CartQueryReadProvenance> dependencies = null) : base(failure, dependencies)
+        {
+            ApplyResult = failure == null || applyResult != null && !applyResult.Succeeded ? applyResult : null;
+            if (failure != null) return;
+            this.current = CartQueryArrays.Copy(current); this.proposed = CartQueryArrays.Copy(proposed);
+        }
+    }
+
+    internal sealed class CartQueryResult
+    {
+        internal readonly CartQueryPurpose Purpose;
+        internal readonly CartQueryRequestError RequestError;
+        internal readonly CartQueryTotalResult TotalResult;
+        internal readonly CartQueryFeeResult FeeResult;
+        internal readonly CartQueryPhysicalResult PhysicalResult;
+        internal CartQueryResult(CartQueryPurpose purpose, CartQueryRequestError requestError = null,
+            CartQueryTotalResult totalResult = null, CartQueryFeeResult feeResult = null, CartQueryPhysicalResult physicalResult = null)
+        {
+            Purpose = purpose; RequestError = requestError;
+            if (requestError != null) return;
+            TotalResult = totalResult; FeeResult = feeResult; PhysicalResult = physicalResult;
+        }
+    }
+}

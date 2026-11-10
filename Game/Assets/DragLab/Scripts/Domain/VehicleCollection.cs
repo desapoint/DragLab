@@ -11,6 +11,12 @@ namespace DragLab.Domain.Mechanics
         public System.Collections.Generic.List<PartInstance> parts;public FuelState fuel;public FluidState fluids;
         public int price, reputation, cataloguePrice;
         public Tune stock;
+        internal VehicleOffer QueryValidationView(System.Collections.Generic.List<PartInstance> partsWindow)
+        {
+            var view=(VehicleOffer)MemberwiseClone();
+            view.parts=partsWindow;
+            return view;
+        }
     }
     public static class VehicleCollection
     {

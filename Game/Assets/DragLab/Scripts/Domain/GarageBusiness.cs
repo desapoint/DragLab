@@ -102,10 +102,54 @@ namespace DragLab.Domain.Mechanics
             int before=p.cash;if(!cancel)p.cash=checked(p.cash+job.reward);c.garageJobId="";p.business.jobs.Remove(job);PaidEconomy.Record(p,job.id,cancel?"Cancel garage job":"Garage job",job.carId,before,now);
         }
         public static string Validate(PlayerProfile p)
+            =>ValidateCore(p,(car,job)=>Matches(p,car,job)?null:"Invalid/dangling garage reservation.");
+        internal static string ValidateForQuery(PlayerProfile p,ReservedBuildContext reservations)
+            =>ValidateCore(p,(car,job)=>ValidateReservedBuildForQuery(p,car,job,reservations));
+        private static string ValidateCore(PlayerProfile p,
+            Func<OwnedCar,AssignedGarageJob,string> checkReservedContents)
         {
             var s=p.business;if(s==null||s.version!=1||s.ratePerHour<1||s.ratePerHour>100000||s.capHours<1||s.capHours>168||s.jobs==null||s.jobs.Count>8||s.accruedThroughUtcTicks<1||s.accruedThroughUtcTicks>DateTime.MaxValue.Ticks||!MechanicsSchema.Finite(s.bank)||s.bank<0||s.bank>100000000)return "Invalid business state.";
-            var ids=new HashSet<string>();var cars=new HashSet<string>();foreach(var j in s.jobs){var c=p.cars.Find(v=>v.instanceId==j?.carId);if(j==null||string.IsNullOrEmpty(j.id)||!ids.Add(j.id)||!cars.Add(j.carId)||c==null||c.garageJobId!=j.id||c.engineAssemblyId!=j.engineId||j.partIds==null||!j.partIds.OrderBy(v=>v,StringComparer.Ordinal).SequenceEqual(c.installed.slots.Select(b=>b.partInstanceId).OrderBy(v=>v,StringComparer.Ordinal))||j.reward<1||j.startedUtcTicks<1||j.readyUtcTicks<=j.startedUtcTicks||j.readyUtcTicks>DateTime.MaxValue.Ticks||!Matches(p,c,j)||p.economyReceipts.Any(r=>r.id==j.id))return "Invalid/dangling garage reservation.";}
+            var ids=new HashSet<string>();var cars=new HashSet<string>();foreach(var j in s.jobs){var c=p.cars.Find(v=>v.instanceId==j?.carId);if(j==null||string.IsNullOrEmpty(j.id)||!ids.Add(j.id)||!cars.Add(j.carId)||c==null||c.garageJobId!=j.id||c.engineAssemblyId!=j.engineId||j.partIds==null||!j.partIds.OrderBy(v=>v,StringComparer.Ordinal).SequenceEqual(c.installed.slots.Select(b=>b.partInstanceId).OrderBy(v=>v,StringComparer.Ordinal))||j.reward<1||j.startedUtcTicks<1||j.readyUtcTicks<=j.startedUtcTicks||j.readyUtcTicks>DateTime.MaxValue.Ticks||checkReservedContents(c,j)!=null||p.economyReceipts.Any(r=>r.id==j.id))return "Invalid/dangling garage reservation.";}
             if(p.cars.Any(c=>!string.IsNullOrEmpty(c.garageJobId)&&!s.jobs.Any(j=>j.id==c.garageJobId&&j.carId==c.instanceId)))return "Missing job reservation.";return null;
+        }
+        private static string ValidateReservedBuildForQuery(PlayerProfile p,OwnedCar car,
+            AssignedGarageJob job,ReservedBuildContext reservations)
+        {
+            if(!reservations.TryGet(job.id,job.carId,job.snapshot,out var result))
+                return "Invalid/dangling garage reservation.";
+            if(result.HashErrorType!=null)
+                throw new CartQueryCapturedValidationException(result.HashErrorType,
+                    result.HashErrorMessage,result.HashErrorParameterName);
+
+            ReservedBuildValues current;
+            string[] slots;
+            try
+            {
+                current=ReservedBuildValues.Capture(p,car);
+                slots=car.installed.slots.OrderBy(slot=>slot.partInstanceId,StringComparer.Ordinal)
+                    .Select(slot=>slot.slot).ToArray();
+            }
+            catch(Exception error)
+            {
+                throw new CartQueryCapturedValidationException(error.GetType().FullName,error.Message,
+                    (error as ArgumentException)?.ParamName);
+            }
+
+            var outcome=result.MatchCurrent(current,slots,job.snapshotJson);
+            switch(outcome.Kind)
+            {
+                case ReservedBuildMatchKind.HashMatched:
+                case ReservedBuildMatchKind.JsonTextMatched:
+                case ReservedBuildMatchKind.JsonExpectedMatched:
+                    return null;
+                case ReservedBuildMatchKind.HashError:
+                case ReservedBuildMatchKind.CaptureError:
+                case ReservedBuildMatchKind.FallbackError:
+                    throw new CartQueryCapturedValidationException(outcome.ErrorType,
+                        outcome.ErrorMessage,outcome.ErrorParameterName);
+                default:
+                    return "Invalid/dangling garage reservation.";
+            }
         }
         public static bool Reserved(PlayerProfile p,string id){return p.business.jobs.Any(j=>j.carId==id||j.engineId==id||j.partIds.Contains(id));}
     }

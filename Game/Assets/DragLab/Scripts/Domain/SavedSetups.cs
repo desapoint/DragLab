@@ -130,15 +130,19 @@ namespace DragLab.Domain.Mechanics
             foreach (var binding in car.installed.slots) { var item = p.parts.Find(i => i.instanceId == binding.partInstanceId); EngineElements.Ensure(resolved.spec, p.catalog.Find(item.definitionId), item); }
         }
         public static string Validate(SavedVehicleSetup setup, MechanicalCatalog catalog)
+            =>ValidateCore(setup,CartApplyCatalogReaders.Live(catalog));
+        internal static string Validate(SavedVehicleSetup setup,ICartCatalogRead explicitCatalog)
+            =>ValidateCore(setup,explicitCatalog);
+        private static string ValidateCore(SavedVehicleSetup setup,ICartCatalogRead explicitCatalog)
         {
             if (setup == null || string.IsNullOrWhiteSpace(setup.id) || string.IsNullOrWhiteSpace(setup.name) || setup.name.Length > 64 || setup.tune == null || setup.parts == null || !Enum.IsDefined(typeof(SetupScope), setup.scope)) return "Invalid saved setup.";
-            var spec = catalog.Spec(setup.vehicleDefinitionId); var slots = new HashSet<string>();
+            var spec = explicitCatalog.Spec(setup.vehicleDefinitionId); var slots = new HashSet<string>();
             foreach (var s in setup.parts) {
                 PartCategory category;
                 if (s == null || !Enum.TryParse(s.slot, out category) || !InScope(setup.scope, category) || !slots.Add(s.slot)) return "Invalid saved setup slot.";
-                if(s.wheelDefinitions!=null&&s.wheelDefinitions.Length>0&&(category!=PartCategory.Wheels||s.wheelDefinitions.Length!=4||s.wheelDefinitions.Any(id=>catalog.Find(id)==null||catalog.Find(id).category!=PartCategory.Wheels||!catalog.Fits(spec,catalog.Find(id)))))return "Invalid saved wheel fitment.";
-                if(s.tireDefinitions!=null&&s.tireDefinitions.Length>0&&(category!=PartCategory.Tires||s.tireDefinitions.Length!=4||s.tireDefinitions.Any(id=>catalog.Find(id)==null||catalog.Find(id).category!=PartCategory.Tires||!catalog.Fits(spec,catalog.Find(id)))))return "Invalid saved tire fitment.";
-                var d = catalog.Find(s.definitionId); if (d == null || d.category != category || !catalog.Fits(spec, d)) return "Invalid saved setup part fitment.";
+                if(s.wheelDefinitions!=null&&s.wheelDefinitions.Length>0&&(category!=PartCategory.Wheels||s.wheelDefinitions.Length!=4||s.wheelDefinitions.Any(id=>explicitCatalog.FindDefinition(id)==null||explicitCatalog.FindDefinition(id).category!=PartCategory.Wheels||!explicitCatalog.Fits(spec,explicitCatalog.FindDefinition(id)))))return "Invalid saved wheel fitment.";
+                if(s.tireDefinitions!=null&&s.tireDefinitions.Length>0&&(category!=PartCategory.Tires||s.tireDefinitions.Length!=4||s.tireDefinitions.Any(id=>explicitCatalog.FindDefinition(id)==null||explicitCatalog.FindDefinition(id).category!=PartCategory.Tires||!explicitCatalog.Fits(spec,explicitCatalog.FindDefinition(id)))))return "Invalid saved tire fitment.";
+                var d = explicitCatalog.FindDefinition(s.definitionId); if (d == null || d.category != category || !explicitCatalog.Fits(spec, d)) return "Invalid saved setup part fitment.";
             }
             foreach (var f in typeof(Tune).GetFields()) if (f.FieldType == typeof(float) && !MechanicsSchema.Finite((float)f.GetValue(setup.tune))) return "Nonfinite saved tuning.";
             if (setup.tune.awdConfigured && (setup.tune.awd == null || setup.tune.awd.Validate() != null)) return "Invalid saved AWD tuning.";

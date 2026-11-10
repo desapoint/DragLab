@@ -20,6 +20,7 @@ namespace DragLab.Domain.Mechanics
         ICartCatalogRead sharedCatalog;
         int nextStockGroup, nextHoldGroup;
         bool disposed;
+        bool? usingCartReservationOverride;
 
         ScopedMarketReadSet(PlayerProfile value,ICartCatalogRead reader=null)
         {
@@ -30,6 +31,17 @@ namespace DragLab.Domain.Mechanics
         internal static ScopedMarketReadSet OpenBorrowed(PlayerProfile owner) => new ScopedMarketReadSet(owner);
         internal static ScopedMarketReadSet OpenBorrowed(PlayerProfile owner,ICartCatalogRead reader) => new ScopedMarketReadSet(owner,reader);
         internal bool IsDisposed => disposed;
+
+        internal void SetUsingCartReservation(bool value)
+        {
+            Check();
+            usingCartReservationOverride = value;
+        }
+
+        bool UsingCartReservation
+        {
+            get { Check(); return usingCartReservationOverride ?? owner.inventory.usingCartReservation; }
+        }
 
         internal StockResolution Stock(PartDefinition request)
         {
@@ -61,7 +73,7 @@ namespace DragLab.Domain.Mechanics
         {
             Check();
             var stock = Stock(request);
-            int available = Available(request) + (owner.inventory.usingCartReservation ? Held(request) : 0);
+            int available = Available(request) + (UsingCartReservation ? Held(request) : 0);
             int units = unit ? 1 : count;
             int price = unit ? InventoryPricing.NewUnit(request, count) : request.price;
             return ScopedSupplyQuote.From(PartsMarket.Calculate(available, stock.Found ? stock.DeliveryPercent : 10, units, price, quantity));
@@ -75,7 +87,7 @@ namespace DragLab.Domain.Mechanics
             int left = quote.LocalUnits;
             var holdBefore = new Dictionary<ReservedPartSupply,int>(ReferenceComparer<ReservedPartSupply>.Instance);
             var stockBefore = new Dictionary<NewPartStock,int>(ReferenceComparer<NewPartStock>.Instance);
-            if (owner.inventory.usingCartReservation && CartReservations.Active(owner))
+            if (UsingCartReservation && CartReservations.Active(owner))
             {
                 var matching = owner.inventory.cart.supply.Where(hold => hold.definitionId == request.id || stock.Snapshot.Found && StockContains(stock.Snapshot.IdentityGroup, hold.definitionId)).OrderBy(value => value.generation);
                 foreach (var hold in matching)
@@ -148,9 +160,18 @@ namespace DragLab.Domain.Mechanics
         }
         int ReadSourceStockUnits(NewPartStock stock)
         {
-            Check();int ignored=stock.units;
-            if(!stockGroups.TryGetValue(stock,out var group))stockGroups[stock]=group=nextStockGroup++;
-            return CurrentStock(group);
+            Check();
+            int sourceUnits = stock.units;
+            RegisterStockReferenceGroup(stock);
+            return stockOverlay.TryGetValue(stock, out var overlayUnits) ? overlayUnits : sourceUnits;
+        }
+
+        int RegisterStockReferenceGroup(NewPartStock stock)
+        {
+            if (stock == null) return -1;
+            if (stockGroups.TryGetValue(stock, out var group)) return group;
+            stockGroups[stock] = group = nextStockGroup++;
+            return group;
         }
 
         int CurrentHold(ReservedPartSupply hold)
@@ -265,7 +286,7 @@ namespace DragLab.Domain.Mechanics
             stockIndex = null;
             stockAliases = null;
             stockOverlay.Clear(); holdOverlay.Clear(); stockGroups.Clear(); holdGroups.Clear();
-            catalog?.Dispose(); catalog=null; sharedCatalog=null; owner = null; disposed = true;
+            catalog?.Dispose(); catalog=null; sharedCatalog=null; usingCartReservationOverride=null; owner = null; disposed = true;
         }
 
         internal readonly struct CatalogValue
@@ -292,7 +313,7 @@ namespace DragLab.Domain.Mechanics
             foreach (var stock in profile.inventory.market.parts)
             {
                 int initialUnits=stock.units;
-                int group=scope.StockByReference(stock).IdentityGroup;
+                int group=scope.RegisterStockReferenceGroup(stock);
                 initialUnits=scope.ReadSourceStockUnits(stock);
                 remaining[group] = initialUnits;
                 if (reserved)

@@ -41,6 +41,22 @@ namespace DragLab.Domain.Mechanics
             VehicleListings.RequireCurrent(profile,offer);if(string.IsNullOrEmpty(offer.listingId)||Known(offer))throw new InvalidOperationException("This listing is already fully disclosed.");
             offer.inspected=true;profile.vehicleStock.knowledgeRevision=checked(profile.vehicleStock.knowledgeRevision+1);
         }
+        internal static string ValidateForQuery(VehicleOffer offer)
+        {
+            if(offer==null||offer.parts==null||!offer.firstStarter)return Validate(offer);
+            var partsWindow=new List<PartInstance>(1);
+            var view=offer.QueryValidationView(partsWindow);
+            string error=Validate(view);
+            if(error!=null)return error;
+            foreach(var part in offer.parts)
+            {
+                partsWindow.Clear();
+                partsWindow.Add(OrderedCartQueryProjection.QueryTirePart(part));
+                error=Validate(view);
+                if(error!=null)return error;
+            }
+            return null;
+        }
         public static string Validate(VehicleOffer offer)
         {
             if(offer.disclosureVersion!=1||!MechanicsSchema.Finite(offer.reportedCondition)||offer.reportedCondition<0||offer.reportedCondition>1||offer.historyNotes==null||offer.historyNotes.Count>16||offer.historyNotes.Any(n=>string.IsNullOrWhiteSpace(n)||n.Length>160||n.Any(char.IsControl)))return "Invalid vehicle disclosure/history.";

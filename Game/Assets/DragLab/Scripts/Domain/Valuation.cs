@@ -110,6 +110,12 @@ namespace DragLab.Domain.Mechanics
         static PartInstance LoosePart(PlayerProfile profile,string id){for(int i=0;i<profile.parts.Count;i++){var part=profile.parts[i];if(part.instanceId==id&&part.location==PartLocation.Inventory)return part;}return null;}
         static LooseEngineElement LooseElement(PlayerProfile profile,string id){for(int i=0;i<profile.looseEngineElements.Count;i++){var item=profile.looseEngineElements[i];if(item.element.id==id)return item;}return null;}
         internal static double PartValue(PartInstance part, PartDefinition def, ValuationPolicy policy, BuyerPolicy buyer, List<ValuationLine> lines,MechanicalCatalog catalog=null)
+            =>PartValueCore(part,def,policy,buyer,lines,catalog==null?null:CartApplyCatalogReaders.Live(catalog));
+        internal static double PartValue(PartInstance part,PartDefinition def,ValuationPolicy policy,
+            BuyerPolicy buyer,List<ValuationLine> lines,ICartCatalogRead profileCatalog)
+            =>PartValueCore(part,def,policy,buyer,lines,profileCatalog);
+        private static double PartValueCore(PartInstance part,PartDefinition def,ValuationPolicy policy,
+            BuyerPolicy buyer,List<ValuationLine> lines,ICartCatalogRead profileCatalog)
         {
             var c = part.condition;
             if (def.category == PartCategory.Tires && c.tires != null && c.tires.Length == 4)
@@ -120,7 +126,7 @@ namespace DragLab.Domain.Mechanics
                 for (int i = 0; i < 4; i++)
                 {
                     var t = c.tires[i];
-                    var spec = catalog == null ? def : catalog.Find(TireFitments.DefinitionId(part, i)) ?? def;
+                    var spec = profileCatalog == null ? def : profileCatalog.FindDefinition(TireFitments.DefinitionId(part, i)) ?? def;
                     double baseValue = spec.price * .25 * policy.usedPartFraction;
                     var grade = Quality(policy,spec.quality);
                     double tread = t.failed ? 0 : Clamp(Math.Min(t.health, 1 - t.consumedLife), 0, 1);
@@ -136,8 +142,8 @@ namespace DragLab.Domain.Mechanics
                 return lines==null?Scale(total,buyer.parts):Change(lines, part.instanceId, "Loose-part buyer", total, buyer.parts, buyer.name);
             }
             double cataloguePrice=def.price;
-            if(def.category==PartCategory.Tires&&c.tires.Length==4&&catalog!=null){cataloguePrice=0;for(int i=0;i<4;i++)cataloguePrice+=catalog.Find(TireFitments.DefinitionId(part,i)).price*.25;}
-            if(def.category==PartCategory.Wheels&&WheelFitments.HasOverrides(part)&&catalog!=null){cataloguePrice=0;for(int i=0;i<4;i++)cataloguePrice+=catalog.Find(WheelFitments.DefinitionId(part,i)).price*.25;}
+            if(def.category==PartCategory.Tires&&c.tires.Length==4&&profileCatalog!=null){cataloguePrice=0;for(int i=0;i<4;i++)cataloguePrice+=profileCatalog.FindDefinition(TireFitments.DefinitionId(part,i)).price*.25;}
+            if(def.category==PartCategory.Wheels&&WheelFitments.HasOverrides(part)&&profileCatalog!=null){cataloguePrice=0;for(int i=0;i<4;i++)cataloguePrice+=profileCatalog.FindDefinition(WheelFitments.DefinitionId(part,i)).price*.25;}
             double value = cataloguePrice * policy.usedPartFraction;
             if(lines!=null)lines.Add(new ValuationLine(part.instanceId, def.name, 0, value, "Catalogue " + DisplayUnits.Money(cataloguePrice) + " × used-market " + policy.usedPartFraction.ToString("P0") + "; actual item " + part.instanceId));
             var quality = Quality(policy,def.quality);
@@ -165,20 +171,37 @@ namespace DragLab.Domain.Mechanics
             long revision=profile.revision;
             return (id,unit)=>{if(profile.revision!=revision)throw new InvalidOperationException("Price view changed; refresh inventory.");return DisplayLooseTotal(profile,profile.catalog,policy,unit?ValuationKind.LooseElement:ValuationKind.LoosePart,id,buyerId,nowUtcTicks);};
         }
+        internal static CartQuerySalePriceView CreateQuerySalePriceView(PlayerProfile profile,
+            ValuationPolicy policy,string buyerId,long nowUtcTicks,ICartCatalogRead explicitCatalog,
+            ICartCatalogRead profileCatalog,ReservedBuildContext reservations)
+            =>new CartQuerySalePriceView(profile,policy,buyerId,nowUtcTicks,explicitCatalog,
+                profileCatalog,reservations);
         static int DisplayLooseTotal(PlayerProfile profile,MechanicalCatalog catalog,ValuationPolicy policy,ValuationKind kind,string assetId,string buyerId,long nowUtcTicks)
         {
-            if(profile==null||catalog==null||policy==null||kind!=ValuationKind.LoosePart&&kind!=ValuationKind.LooseElement||nowUtcTicks<=0||nowUtcTicks>DateTime.MaxValue.Ticks-TimeSpan.FromDays(1).Ticks)throw new InvalidOperationException("Invalid valuation request.");
+            if(catalog==null)throw new InvalidOperationException("Invalid valuation request.");
+            return DisplayLooseTotalCore(profile,CartApplyCatalogReaders.Live(catalog),policy,kind,assetId,buyerId,nowUtcTicks);
+        }
+        internal static int DisplayLooseTotal(PlayerProfile profile,ICartCatalogRead profileCatalog,
+            ValuationPolicy policy,ValuationKind kind,string assetId,string buyerId,long nowUtcTicks,
+            ReservedBuildContext reservations)
+            =>DisplayLooseTotalCore(profile,profileCatalog,policy,kind,assetId,buyerId,nowUtcTicks,
+                OrderedCartQueryProjection.QueryTirePart);
+        private static int DisplayLooseTotalCore(PlayerProfile profile,ICartCatalogRead profileCatalog,
+            ValuationPolicy policy,ValuationKind kind,string assetId,string buyerId,long nowUtcTicks,
+            Func<PartInstance,PartInstance> queryPartReader = null)
+        {
+            if(profile==null||profileCatalog==null||policy==null||kind!=ValuationKind.LoosePart&&kind!=ValuationKind.LooseElement||nowUtcTicks<=0||nowUtcTicks>DateTime.MaxValue.Ticks-TimeSpan.FromDays(1).Ticks)throw new InvalidOperationException("Invalid valuation request.");
             var buyer=Buyer(policy,buyerId);if(buyer==null)throw new InvalidOperationException("Unknown buyer.");
             double total;
             if(kind==ValuationKind.LoosePart){
                 var item=LoosePart(profile,assetId);
                 if(item==null)throw new InvalidOperationException("Quote requires an owned loose part without retained descendants.");
-                var definition=catalog.Find(item.definitionId);if(definition.price<0)throw new InvalidOperationException("Invalid catalogue price.");
-                total=PartValue(item,definition,policy,buyer,null,catalog);
+                var definition=profileCatalog.FindDefinition(item.definitionId);if(definition.price<0)throw new InvalidOperationException("Invalid catalogue price.");
+                total=PartValue(queryPartReader==null?item:queryPartReader(item),definition,policy,buyer,null,profileCatalog);
             }else{
                 var element=LooseElement(profile,assetId);
                 if(element==null)throw new InvalidOperationException("Quote requires an owned loose engine element without retained descendants.");
-                total=LooseElementValue(element,catalog,policy,buyer,null,out _);
+                total=LooseElementValue(element,profileCatalog,policy,buyer,null,out _);
             }
             GarageBusiness.Reserved(profile,assetId);
             profile.runCheckpoints.Any(r=>!r.settled);
@@ -186,6 +209,8 @@ namespace DragLab.Domain.Mechanics
             return checked((int)Math.Round(total,MidpointRounding.AwayFromZero));
         }
         static double LooseElementValue(LooseEngineElement element,MechanicalCatalog catalog,ValuationPolicy policy,BuyerPolicy buyer,List<ValuationLine> lines,out bool faulty)
+            =>LooseElementValue(element,CartApplyCatalogReaders.Live(catalog),policy,buyer,lines,out faulty);
+        private static double LooseElementValue(LooseEngineElement element,ICartCatalogRead profileCatalog,ValuationPolicy policy,BuyerPolicy buyer,List<ValuationLine> lines,out bool faulty)
         {
             faulty=false;
             double loose=element.unitPrice*policy.usedPartFraction;
@@ -193,7 +218,7 @@ namespace DragLab.Domain.Mechanics
                 var t=element.tire;
                 faulty=t.failed||t.health<=0||t.consumedLife>=1;
                 // The old receipt path performs this lookup while making its line. Keep its failure behavior.
-                var tireDefinition=catalog.Find(element.definitionId);
+                var tireDefinition=profileCatalog.FindDefinition(element.definitionId);
                 string tireDefinitionName=tireDefinition.name;
                 if(lines!=null)lines.Add(new ValuationLine(element.element.id,"Individual tire / "+tireDefinitionName,0,loose,"Owned tire / unique identity "+element.element.id));
                 double remaining=faulty?0:Clamp(Math.Min(t.health,1-t.consumedLife),0,1);
@@ -297,6 +322,44 @@ namespace DragLab.Domain.Mechanics
             foreach (var id in p.parts.Select(i => i.definitionId).Concat(p.looseEngineElements.Select(e => e.definitionId)).Distinct().OrderBy(id => id, StringComparer.Ordinal)) payload.Append(JsonUtility.ToJson(catalog.Find(id)));
             foreach (var model in p.cars.Select(c => c.vehicleId).Concat(p.engines.Select(e => e.vehicleDefinitionId)).Distinct().OrderBy(id => id, StringComparer.Ordinal)) payload.Append(JsonUtility.ToJson(catalog.Spec(model)));
             using (var sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(payload.ToString())));
+        }
+    }
+
+    internal sealed class CartQuerySalePriceView
+    {
+        readonly PlayerProfile profile;
+        readonly ValuationPolicy policy;
+        readonly string buyerId;
+        readonly long nowUtcTicks;
+        readonly ICartCatalogRead explicitCatalog,profileCatalog;
+        readonly ReservedBuildContext reservations;
+        bool validated;
+        long revision;
+
+        internal CartQuerySalePriceView(PlayerProfile profile,ValuationPolicy policy,string buyerId,
+            long nowUtcTicks,ICartCatalogRead explicitCatalog,ICartCatalogRead profileCatalog,
+            ReservedBuildContext reservations)
+        {
+            this.profile=profile;this.policy=policy;this.buyerId=buyerId;this.nowUtcTicks=nowUtcTicks;
+            this.explicitCatalog=explicitCatalog;this.profileCatalog=profileCatalog;
+            this.reservations=reservations;
+        }
+
+        internal int DisplayLooseTotal(ValuationKind kind,string assetId)
+        {
+            if(!validated)
+            {
+                policy.Validate();
+                string invalid=MechanicsOwnership.ValidateForQuoteTyped(profile,explicitCatalog,
+                    profileCatalog,reservations);
+                if(invalid!=null)throw new InvalidOperationException(invalid);
+                revision=profile.revision;
+                validated=true;
+            }
+            if(profile.revision!=revision)
+                throw new InvalidOperationException("Price view changed; refresh inventory.");
+            return Valuations.DisplayLooseTotal(profile,profileCatalog,policy,kind,assetId,buyerId,
+                nowUtcTicks,reservations);
         }
     }
 }
