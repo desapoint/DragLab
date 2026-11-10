@@ -2,7 +2,9 @@
 
 ## Cart query caller activation
 
-The dormant query is committed as `af536ff`. The Luna-high-reviewed [caller activation design](S06D2B1_CALLER_ACTIVATION.md) maps native and F8 users, intermediate physical and valuation data, typed reservation values and action freshness. Next, freeze the exact field inventory, independent reference coverage and exclusive source ownership for the missing capabilities. Activate every supported live caller only after those capabilities pass their separate review and tests.
+The dormant query is committed as `af536ff`. The Luna-high-reviewed [caller activation design](S06D2B1_CALLER_ACTIVATION.md) maps native and F8 users, intermediate physical and valuation data, typed reservation values and action freshness. The first missing capability, [standalone typed inventory prices](S06D2B1_CALLER_PRICE_CONTRACT.md), passed 284 assertions and a Windows development build on the same frozen source. Independent Luna-high accepted it for the local checkpoint. [Results](../../reports/save-refactor/S06D2B1_CALLER_PRICE_RESULTS.md).
+
+Next, freeze the physical field inventory, independent reference coverage and exclusive source ownership for the remaining capabilities. Activate every supported live caller only after those capabilities pass their separate review and tests. Runtime domain data manipulation must use typed values throughout, and ordinary saves must write affected records without cloning the full profile. Legacy JSON belongs at explicitly documented file boundaries.
 
 ## L1D dormant query implementation ownership
 

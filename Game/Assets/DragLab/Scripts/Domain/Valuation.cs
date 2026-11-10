@@ -171,6 +171,48 @@ namespace DragLab.Domain.Mechanics
             long revision=profile.revision;
             return (id,unit)=>{if(profile.revision!=revision)throw new InvalidOperationException("Price view changed; refresh inventory.");return DisplayLooseTotal(profile,profile.catalog,policy,unit?ValuationKind.LooseElement:ValuationKind.LoosePart,id,buyerId,nowUtcTicks);};
         }
+        internal static LooseSalePriceBatch CaptureLooseSalePrices(PlayerProfile profile,
+            ValuationPolicy policy, string buyerId, long nowUtcTicks, ReservedBuildContext reservations,
+            LooseSalePriceRequest[] requests, bool stopOnFirstPriceError)
+        {
+            if (requests == null) throw new ArgumentNullException(nameof(requests));
+            if (reservations == null) throw new ArgumentNullException(nameof(reservations));
+            var ownedRequests = (LooseSalePriceRequest[])requests.Clone();
+            using (var scope = new CartQueryOperationScope(profile))
+            {
+                var catalog = scope.GetCatalog();
+                var view = CreateQuerySalePriceView(profile, policy, buyerId, nowUtcTicks, catalog, catalog, reservations);
+                try { view.EnsureValidated(); }
+                catch (Exception error) { return new LooseSalePriceBatch(CapturePriceError(error), null); }
+
+                var rows = new List<LooseSalePriceRow>(ownedRequests.Length);
+                foreach (var request in ownedRequests)
+                {
+                    try
+                    {
+                        var kind = request.IsUnit ? ValuationKind.LooseElement : ValuationKind.LoosePart;
+                        int price = view.DisplayLooseTotal(kind, request.AssetId);
+                        rows.Add(new LooseSalePriceRow(request, price, null));
+                    }
+                    catch (Exception error)
+                    {
+                        rows.Add(new LooseSalePriceRow(request, null, CapturePriceError(error)));
+                        if (stopOnFirstPriceError) break;
+                    }
+                }
+                return new LooseSalePriceBatch(null, rows);
+            }
+        }
+
+        static LooseSalePriceError CapturePriceError(Exception error)
+        {
+            if (error is CartQueryCapturedValidationException captured)
+                return new LooseSalePriceError(captured.CapturedErrorType, captured.CapturedErrorMessage,
+                    captured.CapturedErrorParameterName);
+            return new LooseSalePriceError(error.GetType().FullName, error.Message,
+                (error as ArgumentException)?.ParamName);
+        }
+
         internal static CartQuerySalePriceView CreateQuerySalePriceView(PlayerProfile profile,
             ValuationPolicy policy,string buyerId,long nowUtcTicks,ICartCatalogRead explicitCatalog,
             ICartCatalogRead profileCatalog,ReservedBuildContext reservations)
@@ -325,6 +367,39 @@ namespace DragLab.Domain.Mechanics
         }
     }
 
+    internal readonly struct LooseSalePriceRequest
+    {
+        internal readonly string AssetId;
+        internal readonly bool IsUnit;
+        internal LooseSalePriceRequest(string assetId, bool isUnit) { AssetId = assetId; IsUnit = isUnit; }
+    }
+
+    internal sealed class LooseSalePriceError
+    {
+        internal readonly string TypeName, Message, ParameterName;
+        internal LooseSalePriceError(string typeName, string message, string parameterName)
+        { TypeName = typeName; Message = message; ParameterName = parameterName; }
+    }
+
+    internal readonly struct LooseSalePriceRow
+    {
+        internal readonly LooseSalePriceRequest Request;
+        internal readonly int? Price;
+        internal readonly LooseSalePriceError Error;
+        internal LooseSalePriceRow(LooseSalePriceRequest request, int? price, LooseSalePriceError error)
+        { Request = request; Price = price; Error = error; }
+    }
+
+    internal sealed class LooseSalePriceBatch
+    {
+        readonly LooseSalePriceRow[] rows;
+        internal readonly LooseSalePriceError Error;
+        internal int Count => rows.Length;
+        internal LooseSalePriceRow this[int index] => rows[index];
+        internal LooseSalePriceBatch(LooseSalePriceError error, List<LooseSalePriceRow> rows)
+        { Error = error; this.rows = rows?.ToArray() ?? Array.Empty<LooseSalePriceRow>(); }
+    }
+
     internal sealed class CartQuerySalePriceView
     {
         readonly PlayerProfile profile;
@@ -347,19 +422,22 @@ namespace DragLab.Domain.Mechanics
 
         internal int DisplayLooseTotal(ValuationKind kind,string assetId)
         {
-            if(!validated)
-            {
-                policy.Validate();
-                string invalid=MechanicsOwnership.ValidateForQuoteTyped(profile,explicitCatalog,
-                    profileCatalog,reservations);
-                if(invalid!=null)throw new InvalidOperationException(invalid);
-                revision=profile.revision;
-                validated=true;
-            }
+            EnsureValidated();
             if(profile.revision!=revision)
                 throw new InvalidOperationException("Price view changed; refresh inventory.");
             return Valuations.DisplayLooseTotal(profile,profileCatalog,policy,kind,assetId,buyerId,
                 nowUtcTicks,reservations);
+        }
+
+        internal void EnsureValidated()
+        {
+            if (validated) return;
+            policy.Validate();
+            string invalid = MechanicsOwnership.ValidateForQuoteTyped(profile, explicitCatalog,
+                profileCatalog, reservations);
+            if (invalid != null) throw new InvalidOperationException(invalid);
+            revision = profile.revision;
+            validated = true;
         }
     }
 }
