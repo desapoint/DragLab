@@ -1,5 +1,9 @@
 # Save/state refactor execution ledger
 
+## Cart query caller activation
+
+The dormant query is committed as `af536ff`. The Luna-high-reviewed [caller activation design](S06D2B1_CALLER_ACTIVATION.md) maps native and F8 users, intermediate physical and valuation data, typed reservation values and action freshness. Next, freeze the exact field inventory, independent reference coverage and exclusive source ownership for the missing capabilities. Activate every supported live caller only after those capabilities pass their separate review and tests.
+
 ## L1D dormant query implementation ownership
 
 **Accepted dormant query checkpoint.** The full four-purpose matrix passed 6,032 assertions. Raw Apply, malformed tires, shared mechanics and browser, frozen reference liveness and reserved-build regressions passed, and the Windows development player built successfully. Each run matched all 2,183 frozen source hashes. Independent Luna-high approved the source and final evidence. [Results](../../reports/save-refactor/S06D2B1L1D_RESULTS.md), [review](S06D2B1L1D_IMPLEMENTATION_REVIEW.md).
