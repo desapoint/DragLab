@@ -21,6 +21,7 @@ namespace DragLab.Domain.Mechanics
         int nextStockGroup, nextHoldGroup;
         bool disposed;
         bool? usingCartReservationOverride;
+        bool browserReservationCleared;
 
         ScopedMarketReadSet(PlayerProfile value,ICartCatalogRead reader=null)
         {
@@ -36,6 +37,14 @@ namespace DragLab.Domain.Mechanics
         {
             Check();
             usingCartReservationOverride = value;
+        }
+
+        // Browser's explicit follow-up replay has the post-clear reservation
+        // view while retaining the stock overlay accumulated by earlier rows.
+        internal void ClearCartReservationForBrowser()
+        {
+            Check();
+            browserReservationCleared = true;
         }
 
         bool UsingCartReservation
@@ -60,7 +69,7 @@ namespace DragLab.Domain.Mechanics
         {
             Check();
             var p = owner;
-            if (!CartReservations.Active(p)) return 0;
+            if (browserReservationCleared || !CartReservations.Active(p)) return 0;
             var stock = ResolveStock(request);
             var supply = p.inventory.cart.supply;
             int sum = 0;
@@ -87,7 +96,7 @@ namespace DragLab.Domain.Mechanics
             int left = quote.LocalUnits;
             var holdBefore = new Dictionary<ReservedPartSupply,int>(ReferenceComparer<ReservedPartSupply>.Instance);
             var stockBefore = new Dictionary<NewPartStock,int>(ReferenceComparer<NewPartStock>.Instance);
-            if (UsingCartReservation && CartReservations.Active(owner))
+            if (!browserReservationCleared && UsingCartReservation && CartReservations.Active(owner))
             {
                 var matching = owner.inventory.cart.supply.Where(hold => hold.definitionId == request.id || stock.Snapshot.Found && StockContains(stock.Snapshot.IdentityGroup, hold.definitionId)).OrderBy(value => value.generation);
                 foreach (var hold in matching)

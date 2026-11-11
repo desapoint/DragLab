@@ -35,7 +35,7 @@ namespace DragLab.Domain.Mechanics
             var old=pack.condition.elements[corner];string oldDefinition=DefinitionId(pack,corner);
             p.looseEngineElements.Add(new LooseEngineElement{definitionId=oldDefinition,unitPrice=InventoryPricing.NewUnit(p.catalog.Find(oldDefinition),4),element=old.Copy()});
             var next=unit.element.Copy();next.role="wheel";next.definitionId=unit.definitionId;next.cylinder=corner;next.valve=-1;pack.condition.elements[corner]=next;p.looseEngineElements.Remove(unit);
-            pack.condition.health=pack.condition.elements.Min(e=>e.health);pack.condition.failed=pack.condition.elements.All(e=>e.Failed);pack.condition.failureReason=pack.condition.failed?"Wheels unavailable":"";pack.condition.serviceCount++;pack.condition.lastService="Individual wheel replaced / "+InventoryUnits.PositionLabel(p,car,unit.definitionId,position);
+            RefreshReplacement(pack, InventoryUnits.PositionLabel(p,car,unit.definitionId,position));
         }
         internal static void Install(ICartApplyState state,PartMoveCarState car,LooseEngineElement unit,CartApplyIdentityRef unitIdentity,string position,int rowIndex,int quantityOrdinal,PartMoveMemberPolicy memberPolicy)
         {
@@ -52,7 +52,16 @@ namespace DragLab.Domain.Mechanics
             pack=state.EditPart(pack);
             var next=unit.element.Copy();next.role="wheel";next.definitionId=unit.definitionId;next.cylinder=corner;next.valve=-1;pack.condition.elements[corner]=next;
             state.RemoveUnit(unit);
-            pack.condition.health=pack.condition.elements.Min(e=>e.health);pack.condition.failed=pack.condition.elements.All(e=>e.Failed);pack.condition.failureReason=pack.condition.failed?"Wheels unavailable":"";pack.condition.serviceCount++;pack.condition.lastService="Individual wheel replaced / "+InventoryUnits.PositionLabel(state,car,unit.definitionId,position);
+            RefreshReplacement(pack, InventoryUnits.PositionLabel(state,car,unit.definitionId,position));
+        }
+
+        internal static void RefreshReplacement(PartInstance pack, string label)
+        {
+            pack.condition.health = pack.condition.elements.Min(member => member.health);
+            pack.condition.failed = pack.condition.elements.All(member => member.Failed);
+            pack.condition.failureReason = pack.condition.failed ? "Wheels unavailable" : "";
+            pack.condition.serviceCount++;
+            pack.condition.lastService = "Individual wheel replaced / " + label;
         }
     }
 }

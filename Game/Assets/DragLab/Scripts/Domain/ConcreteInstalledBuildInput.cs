@@ -106,7 +106,53 @@ namespace DragLab.Domain
             var ownedComponents=components.Where(component=>component.Part!=null)
                 .Select(component=>new InstalledBuildComponent(component.Part.slot,component.Part.Copy())).ToArray();
             if(healthy) InspectionBuild.ResetHealthOnDetachedComponents(ownedComponents.Select(component=>component.Part));
-            var result=InstalledBuildResolution.Resolve(catalog,vehicleId,new Dictionary<PartCategory,string>(definitions),tune?.Copy(),
+            return ResolveInspection(catalog, new Dictionary<PartCategory,string>(definitions), ownedComponents);
+        }
+
+        internal Dictionary<PartCategory,string> CopyDefinitions() => new Dictionary<PartCategory,string>(definitions);
+        internal Tune CopyTune() => tune?.Copy();
+
+        internal PartInstance CopyFittedPart(string slot, string definitionId = null)
+        {
+            var match = components.FirstOrDefault(component => component.Part != null
+                && (slot != null ? component.Slot == slot : component.Part.definitionId == definitionId));
+            return match.Part?.Copy();
+        }
+
+        internal InspectionBuild InspectReplacement(ICartCatalogRead catalog, PartDefinition definition,
+            PartInstance replacement, bool replaceMember)
+        {
+            string slot = definition.category.ToString();
+            var map = CopyDefinitions();
+            var parts = new List<InstalledBuildComponent>(components.Length + 1);
+            foreach (var component in components)
+            {
+                if (component.Part == null) continue;
+                if (component.Part.slot == slot)
+                {
+                    if (replaceMember && component.Part.instanceId == replacement.instanceId)
+                        parts.Add(new InstalledBuildComponent(slot, replacement));
+                }
+                else parts.Add(new InstalledBuildComponent(component.Part.slot, component.Part.Copy()));
+            }
+            if (!replaceMember)
+            {
+                map[definition.category] = definition.id;
+                var part = replacement?.Copy() ?? new PartInstance
+                {
+                    instanceId = "preview/" + definition.id,
+                    definitionId = definition.id
+                };
+                part.slot = slot;
+                parts.Add(new InstalledBuildComponent(slot, part));
+            }
+            return ResolveInspection(catalog, map, parts);
+        }
+
+        InspectionBuild ResolveInspection(ICartCatalogRead catalog, IDictionary<PartCategory,string> map,
+            IReadOnlyList<InstalledBuildComponent> ownedComponents)
+        {
+            var result=InstalledBuildResolution.Resolve(catalog,vehicleId,map,tune?.Copy(),
                 ownedComponents,!string.IsNullOrEmpty(engineAssemblyId),false,false,
                 MissingEngineInspection,null,null,true);
             if(fluids==null)throw new InvalidOperationException("Inspection requires captured fluid state.");

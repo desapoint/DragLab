@@ -18,11 +18,17 @@ namespace DragLab.Domain.Mechanics
         {EngineRebuilds.RequireAvailable(car);var item=p.parts.Find(i=>i.instanceId==partId);if(item==null||!car.installed.slots.Any(s=>s.partInstanceId==partId)||item.condition.elements==null||item.condition.elements.Length==0)throw new InvalidOperationException("Individual part is no longer installed.");if(item.condition.failed)foreach(var e in item.condition.elements)e.health=0;return item;}
         public static void RefreshAggregate(ComponentCondition c)
         {if(c.elements==null||c.elements.Length==0)return;c.health=c.elements.Average(e=>e.health);c.failed=c.elements.All(e=>e.Failed);c.failureReason=c.failed?"All individual components unavailable":"";}
+        internal static EngineElement MatchedMemberReplacement(PartDefinition definition,PartDefinition spareDefinition,EngineElement old,LooseEngineElement unit)
+        {
+            if(spareDefinition==null||spareDefinition.category!=definition.category||spareDefinition.fitment!=definition.fitment||spareDefinition.id!=definition.id||!EngineElements.MatchesCategory(definition.category,unit.element)||unit.element.role!=old.role||unit.element.Failed)
+                throw new InvalidOperationException("Spare needs the same matched specification and role; mixed piston masses/profiles require a complete matched kit.");
+            var replacement=unit.element.Copy();replacement.cylinder=old.cylinder;replacement.valve=old.valve;return replacement;
+        }
         public static void Replace(PlayerProfile p,string carId,string partId,string elementId,string spareId=null)
         {
             var car=p.cars.Find(c=>c.instanceId==carId);var item=Installed(p,car,partId);if(p.catalog.Find(item.definitionId).category==PartCategory.Tires)throw new InvalidOperationException("Use per-corner tire replacement instead of generic engine-element service.");if(p.catalog.Find(item.definitionId).category==PartCategory.Wheels){int corner=Array.FindIndex(item.condition.elements,e=>e.id==elementId);if(corner<0)throw new InvalidOperationException("Wheel position changed.");var unit=spareId==null?InventoryUnits.Buy(p,carId,WheelFitments.DefinitionId(item,corner),"wheel"):p.looseEngineElements.Find(u=>u.element.id==spareId);if(unit==null||p.catalog.Find(unit.definitionId)?.category!=PartCategory.Wheels)throw new InvalidOperationException("Choose an owned compatible wheel.");InventoryUnits.Install(p,carId,unit.element.id,"wheel:"+corner);return;}ReplacePack(p,item,elementId,spareId);
         }
-        internal static void Replace(ICartApplyState state,string carId,PartInstance sourcePart,string elementId,LooseEngineElement sourceUnit,CartApplyIdentityRef unitIdentity,int rowIndex,int quantityOrdinal,PartMoveMemberPolicy memberPolicy)
+        internal static void Replace(ICartApplyState state,string carId,PartInstance sourcePart,string elementId,LooseEngineElement sourceUnit,CartApplyIdentityRef unitIdentity,int rowIndex,int quantityOrdinal,PartMoveMemberPolicy memberPolicy,bool useProjectedPosition=false)
         {
             var car=state.FindCarState(carId);
             EngineRebuilds.RequireAvailable(car!=null,car?.GarageJobId,car!=null&&car.RebuildActive);
@@ -42,8 +48,8 @@ namespace DragLab.Domain.Mechanics
                 if(corner<0)throw new InvalidOperationException("Wheel position changed.");
                 throw new InvalidOperationException("Choose an owned compatible wheel.");
             }
-            var requestedElement=CartApplyIdentityRef.Existing(elementId);
-            var old=part.condition.elements.FirstOrDefault(e=>(state.IsCandidateCreated(part)?state.IdentityFromOwnedField(e.id):CartApplyIdentityRef.Existing(e.id))==requestedElement);
+            var requestedElement=useProjectedPosition?state.IdentityFromOwnedField(elementId):CartApplyIdentityRef.Existing(elementId);
+            var old=part.condition.elements.FirstOrDefault(e=>(useProjectedPosition||state.IsCandidateCreated(part)?state.IdentityFromOwnedField(e.id):CartApplyIdentityRef.Existing(e.id))==requestedElement);
             if(old==null)throw new InvalidOperationException("Individual component changed; refresh the quote.");
             var definition=state.Catalog.FindDefinition(part.definitionId);
             LooseEngineElement unit=sourceUnit;
@@ -55,9 +61,7 @@ namespace DragLab.Domain.Mechanics
             }
             unit=unit??state.FindUnit(unitIdentity);
             var spareDefinition=unit==null?null:state.Catalog.FindDefinition(unit.definitionId);
-            if(spareDefinition==null||spareDefinition.category!=definition.category||spareDefinition.fitment!=definition.fitment||spareDefinition.id!=definition.id||!EngineElements.MatchesCategory(definition.category,unit.element)||unit.element.role!=old.role||unit.element.Failed)
-                throw new InvalidOperationException("Spare needs the same matched specification and role; mixed piston masses/profiles require a complete matched kit.");
-            var replacement=unit.element.Copy();replacement.cylinder=old.cylinder;replacement.valve=old.valve;
+            var replacement=MatchedMemberReplacement(definition,spareDefinition,old,unit);
             state.RemoveUnit(unit);
             int index=Array.IndexOf(part.condition.elements,old);
             state.AppendUnit(new LooseEngineElement{definitionId=part.definitionId,unitPrice=Price(definition,part.condition),element=old.Copy()});

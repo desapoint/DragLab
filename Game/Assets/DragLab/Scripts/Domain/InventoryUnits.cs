@@ -137,7 +137,7 @@ namespace DragLab.Domain.Mechanics
             using(var state=new LiveCartApplyState(p))
                 InstallUnit(state,carId,null,CartApplyIdentityRef.Existing(unitId),position,-1,0,state.MemberPolicy);
         }
-        internal static void InstallUnit(ICartApplyState state,string carId,LooseEngineElement unit,CartApplyIdentityRef unitIdentity,string position,int rowIndex,int quantityOrdinal,PartMoveMemberPolicy memberPolicy)
+        internal static void InstallUnit(ICartApplyState state,string carId,LooseEngineElement unit,CartApplyIdentityRef unitIdentity,string position,int rowIndex,int quantityOrdinal,PartMoveMemberPolicy memberPolicy,bool useProjectedPosition=false)
         {
             var car=state.FindCarState(carId);
             if(car==null)throw new InvalidOperationException("Owned car no longer exists.");
@@ -163,7 +163,7 @@ namespace DragLab.Domain.Mechanics
             if(incoming==null||!state.Catalog.Fits(state.Catalog.Spec(car.VehicleId),incoming))throw new InvalidOperationException("Individual part does not fit this car.");
             if(unit.tire==null)
             {
-                EngineElementService.Replace(state,carId,pack,position,unit,unitIdentity,rowIndex,quantityOrdinal,memberPolicy);
+                EngineElementService.Replace(state,carId,pack,position,unit,unitIdentity,rowIndex,quantityOrdinal,memberPolicy,useProjectedPosition);
                 if(state.CaptureEffects)state.MarkAffectedCar(car);
                 return;
             }

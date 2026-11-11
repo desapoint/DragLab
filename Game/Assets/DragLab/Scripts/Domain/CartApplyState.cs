@@ -138,7 +138,7 @@ namespace DragLab.Domain.Mechanics
         ICartCatalogRead borrowedCatalog;
         readonly bool ownsCatalogRead=true;
         bool? usingCartReservationOverride;
-        CandidateIdentityAllocator allocator;Func<int,string> symbolProposer;bool cashRead,hasCashScalar,disposed,sourceIdsCaptured,childScopesClosed;int cashScalar,cashBefore,errorIndex,nextIdentity;
+        CandidateIdentityAllocator allocator;Func<int,string> symbolProposer;bool cashRead,hasCashScalar,disposed,sourceIdsCaptured,childScopesClosed,browserReservationCleared;int cashScalar,cashBefore,errorIndex,nextIdentity;
         HashSet<string> sourceIds;
         internal CartApplyWorkingSet(PlayerProfile owner,Func<int,string> symbolProposer=null):base(owner,true) { this.symbolProposer=symbolProposer; }
         internal CartApplyWorkingSet(PlayerProfile owner,ICartCatalogRead borrowedCatalog,Func<int,string> symbolProposer=null):base(owner,true)
@@ -162,6 +162,29 @@ namespace DragLab.Domain.Mechanics
             // A later actual getter marks the read and observes this baseline.
             cashBefore=value;cashScalar=value;hasCashScalar=true;
         }
+        internal void ResetPreviewCash(int value)
+        {
+            CheckAlive();
+            cashBefore=value;cashScalar=value;hasCashScalar=true;cashRead=false;
+        }
+        internal void ClearCartReservationForBrowser()
+        {
+            CheckAlive();
+            if (browserReservationCleared) return;
+            _ = Catalog;
+            var cart = SourceProfile.inventory.cart;
+            market.ClearCartReservationForBrowser();
+            browserReservationCleared = true;
+            if (cart.generation < SourceProfile.inventory.market.generation)
+            {
+                var oldUsed = new HashSet<string>(cart.lines.Where(line => line?.action == CartAction.BuyUsed)
+                    .Select(line => line.assetId), StringComparer.Ordinal);
+                if (oldUsed.Count == 0) return;
+                foreach (var row in DealerInOrder.ToArray())
+                    if (row != null && oldUsed.Contains(OwnedFieldValue(row.Identity))) RemoveDealerStock(row);
+            }
+        }
+        internal bool BrowserReservationWasCleared => browserReservationCleared;
         bool ICartApplyState.HasUnsettledRun=>HasUnsettledRun;
         public bool HasCashRead=>cashRead;
         public int Cash { get { cashRead=true;if(!hasCashScalar){cashScalar=SourceProfile.cash;cashBefore=cashScalar;hasCashScalar=true;}return cashScalar;} set {cashRead=true;cashScalar=value;hasCashScalar=true;} }
@@ -293,7 +316,7 @@ namespace DragLab.Domain.Mechanics
             =>bindings==null?null:bindings.Select(binding=>binding==null?(CartApplyIdentityRef?)null:map(binding.partInstanceId));
         void CheckAlive(){if(disposed)throw new ObjectDisposedException(nameof(CartApplyWorkingSet));}
         void Check(){CheckAlive();if(SourceProfile==null)throw new NullReferenceException();}
-        public override void Dispose(){if(disposed)return;disposed=true;market?.Dispose();bool marketClosed=market==null||market.IsDisposed;if(ownsCatalogRead)catalogRead?.Dispose();bool catalogClosed=!ownsCatalogRead||catalogRead==null||catalogRead is ScopedCartCatalogRead scoped&&scoped.IsDisposed;childScopesClosed=marketClosed&&catalogClosed;market=null;catalogRead=null;borrowedCatalog=null;usingCartReservationOverride=null;catalogSource=null;supply=null;allocator?.Close();allocator=null;symbolProposer=null;partAdds.Clear();partDeletes.Clear();unitAdds.Clear();unitDeletes.Clear();dealerAdds.Clear();dealerDeletes.Clear();dealerHandles.Clear();virtualParts.Clear();virtualUnits.Clear();symbols.Clear();identityInfo.Clear();identityList.Clear();effects.Clear();allDeltas.Clear();unitEdits.Clear();unitEditSourcesByCopy.Clear();partWriteOrder.Clear();partWriteSet.Clear();unitWriteOrder.Clear();unitWriteSet.Clear();dealerWriteOrder.Clear();dealerWriteSet.Clear();sourceIds?.Clear();sourceIds=null;captureContext.Clear();base.Dispose();}
+        public override void Dispose(){if(disposed)return;disposed=true;market?.Dispose();bool marketClosed=market==null||market.IsDisposed;if(ownsCatalogRead)catalogRead?.Dispose();bool catalogClosed=!ownsCatalogRead||catalogRead==null||catalogRead is ScopedCartCatalogRead scoped&&scoped.IsDisposed;childScopesClosed=marketClosed&&catalogClosed;market=null;catalogRead=null;borrowedCatalog=null;usingCartReservationOverride=null;catalogSource=null;supply=null;allocator?.Close();allocator=null;symbolProposer=null;browserReservationCleared=false;partAdds.Clear();partDeletes.Clear();unitAdds.Clear();unitDeletes.Clear();dealerAdds.Clear();dealerDeletes.Clear();dealerHandles.Clear();virtualParts.Clear();virtualUnits.Clear();symbols.Clear();identityInfo.Clear();identityList.Clear();effects.Clear();allDeltas.Clear();unitEdits.Clear();unitEditSourcesByCopy.Clear();partWriteOrder.Clear();partWriteSet.Clear();unitWriteOrder.Clear();unitWriteSet.Clear();dealerWriteOrder.Clear();dealerWriteSet.Clear();sourceIds?.Clear();sourceIds=null;captureContext.Clear();base.Dispose();}
         sealed class CandidateIdentityAllocator:ICartIdentityAllocator
         {CartApplyWorkingSet state;internal CandidateIdentityAllocator(CartApplyWorkingSet value){state=value;}public CartApplyAllocatedIdentity Allocate(string kind,int rowIndex,int quantityOrdinal,string memberPath)=>state.Allocate(kind,rowIndex,quantityOrdinal,memberPath);internal void Close(){state=null;}}
         internal sealed class ScopedCartCatalogRead:ICartCatalogRead

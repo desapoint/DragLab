@@ -10,7 +10,7 @@ namespace DragLab.Domain.Mechanics
             using(var state=new LiveCartApplyState(owner))ApplyRows(state,carId,rows,preview,policy);
         }
 
-        internal static void ApplyRows(ICartApplyState state,string carId,IEnumerable<PartCartLine> source,bool preview,ValuationPolicy policy)
+        internal static void ApplyRows(ICartApplyState state,string carId,IEnumerable<PartCartLine> source,bool preview,ValuationPolicy policy,bool useProjectedPositions=false)
         {
             int rowIndex=0;
             using(IEnumerator<PartCartLine> rows=source.GetEnumerator())
@@ -54,7 +54,7 @@ namespace DragLab.Domain.Mechanics
                             if(line.install&&quantityOrdinal<line.positions.Count)
                             {
                                 string position=line.positions[quantityOrdinal];
-                                InventoryUnits.InstallUnit(state,carId,unit,unitIdentity,position,rowIndex,quantityOrdinal,state.MemberPolicy);
+                                InventoryUnits.InstallUnit(state,carId,unit,unitIdentity,position,rowIndex,quantityOrdinal,state.MemberPolicy,useProjectedPositions);
                                 installed=true;
                             }
                             if(state.CaptureEffects)state.RecordEffect(new CartApplyRowEffect(rowIndex,quantityOrdinal,action,CartApplyBranch.NewUnits,
@@ -75,7 +75,7 @@ namespace DragLab.Domain.Mechanics
                         else if(line.install&&quantityOrdinal<line.positions.Count)
                         {
                             string position=line.positions[quantityOrdinal];
-                            InventoryUnits.InstallUnit(state,carId,used.Unit,used.Identity,position,rowIndex,quantityOrdinal,state.MemberPolicy);
+                            InventoryUnits.InstallUnit(state,carId,used.Unit,used.Identity,position,rowIndex,quantityOrdinal,state.MemberPolicy,useProjectedPositions);
                             installTarget=carId;
                         }
                         if(state.CaptureEffects)state.RecordEffect(new CartApplyRowEffect(rowIndex,quantityOrdinal,action,CartApplyBranch.BuyUsed,

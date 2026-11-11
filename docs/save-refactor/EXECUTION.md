@@ -14,7 +14,9 @@ The fifth capability, [typed engine-workshop preview](S06D2B1_CALLER_ENGINE_CONT
 
 The [prepared parts-browser contract](S06D2B1_CALLER_BROWSER_CONTRACT.md) now has an independent Editor reference for secondary multi-position replay. It passed 30 assertions and a Windows development build on 2,209 frozen source paths. It pins post-cart stock and matching, nonmatching and prior-generation holds. The legacy serializer's dealer-row side effect is confined to a disposable reference fixture. [Results](../../reports/save-refactor/S06D2B1_CALLER_BROWSER_REFERENCE_RESULTS.md).
 
-Next, implement the typed parts-browser capability before switching supported live callers together. Live data manipulation must use typed values throughout, including settings drafts, cache keys and comparison inputs. Ordinary saves must write affected records without cloning the full profile. Verify remaining JSON calls at their explicit file boundaries and exercise the shipping paths in the final gate.
+The sixth capability, [typed parts-browser preview](S06D2B1_CALLER_BROWSER_CONTRACT.md), passed 103 focused assertions, all 6,032 ordered query assertions and 219,341 ordered apply and shared mechanics checks. The Windows development player built from the same 2,217 frozen source paths. The focused checks cover actual and planned builds, virtual engine members, exact holds and secondary replay stock. [Results](../../reports/save-refactor/S06D2B1_CALLER_BROWSER_RESULTS.md).
+
+Next, finalize the shared ownership, presentation and caller manifest, then switch supported live callers together. Live data manipulation must use typed values throughout, including settings drafts, cache keys and comparison inputs. Ordinary saves must write affected records without cloning the full profile. Verify remaining JSON calls at their explicit file boundaries and exercise the shipping paths in the final gate.
 
 ## L1D dormant query implementation ownership
 
