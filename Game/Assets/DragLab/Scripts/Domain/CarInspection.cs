@@ -37,16 +37,42 @@ namespace DragLab.Domain
                 replacement.slot = definition.category.ToString(); components.Add(replacement);
             }
             if (remove.HasValue) { map.Remove(remove.Value); components.RemoveAll(p => p.slot == remove.Value.ToString()); }
-            if(healthy) foreach(var item in components) {
-                var c=item.condition;c.health=1;c.failed=false;c.failureReason="";c.deposits=c.leakSeverity=c.adjustmentError=c.stressExposure=c.serviceWearRemainder=0;c.clutchOilCondition=1;
-                foreach(var e in c.elements){e.health=1;e.fault=ElementFault.None;e.severity=0;e.wearRemainder=0;}
-                foreach(var t in c.tires){t.health=1;t.failed=false;t.consumedLife=0;}
-            }
+            if(healthy) ResetHealthOnDetachedComponents(components);
             var resolved=InstalledBuildResolution.Resolve(profile.catalog,car.vehicleId,map,adjustments??car.tune,
                 components.Select(part=>new InstalledBuildComponent(part.slot,part)),
                 !string.IsNullOrEmpty(car.engineAssemblyId),false,false,
                 "No engine attached: stored engines retain their own hardware and liquids.",null,null,true);
             return new InspectionBuild { build = resolved, components = components, startingFluids=car.fluids.Copy(), startingFuel = new FuelState { litres = car.fuel.litres } };
+        }
+
+        // Accepts only detached copies; identity, fitment, usage, temperature and fluids remain intact.
+        internal static void ResetHealthOnDetachedComponents(IEnumerable<PartInstance> components)
+        {
+            foreach(var item in components) {
+                var c = item.condition;
+                c.health = 1;
+                c.failed = false;
+                c.failureReason = "";
+                c.deposits = 0;
+                c.leakSeverity = 0;
+                c.adjustmentError = 0;
+                c.stressExposure = 0;
+                c.serviceWearRemainder = 0;
+                c.clutchOilCondition = 1;
+                foreach (var e in c.elements)
+                {
+                    e.health = 1;
+                    e.fault = ElementFault.None;
+                    e.severity = 0;
+                    e.wearRemainder = 0;
+                }
+                foreach (var t in c.tires)
+                {
+                    t.health = 1;
+                    t.failed = false;
+                    t.consumedLife = 0;
+                }
+            }
         }
     }
     public struct InspectionCurvePoint { public double rpm, hp, torque; }

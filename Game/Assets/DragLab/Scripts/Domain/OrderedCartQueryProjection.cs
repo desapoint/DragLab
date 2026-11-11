@@ -511,16 +511,23 @@ namespace DragLab.Domain.Mechanics
 
                 var targetCarIds = output.TargetCarIds;
                 CartPhysicalPreview[] current = null;
-                if (output.IncludeCurrent && targetCarIds != null)
+                CartHealthyInspectionPreview[] healthyCurrent = null;
+                if ((output.IncludeCurrent || output.IncludeHealthyCurrent) && targetCarIds != null)
                 {
                     stage = CartQueryErrorStage.PhysicalResolve;
-                    current = targetCarIds.Select(target =>
+                    current = output.IncludeCurrent ? new CartPhysicalPreview[targetCarIds.Length] : null;
+                    healthyCurrent = output.IncludeHealthyCurrent ? new CartHealthyInspectionPreview[targetCarIds.Length] : null;
+                    for (int targetIndex = 0; targetIndex < targetCarIds.Length; targetIndex++)
                     {
-                        var preview = CapturePhysicalPreview(owner, state, target,
-                            scope.GetCatalog(), output.RunUnassistedProbe);
+                        var target = targetCarIds[targetIndex];
+                        var catalog = scope.GetCatalog();
+                        var facts = BuildFacts(state, target, catalog);
+                        if (output.IncludeCurrent) current[targetIndex] = CapturePhysicalPreview(owner, state, target,
+                            catalog, output.RunUnassistedProbe, facts);
+                        if (output.IncludeHealthyCurrent) healthyCurrent[targetIndex] = CaptureHealthyPreview(
+                            state, target, catalog, output.RunUnassistedProbe, facts);
                         scope.PinCatalog(fence);
-                        return preview;
-                    }).ToArray();
+                    }
                 }
 
                 stage = CartQueryErrorStage.PhysicalRow;
@@ -555,16 +562,23 @@ namespace DragLab.Domain.Mechanics
                         applyResult: applyResult);
 
                 CartPhysicalPreview[] proposed = null;
-                if (output.IncludeProposed && targetCarIds != null)
+                CartHealthyInspectionPreview[] healthyProposed = null;
+                if ((output.IncludeProposed || output.IncludeHealthyProposed) && targetCarIds != null)
                 {
                     stage = CartQueryErrorStage.PhysicalResolve;
-                    proposed = targetCarIds.Select(target =>
+                    proposed = output.IncludeProposed ? new CartPhysicalPreview[targetCarIds.Length] : null;
+                    healthyProposed = output.IncludeHealthyProposed ? new CartHealthyInspectionPreview[targetCarIds.Length] : null;
+                    for (int targetIndex = 0; targetIndex < targetCarIds.Length; targetIndex++)
                     {
-                        var preview = CapturePhysicalPreview(owner, state, target,
-                            scope.GetCatalog(), output.RunUnassistedProbe);
+                        var target = targetCarIds[targetIndex];
+                        var catalog = scope.GetCatalog();
+                        var facts = BuildFacts(state, target, catalog);
+                        if (output.IncludeProposed) proposed[targetIndex] = CapturePhysicalPreview(owner, state, target,
+                            catalog, output.RunUnassistedProbe, facts);
+                        if (output.IncludeHealthyProposed) healthyProposed[targetIndex] = CaptureHealthyPreview(
+                            state, target, catalog, output.RunUnassistedProbe, facts);
                         scope.PinCatalog(fence);
-                        return preview;
-                    }).ToArray();
+                    }
                 }
 
                 scope.PinCatalog(fence);
@@ -572,7 +586,8 @@ namespace DragLab.Domain.Mechanics
                     return new CartQueryPhysicalResult(new CartQueryFailure(CartQueryErrorStage.Freshness,
                         typeof(InvalidOperationException).FullName, "Cart query source changed during evaluation.", null, -3));
                 return new CartQueryPhysicalResult(applyResult: applyResult,
-                    current: current, proposed: proposed, dependencies: fence.Provenance);
+                    current: current, proposed: proposed, healthyCurrent: healthyCurrent,
+                    healthyProposed: healthyProposed, dependencies: fence.Provenance);
             }
             catch (Exception error)
             {
@@ -624,19 +639,10 @@ namespace DragLab.Domain.Mechanics
         }
 
         static CartPhysicalPreview CapturePhysicalPreview(PlayerProfile owner, CartApplyWorkingSet state,
-            string targetCarId, ICartCatalogRead catalog, bool runUnassistedProbe)
+            string targetCarId, ICartCatalogRead catalog, bool runUnassistedProbe, QueryBuildFacts facts)
         {
-            var facts = BuildFacts(state, targetCarId, catalog);
-            var build = facts.Input.Inspection(catalog);
-            if (!build.build.spec.hasInstalledParts || build.components == null)
-                throw new InvalidOperationException("Inspection requires a concrete installed build.");
-            RequireExistingFittedState(state, catalog, build.build.spec, facts.Components);
-            var simulation = DragLab.Domain.CarInspection.PrepareCar(build);
-            CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.PhysicalCalculation);
-            CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.PhysicalProbe,
-                runUnassistedProbe && build.build.Drivable);
-            var calculated = DragLab.Domain.CarInspection.CalculatePrepared(build, simulation,
-                runUnassistedProbe);
+            var calculated = CalculateInspection(state, catalog, runUnassistedProbe, facts,
+                healthy: false, out var build);
             var changedParts = state.ChangedPartSnapshots().ToDictionary(snapshot => snapshot.Identity,
                 snapshot => snapshot);
             var capture = new CartApplyCaptureContext();
@@ -667,6 +673,41 @@ namespace DragLab.Domain.Mechanics
                 build.startingFuel == null ? null : new CartApplyFuelSnapshot(build.startingFuel),
                 build.startingFluids == null ? null : new CartApplyFluidSnapshot(build.startingFluids),
                 CartInspectionSnapshot.Capture(calculated));
+        }
+
+        static CartHealthyInspectionPreview CaptureHealthyPreview(CartApplyWorkingSet state,
+            string targetCarId, ICartCatalogRead catalog, bool runUnassistedProbe, QueryBuildFacts facts)
+        {
+            var calculated = CalculateInspection(state, catalog, runUnassistedProbe, facts, healthy: true, out _);
+            return new CartHealthyInspectionPreview(targetCarId, CartInspectionSnapshot.Capture(calculated));
+        }
+
+        static CarInspection CalculateInspection(CartApplyWorkingSet state, ICartCatalogRead catalog,
+            bool runUnassistedProbe, QueryBuildFacts facts, bool healthy, out InspectionBuild build)
+        {
+            if (healthy)
+            {
+                foreach (var component in facts.Components)
+                {
+                    if (component.Part == null || state.IdentityFromOwnedField(component.BindingId).IsVirtual) continue;
+                    var condition = component.Part.condition;
+                    if (condition?.elements == null)
+                        throw new InvalidOperationException("Inspection requires captured condition and members for " + component.Slot + ".");
+                    var invalid = ValidateConditionForQuery(condition);
+                    if (invalid != null)
+                        throw new InvalidOperationException("Inspection has invalid fitted condition for " + component.Slot + ": " + invalid);
+                }
+            }
+            build = facts.Input.Inspection(catalog, healthy);
+            if (!build.build.spec.hasInstalledParts || build.components == null)
+                throw new InvalidOperationException("Inspection requires a concrete installed build.");
+            // The no-wear branch must validate the original records before entering simulation.
+            RequireExistingFittedState(state, catalog, build.build.spec, facts.Components);
+            var simulation = CarInspection.PrepareCar(build);
+            CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.PhysicalCalculation);
+            CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.PhysicalProbe,
+                runUnassistedProbe && build.build.Drivable);
+            return CarInspection.CalculatePrepared(build, simulation, runUnassistedProbe);
         }
 
         // Simulation initializes fresh parts. An inspection of existing fitted hardware

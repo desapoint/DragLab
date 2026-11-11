@@ -447,20 +447,34 @@ namespace DragLab.Domain.Mechanics
         { TargetCarId = targetCarId; CarIdentity = carIdentity; EngineIdentity = engineIdentity; Build = build; StartingFuel = fuel; StartingFluids = fluids; Inspection = inspection; }
     }
 
+    internal sealed class CartHealthyInspectionPreview
+    {
+        internal readonly string TargetCarId;
+        internal readonly CartInspectionSnapshot Inspection;
+        internal CartHealthyInspectionPreview(string targetCarId, CartInspectionSnapshot inspection)
+        { TargetCarId = targetCarId; Inspection = inspection; }
+    }
+
     internal sealed class CartQueryPhysicalResult : CartQueryModeResult
     {
         readonly CartPhysicalPreview[] current, proposed;
+        readonly CartHealthyInspectionPreview[] healthyCurrent, healthyProposed;
         internal readonly OrderedCartApplyResult ApplyResult;
         internal override CartQueryPurpose Purpose => CartQueryPurpose.PhysicalOnly;
         internal CartPhysicalPreview[] Current => CartQueryArrays.Clone(current);
         internal CartPhysicalPreview[] Proposed => CartQueryArrays.Clone(proposed);
+        internal CartHealthyInspectionPreview[] HealthyCurrent => CartQueryArrays.Clone(healthyCurrent);
+        internal CartHealthyInspectionPreview[] HealthyProposed => CartQueryArrays.Clone(healthyProposed);
         internal CartQueryPhysicalResult(CartQueryFailure failure = null, OrderedCartApplyResult applyResult = null,
             IEnumerable<CartPhysicalPreview> current = null, IEnumerable<CartPhysicalPreview> proposed = null,
+            IEnumerable<CartHealthyInspectionPreview> healthyCurrent = null,
+            IEnumerable<CartHealthyInspectionPreview> healthyProposed = null,
             IEnumerable<CartQueryReadProvenance> dependencies = null) : base(failure, dependencies)
         {
             ApplyResult = failure == null || applyResult != null && !applyResult.Succeeded ? applyResult : null;
             if (failure != null) return;
             this.current = CartQueryArrays.Copy(current); this.proposed = CartQueryArrays.Copy(proposed);
+            this.healthyCurrent = CartQueryArrays.Copy(healthyCurrent); this.healthyProposed = CartQueryArrays.Copy(healthyProposed);
         }
     }
 

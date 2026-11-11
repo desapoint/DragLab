@@ -4,7 +4,9 @@
 
 The dormant query is committed as `af536ff`. The Luna-high-reviewed [caller activation design](S06D2B1_CALLER_ACTIVATION.md) maps native and F8 users, intermediate physical and valuation data, typed reservation values and action freshness. The first missing capability, [standalone typed inventory prices](S06D2B1_CALLER_PRICE_CONTRACT.md), passed 284 assertions and a Windows development build on the same frozen source. Independent Luna-high accepted it for the local checkpoint. [Results](../../reports/save-refactor/S06D2B1_CALLER_PRICE_RESULTS.md).
 
-Next, freeze the physical field inventory, independent reference coverage and exclusive source ownership for the remaining capabilities. Activate every supported live caller only after those capabilities pass their separate review and tests. Runtime domain data manipulation must use typed values throughout, and ordinary saves must write affected records without cloning the full profile. Legacy JSON belongs at explicitly documented file boundaries.
+The second capability, [typed no-wear physical inspection](S06D2B1_CALLER_PHYSICAL_MANIFEST.md), passed 68 focused assertions and the full 6,032-assertion cart regression. A Windows development build passed on the same 2,187 frozen source files. Independent Luna-high verified source, oracles and terminal evidence and accepted it for a local checkpoint. [Results](../../reports/save-refactor/S06D2B1_CALLER_HEALTHY_RESULTS.md).
+
+Next, define the owned stats and dyno presentation boundary from the resolved field inventory. Finish the remaining prepared fitment and transition capabilities before switching supported live callers together. Runtime domain data manipulation must use typed values throughout, and ordinary saves must write affected records without cloning the full profile. Legacy JSON belongs at explicitly documented file boundaries.
 
 ## L1D dormant query implementation ownership
 

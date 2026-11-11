@@ -92,10 +92,11 @@ namespace DragLab.Domain
             };
         }
 
-        internal InspectionBuild Inspection(ICartCatalogRead catalog)
+        internal InspectionBuild Inspection(ICartCatalogRead catalog, bool healthy = false)
         {
             var ownedComponents=components.Where(component=>component.Part!=null)
                 .Select(component=>new InstalledBuildComponent(component.Part.slot,component.Part.Copy())).ToArray();
+            if(healthy) InspectionBuild.ResetHealthOnDetachedComponents(ownedComponents.Select(component=>component.Part));
             var result=InstalledBuildResolution.Resolve(catalog,vehicleId,new Dictionary<PartCategory,string>(definitions),tune?.Copy(),
                 ownedComponents,!string.IsNullOrEmpty(engineAssemblyId),false,false,
                 MissingEngineInspection,null,null,true);

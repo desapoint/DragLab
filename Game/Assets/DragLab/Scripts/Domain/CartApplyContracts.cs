@@ -291,15 +291,18 @@ namespace DragLab.Domain.Mechanics
     {
         readonly string[] targetCarIds;
         internal readonly bool IncludeCurrent, IncludeProposed, RunUnassistedProbe;
+        internal readonly bool IncludeHealthyCurrent, IncludeHealthyProposed;
         internal static readonly CartQueryOutputRequest None = new CartQueryOutputRequest(null, false, false, false);
         internal string[] TargetCarIds => targetCarIds == null ? null : (string[])targetCarIds.Clone();
-        internal bool IsCanonicalNone => targetCarIds == null && !IncludeCurrent && !IncludeProposed && !RunUnassistedProbe;
+        internal bool IsCanonicalNone => targetCarIds == null && !IncludeCurrent && !IncludeProposed && !RunUnassistedProbe && !IncludeHealthyCurrent && !IncludeHealthyProposed;
 
         internal CartQueryOutputRequest(string[] targetCarIds, bool includeCurrent = false,
-            bool includeProposed = false, bool runUnassistedProbe = false)
+            bool includeProposed = false, bool runUnassistedProbe = false,
+            bool includeHealthyCurrent = false, bool includeHealthyProposed = false)
         {
             this.targetCarIds = targetCarIds == null ? null : (string[])targetCarIds.Clone();
             IncludeCurrent = includeCurrent; IncludeProposed = includeProposed; RunUnassistedProbe = runUnassistedProbe;
+            IncludeHealthyCurrent = includeHealthyCurrent; IncludeHealthyProposed = includeHealthyProposed;
         }
     }
 
