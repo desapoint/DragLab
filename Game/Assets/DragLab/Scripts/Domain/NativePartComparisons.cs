@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
-namespace DragLab.Runtime
+namespace DragLab.Domain
 {
     internal static partial class NativeStatCatalog
     {
@@ -52,7 +52,14 @@ namespace DragLab.Runtime
         internal static IReadOnlyList<NativeStatGroup> PartSpecific(CarInspection current,CarInspection proposed,IEnumerable<PartCategory> categories)
         {
             var selected=new HashSet<string>(categories.Select(c=>"part:"+c));
-            var own=Components(current,proposed).Children.Where(g=>selected.Contains(g.Id)).Select(g=>{
+            return SelectPartSpecific(Components(current,proposed),selected);
+        }
+        internal static IReadOnlyList<NativeStatGroup> PartSpecificFromComponents(NativeStatGroup components,IEnumerable<PartCategory> categories)
+            =>SelectPartSpecific(components,new HashSet<string>(categories.Select(c=>"part:"+c)));
+
+        static IReadOnlyList<NativeStatGroup> SelectPartSpecific(NativeStatGroup components,HashSet<string> selected)
+        {
+            var own=components.Children.Where(g=>selected.Contains(g.Id)).Select(g=>{
                 var category=(PartCategory)Enum.Parse(typeof(PartCategory),g.Id.Substring(5));
                 return new NativeStatGroup(g.Id,g.Title,g.Definitions.Concat(SavedTuneRows.Where(d=>CanAffect(category,d.Id))).ToArray()){Children=g.Children};
             }).ToArray();
@@ -62,13 +69,20 @@ namespace DragLab.Runtime
         internal static IReadOnlyList<NativeStatGroup> PartEffects(CarInspection current,CarInspection proposed,IEnumerable<PartCategory> categories)
         {
             var set=categories.Distinct().ToArray();
+            return SelectPartEffects(current,Groups(current,proposed),set);
+        }
+        internal static IReadOnlyList<NativeStatGroup> PartEffectsFromGroups(CarInspection current,IReadOnlyList<NativeStatGroup> groups,IEnumerable<PartCategory> categories)
+            =>SelectPartEffects(current,groups,categories.Distinct().ToArray());
+
+        static IReadOnlyList<NativeStatGroup> SelectPartEffects(CarInspection current,IReadOnlyList<NativeStatGroup> groups,PartCategory[] set)
+        {
             NativeStatGroup Filter(NativeStatGroup group){
                 if(group.Id=="Components")return null; // Actual selected hardware/members belong in Part changes.
                 var rows=group.Definitions.Where(d=>set.Any(c=>CanAffect(c,d.Id)&&!(current.source.build.spec.drive==DriveType.AWD&&c==PartCategory.Differential&&(d.Id=="frontDifferential"||d.Id=="rearDifferential")))).ToArray();
                 var children=group.Children.Select(Filter).Where(g=>g!=null).ToArray();
                 return rows.Length==0&&children.Length==0?null:new NativeStatGroup(group.Id=="Performance"?"PartPerformance":group.Id,group.Title,rows){InitiallyCollapsed=true,Children=Array.AsReadOnly(children)};
             }
-            return Groups(current,proposed).Select(Filter).Where(g=>g!=null).ToArray();
+            return groups.Select(Filter).Where(g=>g!=null).ToArray();
         }
         internal static NativeStatGroup PartSummary(CarInspection current,CarInspection proposed,IEnumerable<PartCategory> categories)
         {

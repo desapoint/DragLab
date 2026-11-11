@@ -16,6 +16,7 @@ namespace DragLab.Domain.Mechanics
     public static class PartSemantics
     {
         public static string Friendly(string value) { return System.Text.RegularExpressions.Regex.Replace(value, "([a-z])([A-Z])", "$1 $2").ToLowerInvariant(); }
+        public static bool PartFailed(PartInstance part) { return part.condition.tires!=null&&part.condition.tires.Length==4?TireDynamics.AnyFailed(part.condition):part.condition.failed||part.condition.health<=0; }
         public static bool EngineInternal(PartCategory c) { return c == PartCategory.Pistons || c == PartCategory.Rods || c == PartCategory.Crankshaft; }
         public static bool EngineStrengthRated(PartCategory c) { return EngineInternal(c) || c == PartCategory.CylinderBlock; }
         public static bool IsDifferential(PartCategory c) { return c == PartCategory.Differential || c == PartCategory.FrontDifferential || c == PartCategory.RearDifferential; }

@@ -358,6 +358,7 @@ namespace DragLab.Domain.Mechanics
         readonly double[] wheelRadiiIn, wheelMassesKg, wheelInertias, wheelGripFactors, wheelRollingLifeKm,
             wheelSlidingLifeMj, gearRedlineMps, rpmAfterUpshift;
         internal readonly double PeakHp, HpRpm, PeakTorque, TorqueRpm, BoostBar, WheelRadiusIn, WheelDiameterIn,
+            RedlineRpm,
             WheelMassKg, VehicleMassKg, EffectiveMassKg, WheelInertia, FlywheelMassKg, FlywheelInertia,
             ClutchCapacityNm, ShiftSeconds, BrakeG, Condition, TurboSpoolSeconds, CoolingTransferPercent,
             RadiatorWattsPerC, TireRollingLifeKm, TireSlidingLifeMj, TireGripFactor, LowestTireHealth,
@@ -379,6 +380,7 @@ namespace DragLab.Domain.Mechanics
         CartInspectionSnapshot(CarInspection source)
         {
             curve = source.curve.ToArray();
+            RedlineRpm = source.source.build.spec.redlineRpm;
             warnings = source.warnings.Select(w => w == null ? null : new CartQueryWarningSnapshot(w.title, w.explanation, w.suggestion, w.critical)).ToArray();
             PeakHp = source.peakHp; HpRpm = source.hpRpm; PeakTorque = source.peakTorque; TorqueRpm = source.torqueRpm;
             BoostBar = source.boostBar; WheelRadiusIn = source.wheelRadiusIn; WheelDiameterIn = source.wheelDiameterIn;
@@ -459,22 +461,26 @@ namespace DragLab.Domain.Mechanics
     {
         readonly CartPhysicalPreview[] current, proposed;
         readonly CartHealthyInspectionPreview[] healthyCurrent, healthyProposed;
+        readonly InspectionStatPresentation[] stats;
         internal readonly OrderedCartApplyResult ApplyResult;
         internal override CartQueryPurpose Purpose => CartQueryPurpose.PhysicalOnly;
         internal CartPhysicalPreview[] Current => CartQueryArrays.Clone(current);
         internal CartPhysicalPreview[] Proposed => CartQueryArrays.Clone(proposed);
         internal CartHealthyInspectionPreview[] HealthyCurrent => CartQueryArrays.Clone(healthyCurrent);
         internal CartHealthyInspectionPreview[] HealthyProposed => CartQueryArrays.Clone(healthyProposed);
+        internal InspectionStatPresentation[] Stats => CartQueryArrays.Clone(stats);
         internal CartQueryPhysicalResult(CartQueryFailure failure = null, OrderedCartApplyResult applyResult = null,
             IEnumerable<CartPhysicalPreview> current = null, IEnumerable<CartPhysicalPreview> proposed = null,
             IEnumerable<CartHealthyInspectionPreview> healthyCurrent = null,
             IEnumerable<CartHealthyInspectionPreview> healthyProposed = null,
-            IEnumerable<CartQueryReadProvenance> dependencies = null) : base(failure, dependencies)
+            IEnumerable<CartQueryReadProvenance> dependencies = null,
+            IEnumerable<InspectionStatPresentation> stats = null) : base(failure, dependencies)
         {
             ApplyResult = failure == null || applyResult != null && !applyResult.Succeeded ? applyResult : null;
             if (failure != null) return;
             this.current = CartQueryArrays.Copy(current); this.proposed = CartQueryArrays.Copy(proposed);
             this.healthyCurrent = CartQueryArrays.Copy(healthyCurrent); this.healthyProposed = CartQueryArrays.Copy(healthyProposed);
+            this.stats = CartQueryArrays.Copy(stats);
         }
     }
 

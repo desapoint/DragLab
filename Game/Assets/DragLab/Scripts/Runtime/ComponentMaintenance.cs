@@ -10,7 +10,7 @@ namespace DragLab.Runtime
     public sealed partial class PrototypeGame
     {
         bool repairsOnly, includeWornRepairs = true;
-        internal static bool PartFailed(PartInstance part) { return part.condition.tires!=null&&part.condition.tires.Length==4?TireDynamics.AnyFailed(part.condition):part.condition.failed||part.condition.health<=0; }
+        internal static bool PartFailed(PartInstance part) => PartSemantics.PartFailed(part);
         internal static float MaintenanceConditionHealth(PartInstance part) { return part.condition.tires!=null&&part.condition.tires.Length==4?TireDynamics.LowestHealth(part.condition):part.condition.health; }
         internal List<PartInstance> ServiceParts()
         {

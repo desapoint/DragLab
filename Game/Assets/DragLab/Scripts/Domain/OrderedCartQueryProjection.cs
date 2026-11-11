@@ -512,6 +512,9 @@ namespace DragLab.Domain.Mechanics
                 var targetCarIds = output.TargetCarIds;
                 CartPhysicalPreview[] current = null;
                 CartHealthyInspectionPreview[] healthyCurrent = null;
+                bool captureStats = output.Stats != null && !output.Stats.IsEmpty;
+                CarInspection[] currentInspections = captureStats && targetCarIds != null
+                    ? new CarInspection[targetCarIds.Length] : null;
                 if ((output.IncludeCurrent || output.IncludeHealthyCurrent) && targetCarIds != null)
                 {
                     stage = CartQueryErrorStage.PhysicalResolve;
@@ -522,8 +525,12 @@ namespace DragLab.Domain.Mechanics
                         var target = targetCarIds[targetIndex];
                         var catalog = scope.GetCatalog();
                         var facts = BuildFacts(state, target, catalog);
-                        if (output.IncludeCurrent) current[targetIndex] = CapturePhysicalPreview(owner, state, target,
-                            catalog, output.RunUnassistedProbe, facts);
+                        if (output.IncludeCurrent)
+                        {
+                            current[targetIndex] = CapturePhysicalPreview(owner, state, target,
+                                catalog, output.RunUnassistedProbe, facts, out var inspection);
+                            if (currentInspections != null) currentInspections[targetIndex] = inspection;
+                        }
                         if (output.IncludeHealthyCurrent) healthyCurrent[targetIndex] = CaptureHealthyPreview(
                             state, target, catalog, output.RunUnassistedProbe, facts);
                         scope.PinCatalog(fence);
@@ -563,6 +570,8 @@ namespace DragLab.Domain.Mechanics
 
                 CartPhysicalPreview[] proposed = null;
                 CartHealthyInspectionPreview[] healthyProposed = null;
+                CarInspection[] proposedInspections = captureStats && targetCarIds != null
+                    && output.IncludeProposed ? new CarInspection[targetCarIds.Length] : null;
                 if ((output.IncludeProposed || output.IncludeHealthyProposed) && targetCarIds != null)
                 {
                     stage = CartQueryErrorStage.PhysicalResolve;
@@ -573,12 +582,27 @@ namespace DragLab.Domain.Mechanics
                         var target = targetCarIds[targetIndex];
                         var catalog = scope.GetCatalog();
                         var facts = BuildFacts(state, target, catalog);
-                        if (output.IncludeProposed) proposed[targetIndex] = CapturePhysicalPreview(owner, state, target,
-                            catalog, output.RunUnassistedProbe, facts);
+                        if (output.IncludeProposed)
+                        {
+                            proposed[targetIndex] = CapturePhysicalPreview(owner, state, target,
+                                catalog, output.RunUnassistedProbe, facts, out var inspection);
+                            if (proposedInspections != null) proposedInspections[targetIndex] = inspection;
+                        }
                         if (output.IncludeHealthyProposed) healthyProposed[targetIndex] = CaptureHealthyPreview(
                             state, target, catalog, output.RunUnassistedProbe, facts);
                         scope.PinCatalog(fence);
                     }
+                }
+
+                InspectionStatPresentation[] stats = null;
+                if (captureStats && targetCarIds != null)
+                {
+                    stage = CartQueryErrorStage.PhysicalResolve;
+                    stats = new InspectionStatPresentation[targetCarIds.Length];
+                    for (int targetIndex = 0; targetIndex < targetCarIds.Length; targetIndex++)
+                        stats[targetIndex] = InspectionStatPresentation.Capture(targetCarIds[targetIndex],
+                            currentInspections[targetIndex],
+                            proposedInspections == null ? null : proposedInspections[targetIndex], output.Stats);
                 }
 
                 scope.PinCatalog(fence);
@@ -587,7 +611,7 @@ namespace DragLab.Domain.Mechanics
                         typeof(InvalidOperationException).FullName, "Cart query source changed during evaluation.", null, -3));
                 return new CartQueryPhysicalResult(applyResult: applyResult,
                     current: current, proposed: proposed, healthyCurrent: healthyCurrent,
-                    healthyProposed: healthyProposed, dependencies: fence.Provenance);
+                    healthyProposed: healthyProposed, dependencies: fence.Provenance, stats: stats);
             }
             catch (Exception error)
             {
@@ -639,9 +663,10 @@ namespace DragLab.Domain.Mechanics
         }
 
         static CartPhysicalPreview CapturePhysicalPreview(PlayerProfile owner, CartApplyWorkingSet state,
-            string targetCarId, ICartCatalogRead catalog, bool runUnassistedProbe, QueryBuildFacts facts)
+            string targetCarId, ICartCatalogRead catalog, bool runUnassistedProbe, QueryBuildFacts facts,
+            out CarInspection calculated)
         {
-            var calculated = CalculateInspection(state, catalog, runUnassistedProbe, facts,
+            calculated = CalculateInspection(state, catalog, runUnassistedProbe, facts,
                 healthy: false, out var build);
             var changedParts = state.ChangedPartSnapshots().ToDictionary(snapshot => snapshot.Identity,
                 snapshot => snapshot);
@@ -820,6 +845,10 @@ namespace DragLab.Domain.Mechanics
                 return new ArgumentNullException("output");
             if ((purpose == CartQueryPurpose.TotalOnly || purpose == CartQueryPurpose.FeeOnly) && !output.IsCanonicalNone)
                 return new ArgumentException("Output request is not supported for query purpose.", "output");
+            if (output.Stats != null && (output.Stats.Views & ~InspectionStatViews.All) != 0)
+                return new ArgumentException("Stats request contains unsupported views.", "output");
+            if (output.Stats != null && !output.Stats.IsEmpty && !output.IncludeCurrent)
+                return new ArgumentException("Stats output requires Current.", "output");
             if (validateBlocks && purpose != CartQueryPurpose.TotalOnly && purpose != CartQueryPurpose.Combined)
                 return new ArgumentException("validateBlocks is only available for TotalOnly or Combined.", "validateBlocks");
             if (includeOwnerReservation && purpose != CartQueryPurpose.TotalOnly && purpose != CartQueryPurpose.Combined)

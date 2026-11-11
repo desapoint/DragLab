@@ -4,7 +4,7 @@ using System.Linq;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
 
-namespace DragLab.Runtime
+namespace DragLab.Domain
 {
     internal sealed class NativeStatsSnapshot
     {
@@ -55,13 +55,19 @@ namespace DragLab.Runtime
             var a=Number(current);var b=Number(proposed);
             return a.HasValue!=b.HasValue||a.HasValue&&Math.Abs(a.Value-b.Value)>=.00001;
         }
-        internal double Convert(double value,UnitPreferences units)=>Unit=="Nm"?DisplayUnits.Torque(value,units.torque):Unit=="bar"?DisplayUnits.Pressure(value,units.pressure):Unit=="m/s"?DisplayUnits.Speed(value,units.speed):value;
-        internal string UnitLabel(UnitPreferences units)=>Unit=="Nm"?DisplayUnits.TorqueLabel(units.torque):Unit=="bar"?DisplayUnits.PressureLabel(units.pressure):Unit=="m/s"?DisplayUnits.SpeedLabel(units.speed):Unit;
+        internal double Convert(double value,UnitPreferences units)=>NativeStatFormatting.Convert(Unit,value,units);
+        internal string UnitLabel(UnitPreferences units)=>NativeStatFormatting.UnitLabel(Unit,units);
         internal string Value(NativeStatsSnapshot snapshot,UnitPreferences units)
         {
             if(Text!=null)return Text(snapshot);
-            var number=Number(snapshot);return number.HasValue?Convert(number.Value,units).ToString(Format)+(string.IsNullOrEmpty(Unit)?"":" "+UnitLabel(units)):"—";
+            var number=Number(snapshot);return number.HasValue?NativeStatFormatting.FormatValue(number.Value,Unit,Format,units):"—";
         }
+    }
+    internal static class NativeStatFormatting
+    {
+        internal static double Convert(string unit,double value,UnitPreferences units)=>unit=="Nm"?DisplayUnits.Torque(value,units.torque):unit=="bar"?DisplayUnits.Pressure(value,units.pressure):unit=="m/s"?DisplayUnits.Speed(value,units.speed):value;
+        internal static string UnitLabel(string unit,UnitPreferences units)=>unit=="Nm"?DisplayUnits.TorqueLabel(units.torque):unit=="bar"?DisplayUnits.PressureLabel(units.pressure):unit=="m/s"?DisplayUnits.SpeedLabel(units.speed):unit;
+        internal static string FormatValue(double value,string unit,string format,UnitPreferences units)=>Convert(unit,value,units).ToString(format)+(string.IsNullOrEmpty(unit)?"":" "+UnitLabel(unit,units));
     }
     internal sealed class NativeStatGroup
     {

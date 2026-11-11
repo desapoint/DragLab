@@ -6,7 +6,9 @@ The dormant query is committed as `af536ff`. The Luna-high-reviewed [caller acti
 
 The second capability, [typed no-wear physical inspection](S06D2B1_CALLER_PHYSICAL_MANIFEST.md), passed 68 focused assertions and the full 6,032-assertion cart regression. A Windows development build passed on the same 2,187 frozen source files. Independent Luna-high verified source, oracles and terminal evidence and accepted it for a local checkpoint. [Results](../../reports/save-refactor/S06D2B1_CALLER_HEALTHY_RESULTS.md).
 
-Next, define the owned stats and dyno presentation boundary from the resolved field inventory. Finish the remaining prepared fitment and transition capabilities before switching supported live callers together. Runtime domain data manipulation must use typed values throughout, and ordinary saves must write affected records without cloning the full profile. Legacy JSON belongs at explicitly documented file boundaries.
+The third capability, [owned stats and dyno values](S06D2B1_CALLER_STATS_CONTRACT.md), passed 16,047 focused assertions, 2,020 existing stat-rule checks and the full 6,032-assertion cart regression. The Windows development player built on the same compiled source. The focused suite passed again after trimming whitespace in the new Editor checker metadata. Independent Luna-high approved the exact source and terminal evidence. [Results](../../reports/save-refactor/S06D2B1_CALLER_STATS_RESULTS.md).
+
+Next, finish prepared fitment and transition capabilities before switching supported live callers together. Runtime domain data manipulation must use typed values throughout, and ordinary saves must write affected records without cloning the full profile. Legacy JSON belongs at explicitly documented file boundaries.
 
 ## L1D dormant query implementation ownership
 

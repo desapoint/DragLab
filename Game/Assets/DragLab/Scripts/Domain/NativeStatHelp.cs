@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace DragLab.Runtime
+namespace DragLab.Domain
 {
     // Shared plain-language help for inspection, shop, tuning and setup comparisons.
     // These describe tendencies, not a promise that changing one number fixes a build.

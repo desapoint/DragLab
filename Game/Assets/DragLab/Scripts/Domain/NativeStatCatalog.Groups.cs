@@ -5,7 +5,7 @@ using System.Linq;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
 
-namespace DragLab.Runtime
+namespace DragLab.Domain
 {
     internal static partial class NativeStatCatalog
     {
@@ -202,7 +202,7 @@ namespace DragLab.Runtime
                 var hardware=T(id+":hardware","Hardware",s=>slot==PartCategory.Wheels&&s.Has(slot)?WheelDescription(s):slot==PartCategory.Tires&&s.Has(slot)?TireDescription(s):s.Definition(slot)?.name??"Not installed","Installed component, not a replacement recommendation.");
                 hardware.Detail=s=>s.Definition(slot)==null?"No component installed in this slot.":s.Definition(slot).description+"\nDefinition: "+s.Definition(slot).id+"\nOwned instance: "+s.Part(slot).instanceId;rows.Add(hardware);
                 rows.Add(T(id+":quality","Quality",s=>slot==PartCategory.Wheels&&s.Spec.cornerWheelDefinitions.Length==4?(s.Spec.cornerWheelDefinitions.Select(d=>d.quality).Distinct().Count()==1?s.Spec.cornerWheelDefinitions[0].quality:"Mixed"):slot==PartCategory.Tires&&s.Spec.cornerTireDefinitions.Length==4?(s.Spec.cornerTireDefinitions.Select(d=>d.quality).Distinct().Count()==1?s.Spec.cornerTireDefinitions[0].quality:"Mixed"):s.Definition(slot)?.quality??"—","Actual construction quality from the installed definition; quality is separate from remaining condition."));
-                if(slot!=PartCategory.Tires)rows.Add(T(id+":status","Status",s=>s.Part(slot)==null?"Not installed":PrototypeGame.PartFailed(s.Part(slot))?"Failed":EngineElements.NeedsService(s.Part(slot).condition)?"Element fault":"Installed","A failed brake or drive branch does not imply a failed engine. Inspect the component's failure reason and the Performance warnings."));
+                if(slot!=PartCategory.Tires)rows.Add(T(id+":status","Status",s=>s.Part(slot)==null?"Not installed":PartSemantics.PartFailed(s.Part(slot))?"Failed":EngineElements.NeedsService(s.Part(slot).condition)?"Element fault":"Installed","A failed brake or drive branch does not imply a failed engine. Inspect the component's failure reason and the Performance warnings."));
                 var reason=T(id+":fault","Failure reason",s=>s.Part(slot)==null?"—":string.IsNullOrEmpty(s.Part(slot).condition.failureReason)?"None":s.Part(slot).condition.failureReason,"Stored component failure explanation. Replacing or repairing requires an explicit maintenance action.");if(slot!=PartCategory.Tires)rows.Add(reason);
                 rows.Add(T(id+":tuning","Hardware adjustment",s=>s.Definition(slot)==null?"—":s.Definition(slot).tuning==PartTuningOptions.None?"Fixed":Nice(s.Definition(slot).tuning),"Installed part's declared adjustment permissions; viewing stats does not unlock tuning. Effective applied settings are shown in their relevant groups."));
                 if(slot!=PartCategory.Tires)rows.Add(N(id+":health","Condition",s=>s.Part(slot)!=null&&PartSemantics.Wears(slot)?(double?)(s.Part(slot).condition.health*100):null,"%","F0",0,100,"Retained component health; non-wearing parts have no artificial wear percentage.",1));
