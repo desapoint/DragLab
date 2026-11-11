@@ -106,7 +106,7 @@ namespace DragLab.Domain.Mechanics
                     rows = BuildBlockRows(cart, prepOwner, source, carId, ref rowIndex);
                     using (var seedState = scope.OpenState())
                     {
-                        ApplyBlockDraft(owner, carId, CartQueryInput.Capture(rows), seedState, ref rowIndex);
+                        ReplayPreviewCartRows(owner, carId, CartQueryInput.Capture(rows), seedState, ref rowIndex);
                         stage = CartQueryErrorStage.PhysicalResolve;
                         ChooseBlockSupport(owner, car, seedState, catalog, mode, manualCopy, prepOwner,
                             rows, choices);
@@ -125,7 +125,7 @@ namespace DragLab.Domain.Mechanics
                         stage = CartQueryErrorStage.PhysicalRow;
                         using (var finalState = scope.OpenState())
                         {
-                            ApplyBlockDraft(owner, carId, fullInput, finalState, ref rowIndex);
+                            ReplayPreviewCartRows(owner, carId, fullInput, finalState, ref rowIndex);
                             stage = CartQueryErrorStage.PhysicalResolve;
                             var facts = BuildFacts(finalState, carId, catalog);
                             proposed = CapturePhysicalPreview(owner, finalState, carId, catalog, false, facts,
@@ -197,7 +197,7 @@ namespace DragLab.Domain.Mechanics
             return rows;
         }
 
-        static void ApplyBlockDraft(PlayerProfile owner, string carId, CartQueryInput input,
+        static void ReplayPreviewCartRows(PlayerProfile owner, string carId, CartQueryInput input,
             CartApplyWorkingSet state, ref int rowIndex)
         {
             CartReservations.SameCart(owner, carId, input);
