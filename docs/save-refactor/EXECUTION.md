@@ -12,7 +12,9 @@ The fourth capability, [typed engine-block preparation](S06D2B1_CALLER_BLOCK_CON
 
 The fifth capability, [typed engine-workshop preview](S06D2B1_CALLER_ENGINE_CONTRACT.md), passed 382 focused assertions, 473 whole-engine move regressions and 357 block preparation assertions. All tests and the Windows development build matched 2,205 frozen source paths. The focused suite verifies physical identities and worn condition, ordered cart replay and reversal, exact holds, and separate selected-car and swap targets. Independent Luna-high approved the checkpoint. [Results](../../reports/save-refactor/S06D2B1_CALLER_ENGINE_RESULTS.md).
 
-Next, finish prepared parts-browser capabilities before switching supported live callers together. Runtime domain data manipulation must use typed values throughout, and ordinary saves must write affected records without cloning the full profile. Legacy JSON belongs at explicitly documented file boundaries.
+The [prepared parts-browser contract](S06D2B1_CALLER_BROWSER_CONTRACT.md) now has an independent Editor reference for secondary multi-position replay. It passed 30 assertions and a Windows development build on 2,209 frozen source paths. It pins post-cart stock and matching, nonmatching and prior-generation holds. The legacy serializer's dealer-row side effect is confined to a disposable reference fixture. [Results](../../reports/save-refactor/S06D2B1_CALLER_BROWSER_REFERENCE_RESULTS.md).
+
+Next, implement the typed parts-browser capability before switching supported live callers together. Live data manipulation must use typed values throughout, including settings drafts, cache keys and comparison inputs. Ordinary saves must write affected records without cloning the full profile. Verify remaining JSON calls at their explicit file boundaries and exercise the shipping paths in the final gate.
 
 ## L1D dormant query implementation ownership
 
