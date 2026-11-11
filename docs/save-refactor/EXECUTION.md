@@ -8,7 +8,9 @@ The second capability, [typed no-wear physical inspection](S06D2B1_CALLER_PHYSIC
 
 The third capability, [owned stats and dyno values](S06D2B1_CALLER_STATS_CONTRACT.md), passed 16,047 focused assertions, 2,020 existing stat-rule checks and the full 6,032-assertion cart regression. The Windows development player built on the same compiled source. The focused suite passed again after trimming whitespace in the new Editor checker metadata. Independent Luna-high approved the exact source and terminal evidence. [Results](../../reports/save-refactor/S06D2B1_CALLER_STATS_RESULTS.md).
 
-Next, finish prepared fitment and transition capabilities before switching supported live callers together. Runtime domain data manipulation must use typed values throughout, and ordinary saves must write affected records without cloning the full profile. Legacy JSON belongs at explicitly documented file boundaries.
+The fourth capability, [typed engine-block preparation](S06D2B1_CALLER_BLOCK_CONTRACT.md), passed 357 focused assertions and 276 existing cart regressions. The Windows development build passed on the same 2,199 frozen source paths. The focused suite verifies retained EFI changing Controls requiredness, used and moved blocks, a matching cart hold with express delivery, and exact fitted identities and conditions. Independent Luna-high approved the checkpoint. [Results](../../reports/save-refactor/S06D2B1_CALLER_BLOCK_RESULTS.md).
+
+Next, finish engine-workshop and prepared parts-browser capabilities before switching supported live callers together. Runtime domain data manipulation must use typed values throughout, and ordinary saves must write affected records without cloning the full profile. Legacy JSON belongs at explicitly documented file boundaries.
 
 ## L1D dormant query implementation ownership
 

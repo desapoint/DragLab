@@ -39,6 +39,8 @@ Memory budgets must include catalogue copies, indexes, retained generations, cap
 
 **Further explicit user requirement: no JSON encode/decode to manipulate runtime data once completed.** Domain copies, validation, quotes, working sets, cache keys, physical previews, markets and ownership operations must use typed records and explicit dependency versions/typed hashing. Removing only MechanicsTransactions' clone is insufficient. Inventory every runtime JsonUtility/JSON round-trip and its callers; remove all manipulation dependencies, including equality/fingerprint helpers and catalogue/spec Copy methods. JSON is limited to explicit legacy import/export, separate settings file I/O, diagnostics and external-tool file boundaries. The settings exception is only a file boundary: draft copies, equality, fingerprints and cache keys must also use typed operations, without JSON encode/decode. Normal save-state projection must read/write typed affected records directly; existing JSON state decomposition is a migration bridge to retire, not the final authority. These requirements supersede earlier optional cold-JSON recommendations for active player-state records.
 
+At the final gate, audit the shipping call paths to each remaining encoder and decoder. Record the entry point, file format and caller for each permitted I/O boundary. Exercise ordinary play and save paths with runtime JSON accounting, including desktop F8, Android, retry and recovery. Pair those runs with the call-path audit because counters only detect calls they instrument. Verify that routine saves project affected rows without making a full-profile copy.
+
 ## Transaction contract
 
 ```mermaid

@@ -72,6 +72,15 @@ namespace DragLab.Domain
                 MissingEngineResolve,RebuildResolve,GarageJobResolve,false);
         }
 
+        internal BuildResolution Resolve(ICartCatalogRead catalog)
+        {
+            return InstalledBuildResolution.Resolve(catalog, vehicleId,
+                new Dictionary<PartCategory,string>(definitions), tune?.Copy(), components,
+                !string.IsNullOrEmpty(engineAssemblyId), rebuildReserved,
+                !string.IsNullOrEmpty(garageJobId), MissingEngineResolve, RebuildResolve,
+                GarageJobResolve, false);
+        }
+
         internal InspectionBuild Inspection(MechanicalCatalog catalog)
         {
             var ownedComponents=components.Where(component=>component.Part!=null)

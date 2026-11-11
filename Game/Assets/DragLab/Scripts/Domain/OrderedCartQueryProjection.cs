@@ -15,7 +15,7 @@ namespace DragLab.Domain.Mechanics
 
     // Carries a captured validation failure without retaining the original exception.
     // Query boundaries translate these owned strings into their mode-local result.
-    internal static class OrderedCartQueryProjection
+    internal static partial class OrderedCartQueryProjection
     {
         static bool UsesCachedTireView(ComponentCondition condition)
         {

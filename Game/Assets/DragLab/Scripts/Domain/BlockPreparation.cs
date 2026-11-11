@@ -18,6 +18,78 @@ namespace DragLab.Domain.Mechanics
     {
         public static string Owner(PartCartLine line)=>"block/"+line.action+"/"+(line.assetId??line.definitionId);
         public static bool Installs(PartCartLine line,string carId)=>line.install||line.action==CartAction.Move&&line.destination==InventoryKind.Car&&line.destinationId==carId;
+        internal static BlockPartChoice SelectChoice(BlockPreparationMode mode,IDictionary<PartCategory,BlockPartChoice> manual,
+            PartCategory category,PartCartLine pending,bool required,string oemId,PartInstance current,
+            VehicleSpec spec,IEnumerable<PartInstance> parts,ISet<string> reserved,
+            Func<string,PartDefinition> find,Func<VehicleSpec,PartDefinition,bool> fits)
+        {
+            BlockPartChoice choice=null;
+            if(mode==BlockPreparationMode.Manual&&manual!=null)manual.TryGetValue(category,out choice);
+            if(choice!=null)return choice;
+            if(pending!=null)return new BlockPartChoice("Cart",pending.definitionId);
+            if(mode==BlockPreparationMode.OEM&&required)return new BlockPartChoice("New",oemId);
+            if(current!=null&&fits(spec,find(current.definitionId)))return new BlockPartChoice("Keep",current.instanceId);
+            var owned=parts.Where(item=>item.location==PartLocation.Inventory&&!reserved.Contains(item.instanceId)
+                &&!item.condition.failed&&item.condition.health>0&&find(item.definitionId)?.category==category
+                &&fits(spec,find(item.definitionId)))
+                .OrderByDescending(item=>item.condition.health).ThenBy(item=>item.instanceId,StringComparer.Ordinal).FirstOrDefault();
+            return new BlockPartChoice(owned==null?"Missing":"Owned",owned?.instanceId);
+        }
+
+        internal static void AppendSupport(List<PartCartLine> rows, PartCategory category, BlockPartChoice choice,
+            PartCartLine pending, PartInstance current, List<PartInstance> parts, Func<string, PartDefinition> find,
+            string carId, string preparationOwner, ISet<string> reserved)
+        {
+            switch (choice.Source)
+            {
+                case "Keep":
+                    if (current == null || current.instanceId != choice.Id)
+                        throw new InvalidOperationException("Fitted component changed.");
+                    break;
+                case "Cart":
+                    if (pending == null)
+                        throw new InvalidOperationException("Supporting cart row no longer exists.");
+                    break;
+                case "Owned":
+                    if (!parts.Any(part => part.instanceId == choice.Id && part.location == PartLocation.Inventory
+                        && find(part.definitionId)?.category == category) || reserved.Contains(choice.Id))
+                        throw new InvalidOperationException("Owned supporting part is unavailable or already planned.");
+                    break;
+                case "New":
+                    if (find(choice.Id)?.category != category)
+                        throw new InvalidOperationException("Supporting offer has the wrong component type.");
+                    break;
+                case "Missing":
+                    break;
+                default:
+                    throw new InvalidOperationException("Unknown component source.");
+            }
+            if (pending != null && choice.Source != "Cart")
+                throw new InvalidOperationException("Another cart row installs " + PartSemantics.Friendly(category.ToString()) + ". Keep Cart or edit that row first.");
+
+            PartCartLine line;
+            switch (choice.Source)
+            {
+                case "Owned":
+                    line = new PartCartLine { action = CartAction.Move, assetId = choice.Id,
+                        definitionId = parts.Find(part => part.instanceId == choice.Id)?.definitionId,
+                        destination = InventoryKind.Car, destinationId = carId };
+                    break;
+                case "New":
+                    line = new PartCartLine { action = CartAction.NewSet, definitionId = choice.Id, install = true };
+                    break;
+                case "Missing" when current != null:
+                    line = new PartCartLine { action = CartAction.Move, assetId = current.instanceId,
+                        definitionId = current.definitionId, destination = InventoryKind.Storage,
+                        destinationId = SharedInventory.Garage };
+                    break;
+                default:
+                    return;
+            }
+            line.preparationOwner = preparationOwner;
+            rows.Add(line);
+            if (line.assetId != null) reserved.Add(line.assetId);
+        }
         public static BlockPreparationPlan Build(PlayerProfile p,string carId,PartCartLine source,IEnumerable<PartCartLine> cart,BlockPreparationMode mode,IDictionary<PartCategory,BlockPartChoice> manual=null,ValuationPolicy policy=null)
         {
             var plan=new BlockPreparationPlan{Owner=Owner(source)};
@@ -33,21 +105,10 @@ namespace DragLab.Domain.Mechanics
                 var reserved=plan.Lines.Select(l=>l.assetId).Where(id=>id!=null).ToHashSet();
                 foreach(var category in categories){
                     bool required=!PartSemantics.Optional(category,spec,definitions,p.catalog);var pending=plan.Lines.FirstOrDefault(l=>Installs(l,carId)&&p.catalog.Find(l.definitionId)?.category==category);var fitted=car.installed.slots.Find(s=>s.slot==category.ToString());var current=fitted==null?null:p.parts.Find(i=>i.instanceId==fitted.partInstanceId);
-                    BlockPartChoice choice=null;
-                    if(mode==BlockPreparationMode.Manual&&manual!=null)manual.TryGetValue(category,out choice);
-                    if(choice==null){if(pending!=null)choice=new BlockPartChoice("Cart",pending.definitionId);else if(mode==BlockPreparationMode.OEM&&required)choice=new BlockPartChoice("New",recipe[category]);else if(current!=null&&p.catalog.Fits(spec,p.catalog.Find(current.definitionId)))choice=new BlockPartChoice("Keep",current.instanceId);else{var owned=p.parts.Where(i=>i.location==PartLocation.Inventory&&!reserved.Contains(i.instanceId)&&!i.condition.failed&&i.condition.health>0&&p.catalog.Find(i.definitionId)?.category==category&&p.catalog.Fits(spec,p.catalog.Find(i.definitionId))).OrderByDescending(i=>i.condition.health).ThenBy(i=>i.instanceId,StringComparer.Ordinal).FirstOrDefault();choice=new BlockPartChoice(owned==null?"Missing":"Owned",owned?.instanceId);}}
+                    var choice=SelectChoice(mode,manual,category,pending,required,recipe[category],current,spec,
+                        p.parts,reserved,p.catalog.Find,p.catalog.Fits);
                     plan.Choices[category]=choice;
-                    if(!new[]{"Keep","Cart","Owned","New","Missing"}.Contains(choice.Source))throw new InvalidOperationException("Unknown component source.");
-                    if(choice.Source=="Keep"&&(current==null||current.instanceId!=choice.Id))throw new InvalidOperationException("Fitted component changed.");
-                    if(choice.Source=="Cart"&&pending==null)throw new InvalidOperationException("Supporting cart row no longer exists.");
-                    if(choice.Source=="Owned"&&(!p.parts.Any(i=>i.instanceId==choice.Id&&i.location==PartLocation.Inventory&&p.catalog.Find(i.definitionId)?.category==category)||reserved.Contains(choice.Id)))throw new InvalidOperationException("Owned supporting part is unavailable or already planned.");
-                    if(choice.Source=="New"&&p.catalog.Find(choice.Id)?.category!=category)throw new InvalidOperationException("Supporting offer has the wrong component type.");
-                    if(pending!=null&&choice.Source!="Cart")throw new InvalidOperationException("Another cart row installs "+PartSemantics.Friendly(category.ToString())+". Keep Cart or edit that row first.");
-                    PartCartLine line=null;
-                    if(choice.Source=="Owned")line=new PartCartLine{action=CartAction.Move,assetId=choice.Id,definitionId=p.parts.Find(i=>i.instanceId==choice.Id)?.definitionId,destination=InventoryKind.Car,destinationId=carId};
-                    else if(choice.Source=="New")line=new PartCartLine{action=CartAction.NewSet,definitionId=choice.Id,install=true};
-                    else if(choice.Source=="Missing"&&current!=null)line=new PartCartLine{action=CartAction.Move,assetId=current.instanceId,definitionId=current.definitionId,destination=InventoryKind.Storage,destinationId=SharedInventory.Garage};
-                    if(line!=null){line.preparationOwner=plan.Owner;plan.Lines.Add(line);if(line.assetId!=null)reserved.Add(line.assetId);}
+                    AppendSupport(plan.Lines,category,choice,pending,current,p.parts,p.catalog.Find,carId,plan.Owner,reserved);
                 }
                 plan.Total=PartCart.Total(p,carId,plan.Lines,policy,validateBlocks:false);var preview=PartCart.PreviewProfile(p,car,plan.Lines);var proposed=preview.cars.Find(c=>c.instanceId==carId);plan.Proposed=NativeInspect(preview,proposed);var healthy=InspectionBuild.Capture(preview,proposed,healthy:true);plan.Healthy=CarInspection.CalculatePrepared(healthy,CarInspection.PrepareCar(healthy),false);
                 var result=MechanicsOwnership.Resolve(preview,proposed,preview.catalog);if(!result.Drivable)plan.Error="Required components / faults: "+string.Join("; ",result.errors);
