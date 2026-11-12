@@ -144,8 +144,9 @@ namespace DragLab.Runtime
             long checkpointWait=WallStamp();
             while(RaceCheckpointStore.Busy)yield return "settlement/checkpoint wait";
             EmitWall("checkpoint writer wait",checkpointWait);
+            if(profile!=source||profile.revision!=revision||profile.storageCommit!=commit||race!=session)throw new InvalidOperationException("Settlement became stale; retry required.");
             long dispatch=WallStamp();
-            var save=ProfileStore.BeginValidatedSave(candidate);finishTask=save;
+            var save=ProfileStore.BeginValidatedSave(source,candidate);finishTask=save;
             EmitWall("save dispatch main thread",dispatch);
             long writer=WallStamp();
             while(!save.IsCompleted)yield return "settlement/save dispatch or wait";

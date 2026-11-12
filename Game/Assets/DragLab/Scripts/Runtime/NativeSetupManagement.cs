@@ -16,7 +16,7 @@ namespace DragLab.Runtime
                 var saved=profile.savedSetups.Find(s=>s.id==id);if(saved==null||JsonUtility.ToJson(saved)!=expected)throw new InvalidOperationException("Saved setup changed or no longer exists.");
                 if(!delete&&SavedSetups.NormalizeName(name)==saved.name)return true;
                 var previousDraft=draft;
-                if(!MechanicsTransactions.Try(profile,profile.catalog,revision,p=>{if(delete)SavedSetups.Delete(p,id);else SavedSetups.Rename(p,id,name);},ProfileStore.TrySaveValidated,out var committed,out var error)){notice=error;return false;}
+                if(!MechanicsTransactions.TrySelected(profile,profile.catalog,revision,p=>{if(delete)SavedSetups.Delete(p,id);else SavedSetups.Rename(p,id,name);},true,out var committed,out var error)){notice=error;return false;}
                 profile=committed;settings=profile.driving;saveDelay=0;lastBenchmarkKey=statsKey=cartPriceKey=null;
                 if(previousDraft!=null&&previousDraft.revision==revision&&Build?.instanceId==previousDraft.vehicleInstanceId)draft=new TuneDraft(Build,profile.revision){values=previousDraft.values.Copy(),paint=previousDraft.paint};
                 notice=delete?"Saved setup deleted.":"Setup name saved.";return true;

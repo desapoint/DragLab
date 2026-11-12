@@ -97,6 +97,8 @@ namespace DragLab.Domain
         public GarageBusinessState business;
         [NonSerialized] public MechanicalCatalog catalog;
         [NonSerialized] public long storageCommit;
+        [NonSerialized] internal ReservedBuildContext stagedReservedBuildAssignments;
+        [NonSerialized] internal ReservedBuildContext preparedReservedBuildImport;
         public int saveVersion = 1;
         public int drivelineVersion;
         public int equipmentVersion;

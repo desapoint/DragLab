@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
 using UnityEngine;
@@ -23,6 +24,62 @@ namespace DragLab.Infrastructure
             if (profile == null) throw new InvalidDataException("Legacy profile could not be decoded.");
             ValidateLoadedV12(profile, catalog);
             return profile;
+        }
+
+        // Unity serializes a null inline class in a list as an allocated object whose
+        // fields have their initializer defaults. CareerProgression writes that shape
+        // when a practice run has no captured opponent. Recognize only that exact
+        // boundary sentinel; partial or edited rival data remains subject to validation.
+        static readonly Tune EmptyRivalTune = new Tune { awd = new AwdSpec() };
+        static readonly DriverSettings EmptyRivalDriver = new DriverSettings();
+        static readonly RivalBehavior EmptyRivalBehavior = new RivalBehavior();
+
+        static void NormalizeInlineNullCareerRivals(PlayerProfile profile)
+        {
+            if (profile.careerRuns == null) return;
+            foreach (var run in profile.careerRuns)
+            {
+                var rival = run?.rival;
+                if (rival == null || !string.IsNullOrEmpty(run.eventId) || !string.IsNullOrEmpty(rival.model) || rival.mileageKm != 0
+                    || rival.hardware == null || rival.hardware.Count != 0
+                    || !MatchesInitializedDefaults(rival.tune, EmptyRivalTune)
+                    || !MatchesInitializedDefaults(rival.driver, EmptyRivalDriver)
+                    || !MatchesInitializedDefaults(rival.behavior, EmptyRivalBehavior)) continue;
+                run.rival = null;
+            }
+        }
+
+        static readonly Dictionary<Type, FieldInfo[]> InlineDefaultFields = new Dictionary<Type, FieldInfo[]>
+        {
+            { typeof(Tune), SerializedDefaultFields(typeof(Tune)) },
+            { typeof(DriverSettings), SerializedDefaultFields(typeof(DriverSettings)) },
+            { typeof(RivalBehavior), SerializedDefaultFields(typeof(RivalBehavior)) },
+            { typeof(AwdSpec), SerializedDefaultFields(typeof(AwdSpec)) }
+        };
+
+        static FieldInfo[] SerializedDefaultFields(Type type)
+            => type.GetFields(BindingFlags.Instance | BindingFlags.Public).Where(field => !field.IsNotSerialized).ToArray();
+
+        static bool MatchesInitializedDefaults(object value, object defaults)
+        {
+            if (ReferenceEquals(value, defaults)) return true;
+            if (value == null || defaults == null || value.GetType() != defaults.GetType()) return false;
+            var type = value.GetType();
+            if (type == typeof(string) || type.IsPrimitive || type.IsEnum || type.IsValueType)
+                return value.Equals(defaults);
+            if (!InlineDefaultFields.TryGetValue(type, out var fields)) return false;
+            foreach (var field in fields)
+            {
+                var fieldType = field.FieldType;
+                if (!(fieldType == typeof(string) || fieldType.IsPrimitive || fieldType.IsEnum
+                    || fieldType.IsValueType || fieldType == typeof(AwdSpec))) return false;
+                var current = field.GetValue(value);
+                var expected = field.GetValue(defaults);
+                if (type == typeof(RivalBehavior) && field.Name == "driverId"
+                    && string.IsNullOrEmpty((string)current) && string.IsNullOrEmpty((string)expected)) continue;
+                if (!MatchesInitializedDefaults(current, expected)) return false;
+            }
+            return true;
         }
 
         internal static void ValidateLoadedV12(PlayerProfile profile, MechanicalCatalog catalog)
@@ -116,6 +173,7 @@ namespace DragLab.Infrastructure
                 else stock.unit = null;
             }
 
+            NormalizeInlineNullCareerRivals(profile);
             string invalid;
             try { invalid = MechanicsOwnership.Validate(profile, catalog); }
             catch (Exception error)

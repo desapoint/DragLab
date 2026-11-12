@@ -245,7 +245,7 @@ namespace DragLab.Runtime
                     {
                         case "Income": GarageBusiness.Claim(p, BusinessPolicy, now); break;
                         case "Upgrade": GarageBusiness.Upgrade(p, BusinessPolicy, now); break;
-                        case "Assign": GarageBusiness.Assign(p, BusinessPolicy, carId, target, now); break;
+                        case "Assign": GarageBusiness.AssignForSelectedCandidate(p, BusinessPolicy, carId, target, now); break;
                         case "Finish": GarageBusiness.Finish(p, target, now); break;
                         case "Cancel": GarageBusiness.Finish(p, target, now, true); break;
                         case "RecoveryStart": PaidEconomy.StartRecovery(p, Costs, now); break;

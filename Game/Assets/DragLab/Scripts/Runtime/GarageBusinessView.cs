@@ -29,7 +29,7 @@ namespace DragLab.Runtime
             }
             GUILayout.Label("Assign selected car: "+(Build==null?"No car selected":VehicleCollection.Label(profile.catalog,Build)));
             foreach(var offer in policy.offers){string error=GarageBusiness.Eligibility(profile,Build,offer);GUILayout.Label(offer.name+" / "+offer.seconds+" s / " + DisplayUnits.Money(offer.reward)+" / level "+offer.levelRequired+" / REP "+offer.reputationRequired);if(error!=null)GUILayout.Label(error);
-                GUI.enabled=error==null&&profile.business.jobs.Count<policy.jobSlots[level];if(PartButton("job-assign:"+offer.id,"Assign this car")){string id=offer.id,car=Build.instanceId;QueuePartAction(p=>GarageBusiness.Assign(p,policy,car,id,DragLab.Domain.RuntimeEntropy.UtcNow.Ticks));}GUI.enabled=true;}
+                GUI.enabled=error==null&&profile.business.jobs.Count<policy.jobSlots[level];if(PartButton("job-assign:"+offer.id,"Assign this car")){string id=offer.id,car=Build.instanceId;QueuePartAction(p=>GarageBusiness.AssignForSelectedCandidate(p,policy,car,id,DragLab.Domain.RuntimeEntropy.UtcNow.Ticks));}GUI.enabled=true;}
             if(PartButton("business-collection","Select another owned car / dealership"))pendingAction=OpenCollection;
             if(PartButton("business-recovery","Recovery work / receipts"))pendingAction=OpenRecovery;
         }

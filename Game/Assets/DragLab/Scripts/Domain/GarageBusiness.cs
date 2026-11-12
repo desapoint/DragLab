@@ -25,6 +25,8 @@ namespace DragLab.Domain.Mechanics
     [Serializable] public sealed class AssignedGarageJob
     {
         public string id, offerId, name, carId, engineId, snapshot, snapshotJson;
+        [NonSerialized] internal bool legacySnapshotPromoted, legacySnapshotWasNull;
+        [NonSerialized] internal string legacySnapshotPromotedPayload;
         public string[] partIds;
         public long startedUtcTicks, readyUtcTicks;
         public int reward;
@@ -88,12 +90,20 @@ namespace DragLab.Domain.Mechanics
         static ReservedBuildSnapshot Contents(PlayerProfile p,OwnedCar c){return new ReservedBuildSnapshot{fuel=c.fuel,fluids=c.fluids,tune=c.tune,paint=c.paintHex,parts=c.installed.slots.OrderBy(s=>s.partInstanceId,StringComparer.Ordinal).Select(s=>p.parts.Find(i=>i.instanceId==s.partInstanceId)).ToArray()};}
         static bool Matches(PlayerProfile p,OwnedCar c,AssignedGarageJob j){return Snapshot(p,c)==j.snapshot||!string.IsNullOrEmpty(j.snapshotJson)&&SnapshotEquality.Serialized(j.snapshotJson,Contents(p,c));}
         public static void UpgradeLegacySnapshots(PlayerProfile p)
-        {foreach(var j in p.business.jobs){var c=p.cars.Find(v=>v.instanceId==j.carId);if(c!=null&&string.IsNullOrEmpty(j.snapshotJson)&&Snapshot(p,c)==j.snapshot)j.snapshotJson=JsonUtility.ToJson(Contents(p,c));}}
+        {foreach(var j in p.business.jobs){var c=p.cars.Find(v=>v.instanceId==j.carId);if(c!=null&&string.IsNullOrEmpty(j.snapshotJson)&&Snapshot(p,c)==j.snapshot){j.legacySnapshotWasNull=j.snapshotJson==null;j.snapshotJson=JsonUtility.ToJson(Contents(p,c));j.legacySnapshotPromotedPayload=j.snapshotJson;j.legacySnapshotPromoted=true;}}}
         public static void Assign(PlayerProfile p,GarageBusinessPolicy policy,string carId,string offerId,long now)
+        { AssignCore(p,policy,carId,offerId,now); }
+        static AssignedGarageJob AssignCore(PlayerProfile p,GarageBusinessPolicy policy,string carId,string offerId,long now)
         {
             Guard(p,now);policy.Validate();if(p.business.jobs.Count>=policy.jobSlots[p.garageLevel-1])throw new InvalidOperationException("All job bays occupied.");var offer=policy.offers.Find(o=>o.id==offerId);var car=p.cars.Find(c=>c.instanceId==carId);string error=Eligibility(p,car,offer);if(error!=null)throw new InvalidOperationException(error);
             var job=new AssignedGarageJob{id=MechanicsOwnership.NewId("garage-job"),offerId=offer.id,name=offer.name,carId=carId,engineId=car.engineAssemblyId,partIds=car.installed.slots.Select(s=>s.partInstanceId).OrderBy(s=>s,StringComparer.Ordinal).ToArray(),snapshot=Snapshot(p,car),startedUtcTicks=now,readyUtcTicks=checked(now+TimeSpan.TicksPerSecond*offer.seconds),reward=offer.reward};
-            job.snapshotJson=JsonUtility.ToJson(Contents(p,car));car.garageJobId=job.id;p.business.jobs.Add(job);p.lastEconomyUtcTicks=now;
+            job.snapshotJson=JsonUtility.ToJson(Contents(p,car));car.garageJobId=job.id;p.business.jobs.Add(job);p.lastEconomyUtcTicks=now;return job;
+        }
+        internal static void AssignForSelectedCandidate(PlayerProfile p,GarageBusinessPolicy policy,string carId,string offerId,long now)
+        {
+            var created=AssignCore(p,policy,carId,offerId,now);
+            p.stagedReservedBuildAssignments=(p.stagedReservedBuildAssignments??ReservedBuildContext.FromImportedResults(null))
+                .Append(ReservedBuildContext.FromCreatedJobs(p,new[]{created}));
         }
         public static void Finish(PlayerProfile p,string jobId,long now,bool cancel=false)
         {

@@ -71,7 +71,7 @@ namespace DragLab.Infrastructure
                 if(!string.Equals(verificationPath,value,StringComparison.Ordinal))
                 {
                     if(!CanChangeSelection())throw new InvalidOperationException("A save operation is still retained.");
-                    InvalidateOwnerProof();verificationPath=value;selectionEpoch=checked(selectionEpoch+1);selectedCheckpointDirty=false;
+                    InvalidateOwnerProof();ClearReservedBuildOwner();verificationPath=value;selectionEpoch=checked(selectionEpoch+1);selectedCheckpointDirty=false;
                 }
             }
         }
@@ -86,7 +86,7 @@ namespace DragLab.Infrastructure
             }
         }
         internal static bool DatabasePath(string path)=>path.EndsWith(".sqlite3",StringComparison.OrdinalIgnoreCase)||path.EndsWith(".sqlite3.bak",StringComparison.OrdinalIgnoreCase);
-        public static void UseSlot(string id){if(string.IsNullOrEmpty(id)||id.Length>48||System.Text.RegularExpressions.Regex.IsMatch(id,"[^a-zA-Z0-9_-]"))throw new ArgumentException("Invalid save slot ID.");if(!CanChangeSelection())throw new InvalidOperationException("A typed save operation is still retained.");InvalidateOwnerProof();RaceCheckpointStore.Drain();slot=id;selectionEpoch=checked(selectionEpoch+1);selectedCheckpointDirty=false;SqliteStateStore.Invalidate();writeBlocked=false;}
+        public static void UseSlot(string id){if(string.IsNullOrEmpty(id)||id.Length>48||System.Text.RegularExpressions.Regex.IsMatch(id,"[^a-zA-Z0-9_-]"))throw new ArgumentException("Invalid save slot ID.");if(!CanChangeSelection())throw new InvalidOperationException("A typed save operation is still retained.");InvalidateOwnerProof();ClearReservedBuildOwner();RaceCheckpointStore.Drain();slot=id;selectionEpoch=checked(selectionEpoch+1);selectedCheckpointDirty=false;SqliteStateStore.Invalidate();writeBlocked=false;}
         public static string FilePath {
             get {
 #if UNITY_EDITOR
@@ -102,8 +102,8 @@ namespace DragLab.Infrastructure
         public static PlayerProfile Load(bool recoverInterrupted=false)
         {
             if(!CanLoadSelectedOwner())throw new InvalidOperationException("A typed save operation is still retained.");
-            InvalidateOwnerProof();
-            if(LegacyFixture){var old=LegacyProfileStore.Load(recoverInterrupted);Status=LegacyProfileStore.Status;return old;}
+            InvalidateOwnerProof();bool controlledRecovery=controlledRecoveryLease!=null;if(!controlledRecovery)ClearReservedBuildOwner();
+            if(LegacyFixture){var old=LegacyProfileStore.Load(recoverInterrupted);Status=LegacyProfileStore.Status;if(!LegacyProfileStore.WritesBlocked)BindLegacyReservedBuildOwner(old);return old;}
             string loadSlot,loadPath;long loadEpoch;CaptureSelectedContext(out loadSlot,out loadPath,out loadEpoch);
             RaceCheckpointStore.Drain();MarkSelectedCheckpointVerifiedClean();SqliteStateStore.DrainBackups();SqliteStateStore.Prepare();SqliteStateStore.Invalidate();writeBlocked=false;Status=null;long now=DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;var catalog=MechanicsTransactions.Catalog();
             foreach(string path in new[]{loadPath,loadPath+".bak"}){
@@ -123,14 +123,17 @@ namespace DragLab.Infrastructure
                     });
                     var p=state.LoadedProfile;
                     if(p==null)throw new InvalidDataException("Saved profile could not be materialized.");
+                    var loadedReservations=LegacyReservedBuildImport.FromLegacyOwner(p);
                     // ReadState has already validated this exact current-contract graph.
                     // Broad normalization here could silently heal durable state after
                     // the strict migration/load boundary, then persist the altered values.
                     if(path!=loadPath&&!writeBlocked)SqliteStateStore.RecoverBackup(loadPath,path);
                     Status=path==loadPath?"Save database loaded.":"Recovered previous save database.";
                     bool merged=RaceCheckpointStore.Merge(loadPath,p,true,out string warning);if(merged){Status="Save database and latest checkpoint loaded.";MarkSelectedCheckpointDirty();}if(warning!=null){Status+=" "+warning;MarkSelectedCheckpointDirty();}
-                    if(recoverInterrupted&&!writeBlocked&&RunPersistence.RecoverInterrupted(p)){bool saved=TrySave(p);Status=saved?"Recovered interrupted run; wear/fuel retained without rewards.":"Interrupted resources retained in memory; "+Status;InvalidateOwnerProof();}
+                    bool recoveredRun=recoverInterrupted&&!writeBlocked&&RunPersistence.RecoverInterrupted(p);
+                    if(recoveredRun){BindReservedBuildOwner(p,loadSlot,loadPath,loadEpoch,p.storageCommit,loadedReservations);bool saved=TrySave(p);Status=saved?"Recovered interrupted run; wear/fuel retained without rewards.":"Interrupted resources retained in memory; "+Status;InvalidateOwnerProof();}
                     else if(!merged&&warning==null)RegisterValidatedOwner(p,loadSlot,loadPath,loadEpoch,state.OwnerReceipt);
+                    if(!recoveredRun)BindReservedBuildOwner(p,loadSlot,loadPath,loadEpoch,p.storageCommit,loadedReservations);
                     return p;
                 }catch(Exception error){if(error is NotSupportedException)writeBlocked=true;Debug.LogWarning("Could not read "+path+": "+error.Message);}
             }
@@ -139,32 +142,34 @@ namespace DragLab.Infrastructure
                 try{return ImportLegacy(catalog,recoverInterrupted);}catch(Exception error){writeBlocked=true;Status="Legacy import failed; originals preserved: "+error.Message;Debug.LogWarning(Status);}
             }
             var fresh=PlayerProfile.NewGame(now);MechanicsOwnership.Ensure(fresh,catalog);
-            if(writeBlocked){Status=Status??"Save could not be recovered; originals preserved and writes blocked.";InvalidateForFailedLoad();return fresh;}
+            if(writeBlocked){Status=Status??"Save could not be recovered; originals preserved and writes blocked.";InvalidateForFailedLoad();if(!controlledRecovery)ClearReservedBuildOwner();return fresh;}
             // Preferences are shared across slots and are independent from starting progression.
             if(File.Exists(DrivingPreferences.FilePath))fresh=JsonUtility.FromJson<PlayerProfile>(DrivingPreferences.AddToJson(JsonUtility.ToJson(fresh)));
-            fresh.catalog=catalog;if(!TrySave(fresh)){Status="New game retained in memory; "+Status;InvalidateForFailedLoad();}else Status="New save database created.";return fresh;
+            fresh.catalog=catalog;if(!TrySave(fresh)){Status="New game retained in memory; "+Status;InvalidateForFailedLoad();if(!controlledRecovery)ClearReservedBuildOwner();}else Status="New save database created.";return fresh;
         }
         static PlayerProfile ImportLegacy(MechanicalCatalog catalog,bool recoverInterrupted)
         {
             string folder=FilePath+".import";Directory.CreateDirectory(folder);string source=Path.Combine(folder,"profile-v1.json");
             foreach(string suffix in new[]{"",".bak",".run",".run.bak"}){string old=LegacyFilePath+suffix;if(File.Exists(old)){string original=old+".pre-sqlite";if(!File.Exists(original))File.Copy(old,original);File.Copy(old,source+suffix,true);}}
             PlayerProfile imported;try{LegacyProfileStore.OverridePath=source;imported=LegacyProfileStore.Load(recoverInterrupted);if(LegacyProfileStore.WritesBlocked)throw new NotSupportedException("Legacy source has an unsupported version or cannot be recovered.");}finally{LegacyProfileStore.OverridePath=null;}
-            imported.catalog=catalog;DrivingPreferences.Ensure(imported);if(!TrySave(imported))throw new IOException(Status);Status="Legacy save imported into SQLite; originals retained.";return imported;
+            imported.catalog=catalog;DrivingPreferences.Ensure(imported);imported.preparedReservedBuildImport=LegacyReservedBuildImport.FromLegacyOwner(imported);if(!TrySave(imported))throw new IOException(Status);Status="Legacy save imported into SQLite; originals retained.";return imported;
         }
         internal static bool TrySavePreferences(PlayerProfile profile,out string error){try{DrivingPreferences.SaveIfChanged(profile);error=null;return true;}catch(Exception e){error=e.Message;return false;}}
         public static void Flush(){RaceCheckpointStore.Drain();SqliteStateStore.DrainBackups();}
         public static void Save(PlayerProfile profile){if(!TrySave(profile))Debug.LogError(Status);}
-        public static bool TrySave(PlayerProfile profile)=>TrySaveCore(profile,false);
-        internal static bool TrySaveValidated(PlayerProfile profile)=>TrySaveCore(profile,true);
-        static bool TrySaveCore(PlayerProfile profile,bool validated)
+        public static bool TrySave(PlayerProfile profile)=>TrySaveCore(profile,profile,false);
+        internal static bool TrySaveValidated(PlayerProfile profile)=>TrySaveCore(profile,profile,true);
+        internal static bool TrySaveSelected(PlayerProfile source,PlayerProfile candidate,bool validated)=>TrySaveCore(source,candidate,validated);
+        static bool TrySaveCore(PlayerProfile source,PlayerProfile profile,bool validated)
         {
             if(!CanBeginLegacyWrite())return false;
             if(profile==null)return false;
-            if(LegacyFixture){bool ok=validated?LegacyProfileStore.TrySaveValidated(profile):LegacyProfileStore.TrySave(profile);Status=LegacyProfileStore.Status;return ok;}
+            if(LegacyFixture){bool ok=validated?LegacyProfileStore.TrySaveValidated(profile):LegacyProfileStore.TrySave(profile);Status=LegacyProfileStore.Status;if(ok)PublishLegacyReservedBuildOwner(source,profile);return ok;}
             string saveSlot,savePath;long saveEpoch;CaptureSelectedContext(out saveSlot,out savePath,out saveEpoch);
             RaceCheckpointStore.Drain();try{
                 if(writeBlocked)throw new InvalidDataException("Save writes blocked; existing database preserved.");
                 long start=System.Diagnostics.Stopwatch.GetTimestamp();if(!validated)MechanicsOwnership.Ensure(profile,profile.catalog??MechanicsTransactions.Catalog());
+                var preparedReservations=PrepareReservedBuildPublication(source,profile,saveSlot,savePath,saveEpoch);
                 string warning;RaceCheckpointStore.Merge(savePath,profile,false,out warning);DrivingPreferences.Ensure(profile);SqliteStateStore.Prepare();var snapshot=SqliteStateStore.LegacyCaptureManaged(profile,Application.version,null);
                 try{SaveMeasurement?.Invoke("database capture + validation",Elapsed(start));}catch(Exception){}
                 start=System.Diagnostics.Stopwatch.GetTimestamp();Task.Run(()=>SqliteStateStore.WriteLegacy(savePath,snapshot)).GetAwaiter().GetResult();
@@ -173,6 +178,8 @@ namespace DragLab.Infrastructure
                 bool retired=true;string retireError=null;try{RaceCheckpointStore.Retire(savePath,false);}catch(Exception error){retired=false;retireError=error.Message;}
                 if(retired){Status="Saved.";MarkSelectedCheckpointVerifiedClean();if(snapshot.OwnerReceipt!=null&&profile.revision==snapshot.typedData.Economy.Revision&&TypedCaptureMatches(profile,snapshot.typedData))RegisterValidatedOwner(profile,saveSlot,savePath,saveEpoch,snapshot.OwnerReceipt);else InvalidateOwnerProof();}
                 else{Status="Save committed; checkpoint retirement needs recovery: "+retireError;MarkSelectedCheckpointDirty();}
+                if(preparedReservations.MatchesJobs(profile))PublishReservedBuildContext(preparedReservations,profile.storageCommit);
+                else{ClearReservedBuildOwner();InvalidateOwnerProof();}
                 return true;
             }catch(Exception error){InvalidateOwnerProof();Status="SAVE FAILED: "+error.Message;return false;}
         }
@@ -182,9 +189,9 @@ namespace DragLab.Infrastructure
         {
             if(!CanBeginLegacyWrite()){committed=current;Status="A typed save operation is still retained.";return false;}
             InvalidateOwnerProof();
-            if(LegacyFixture){bool ok=LegacyProfileStore.TryReset(current,out committed);Status=LegacyProfileStore.Status;return ok;}
+            if(LegacyFixture){bool ok=LegacyProfileStore.TryReset(current,out committed);Status=LegacyProfileStore.Status;if(ok)BindReservedBuildOwner(committed,slot,FilePath,selectionEpoch,committed.storageCommit,ReservedBuildContext.FromImportedResults(null));return ok;}
             string resetSlot,resetPath;long resetEpoch;CaptureSelectedContext(out resetSlot,out resetPath,out resetEpoch);
-            RaceCheckpointStore.Drain();SqliteStateStore.DrainBackups();committed=current;try{if(writeBlocked)throw new InvalidDataException("Save writes are blocked.");var fresh=current.RestartKeepingPreferences(DragLab.Domain.RuntimeEntropy.UtcNow.Ticks);fresh.storageCommit=current.storageCommit;MechanicsOwnership.Ensure(fresh,current.catalog??MechanicsTransactions.Catalog());SqliteStateStore.Prepare();var snapshot=SqliteStateStore.LegacyCaptureManaged(fresh,Application.version,null);Task.Run(()=>SqliteStateStore.WriteLegacy(resetPath,snapshot,true)).GetAwaiter().GetResult();fresh.storageCommit=snapshot.committed;committed=fresh;bool retired=true;string retireError=null;try{RaceCheckpointStore.Retire(resetPath,false);}catch(Exception error){retired=false;retireError=error.Message;}if(retired){MarkSelectedCheckpointVerifiedClean();Status="Game reset. Settings preserved.";if(snapshot.OwnerReceipt!=null)RegisterValidatedOwner(fresh,resetSlot,resetPath,resetEpoch,snapshot.OwnerReceipt);}else{MarkSelectedCheckpointDirty();InvalidateOwnerProof();Status="Reset committed; checkpoint retirement needs recovery: "+retireError;}return true;}catch(Exception error){InvalidateOwnerProof();Status="RESET FAILED: "+error.Message;return false;}
+            RaceCheckpointStore.Drain();SqliteStateStore.DrainBackups();committed=current;try{if(writeBlocked)throw new InvalidDataException("Save writes are blocked.");var fresh=current.RestartKeepingPreferences(DragLab.Domain.RuntimeEntropy.UtcNow.Ticks);fresh.storageCommit=current.storageCommit;MechanicsOwnership.Ensure(fresh,current.catalog??MechanicsTransactions.Catalog());SqliteStateStore.Prepare();var snapshot=SqliteStateStore.LegacyCaptureManaged(fresh,Application.version,null);var reserved=PrepareReservedBuildPublication(current,fresh,resetSlot,resetPath,resetEpoch);Task.Run(()=>SqliteStateStore.WriteLegacy(resetPath,snapshot,true)).GetAwaiter().GetResult();fresh.storageCommit=snapshot.committed;committed=fresh;bool retired=true;string retireError=null;try{RaceCheckpointStore.Retire(resetPath,false);}catch(Exception error){retired=false;retireError=error.Message;}if(retired){MarkSelectedCheckpointVerifiedClean();Status="Game reset. Settings preserved.";if(snapshot.OwnerReceipt!=null)RegisterValidatedOwner(fresh,resetSlot,resetPath,resetEpoch,snapshot.OwnerReceipt);}else{MarkSelectedCheckpointDirty();InvalidateOwnerProof();Status="Reset committed; checkpoint retirement needs recovery: "+retireError;}PublishReservedBuildContext(reserved,fresh.storageCommit);return true;}catch(Exception error){InvalidateOwnerProof();Status="RESET FAILED: "+error.Message;return false;}
         }
     }
 }

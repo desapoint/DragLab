@@ -297,6 +297,33 @@ namespace DragLab.Domain.Mechanics
             }
             return new ReservedBuildContext(list.ToArray());
         }
+        internal ReservedBuildContext RetainMatching(PlayerProfile candidate)
+        {
+            var kept = new List<ReservedBuildImportResult>();
+            if(candidate?.business?.jobs==null)return new ReservedBuildContext(Array.Empty<ReservedBuildImportResult>());
+            foreach(var job in candidate.business.jobs)
+            {
+                if(job==null)continue;
+                foreach(var expected in results)
+                    if(expected!=null&&expected.JobId==job.id&&expected.CarId==job.carId&&expected.SnapshotHash==job.snapshot)
+                    {
+                        if(expected.FallbackBindingMatches(job.snapshotJson))kept.Add(expected);
+                        else if(job.legacySnapshotPromoted&&job.legacySnapshotPromotedPayload==job.snapshotJson&&
+                            job.legacySnapshotWasNull==expected.SnapshotJsonWasNull&&
+                            expected.TryRebindHashOnlyLegacyUpgrade(job.snapshotJson,out var rebound))kept.Add(rebound);
+                        break;
+                    }
+            }
+            return new ReservedBuildContext(kept.ToArray());
+        }
+        internal ReservedBuildContext Append(ReservedBuildContext additional)
+        {
+            if (additional == null || additional.results.Length == 0) return this;
+            var combined = new ReservedBuildImportResult[results.Length + additional.results.Length];
+            Array.Copy(results, combined, results.Length);
+            Array.Copy(additional.results, 0, combined, results.Length, additional.results.Length);
+            return new ReservedBuildContext(combined);
+        }
         internal bool TryGet(string jobId, string carId, string snapshotHash, out ReservedBuildImportResult result)
         {
             foreach (var item in results)
@@ -359,6 +386,21 @@ namespace DragLab.Domain.Mechanics
         internal bool FallbackBindingMatches(string snapshotJson)
         { return SnapshotJsonWasNull == (snapshotJson == null)
             && String.Equals(SnapshotJsonDigest,Digest(snapshotJson),StringComparison.Ordinal); }
+        internal bool TryRebindHashOnlyLegacyUpgrade(string snapshotJson,out ReservedBuildImportResult rebound)
+        {
+            rebound = null;
+            if (FallbackKind != ReservedBuildFallbackKind.Absent || string.IsNullOrEmpty(snapshotJson) || hashBaseline == null)
+                return false;
+
+            // Normalization produced the payload only after checking the original hash.
+            // Both fallback comparisons can use that original typed baseline.
+            var expected = hashBaseline.ValuesCopy();
+            rebound = new ReservedBuildImportResult(JobId, CarId, SnapshotHash, Digest(snapshotJson), false, Kind,
+                expected, expected, hashBaseline, ReservedBuildFallbackKind.Values, FallbackMatchedAtImport,
+                hashErrorType, hashErrorMessage, hashErrorParameterName, captureErrorType, captureErrorMessage,
+                captureErrorParameterName, errorType, errorMessage, errorParameterName);
+            return true;
+        }
         internal ReservedBuildMatchOutcome MatchCurrent(ReservedBuildValues current, string[] slots, string snapshotJson)
         {
             if (hashErrorType != null) return new ReservedBuildMatchOutcome(ReservedBuildMatchKind.HashError,hashErrorType,hashErrorMessage,hashErrorParameterName);

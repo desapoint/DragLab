@@ -31,6 +31,12 @@ namespace DragLab.Infrastructure
             }
             catch (Exception exception) { error = exception.Message; return false; }
         }
+        internal static bool TrySelected(PlayerProfile current,MechanicalCatalog catalog,long expectedRevision,
+            Action<PlayerProfile> operation,bool validated,out PlayerProfile committed,out string error)
+        {
+            return Try(current,catalog,expectedRevision,operation,
+                candidate=>ProfileStore.TrySaveSelected(current,candidate,validated),out committed,out error);
+        }
         public static void ApplyCheckpoint(PlayerProfile profile, RunCheckpoint checkpoint)
         {
             var targets = ValidateCheckpointTargets(profile, checkpoint, out var car);

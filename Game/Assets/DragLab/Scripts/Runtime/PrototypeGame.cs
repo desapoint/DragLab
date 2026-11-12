@@ -209,7 +209,7 @@ namespace DragLab.Runtime
             liveRunId=MechanicsOwnership.NewId("run");liveRunOwner=Build.instanceId;liveRunTick=0;savedRunTick=-1;savedRunFailures=RunPersistence.FailureCount(race.player);liveRunClosed=false;
             PlayerProfile entered;string entrySaveError;
             var initial=RunPersistence.Capture(liveRunId,liveRunOwner,0,race.player);
-            if(!MechanicsTransactions.Try(profile,profile.catalog,profile.revision,p=>{CareerProgression.Enter(p,liveRunId,liveRunOwner,evt,practiceRun,rivalCapture?.Entry(race));MechanicsTransactions.ApplyCheckpoint(p,initial);},ProfileStore.TrySave,out entered,out entrySaveError)){notice=entrySaveError;race.CloseOpponentWorker();race=null;return;}
+            if(!MechanicsTransactions.TrySelected(profile,profile.catalog,profile.revision,p=>{CareerProgression.Enter(p,liveRunId,liveRunOwner,evt,practiceRun,rivalCapture?.Entry(race));MechanicsTransactions.ApplyCheckpoint(p,initial);},false,out entered,out entrySaveError)){notice=entrySaveError;race.CloseOpponentWorker();race=null;return;}
             profile=entered;settings=profile.driving;savedRunTick=0;saveDelay=0;
             RaceCheckpointStore.Prepare();
             aiView.gameObject.SetActive(true);
@@ -377,7 +377,7 @@ namespace DragLab.Runtime
             if(!close&&durable!=null&&liveRunTick==durable.tick)return true;
             var checkpoint=RunPersistence.Capture(liveRunId,liveRunOwner,liveRunTick,race.player,close,reason);
             PlayerProfile next;string error;
-            if(!MechanicsTransactions.Try(profile,profile.catalog,profile.revision,p=>{MechanicsTransactions.ApplyCheckpoint(p,checkpoint);if(close)CareerProgression.Interrupted(p,liveRunId);},ProfileStore.TrySave,out next,out error)){notice="Run save failed; live state retained. "+error;return false;}
+            if(!MechanicsTransactions.TrySelected(profile,profile.catalog,profile.revision,p=>{MechanicsTransactions.ApplyCheckpoint(p,checkpoint);if(close)CareerProgression.Interrupted(p,liveRunId);},false,out next,out error)){notice="Run save failed; live state retained. "+error;return false;}
             profile=next;settings=profile.driving;savedRunTick=liveRunTick;savedRunFailures=RunPersistence.FailureCount(race.player);liveRunClosed=close;return true;
         }
         internal void SuspendForMobile()

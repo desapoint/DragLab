@@ -25,12 +25,14 @@ namespace DragLab.Infrastructure
             internal long Epoch;
             internal long CandidateRevision, CandidateStorageCommit, ExpectedCommit;
             internal SqliteTypedProfileData CapturedTypedData;
+            internal PreparedReservedBuildPublication ReservedBuildPublication;
             internal Task<ValidatedSaveResult> Task;
         }
         static ValidatedSaveTicket pendingValidatedSave;
         static bool IsValidatedSavePending() => pendingValidatedSave != null;
 
-        internal static Task<ValidatedSaveResult> BeginValidatedSave(PlayerProfile candidate)
+        internal static Task<ValidatedSaveResult> BeginValidatedSave(PlayerProfile candidate)=>BeginValidatedSave(candidate,candidate);
+        internal static Task<ValidatedSaveResult> BeginValidatedSave(PlayerProfile source,PlayerProfile candidate)
         {
             CheckCommandOwnerThread();
             if(candidate==null)throw new ArgumentNullException(nameof(candidate));
@@ -45,6 +47,7 @@ namespace DragLab.Infrastructure
             var trace=profileSave?new SqliteStateStore.SaveTrace():null;
             long captureStart=profileSave?System.Diagnostics.Stopwatch.GetTimestamp():0;
             var snapshot=SqliteStateStore.LegacyCaptureManaged(candidate,build,trace);
+            var reservedPublication=PrepareReservedBuildPublication(source,candidate,saveSlot,path,saveEpoch);
             if(trace!=null)trace.Elapsed("owner complete capture",captureStart);
             long dispatched=profileSave?System.Diagnostics.Stopwatch.GetTimestamp():0;
             var task=Task.Run(()=>{
@@ -56,7 +59,7 @@ namespace DragLab.Infrastructure
             });
             pendingValidatedSave=new ValidatedSaveTicket{Candidate=candidate,Path=path,Slot=saveSlot,Epoch=saveEpoch,
                 CandidateRevision=candidate.revision,CandidateStorageCommit=candidate.storageCommit,ExpectedCommit=snapshot.expectedCommit,
-                CapturedTypedData=snapshot.typedData,Task=task};
+                CapturedTypedData=snapshot.typedData,ReservedBuildPublication=reservedPublication,Task=task};
             return task;
         }
         internal static void CompleteValidatedSave(PlayerProfile candidate,Task<ValidatedSaveResult> save)
@@ -71,18 +74,21 @@ namespace DragLab.Infrastructure
                 if(completed==null||completed.path!=ticket.Path||completed.slot!=ticket.Slot||completed.epoch!=ticket.Epoch||
                     !ContextMatches(ticket.Slot,ticket.Path,ticket.Epoch)||!ReferenceEquals(candidate,ticket.Candidate))
                     throw new InvalidOperationException("Validated save completion no longer matches the selected owner context.");
+                bool candidateOwnerMatches=candidate.storageCommit==ticket.CandidateStorageCommit&&ticket.ReservedBuildPublication.MatchesJobs(candidate);
                 candidate.storageCommit=completed.commit;
+                bool candidateStillMatches = candidate.revision==ticket.CandidateRevision &&
+                    ticket.CandidateStorageCommit==ticket.ExpectedCommit && TypedCaptureMatches(candidate,ticket.CapturedTypedData)&&candidateOwnerMatches;
                 bool retired=true;string retireError=null;try{RaceCheckpointStore.Retire(ticket.Path,false);}catch(Exception error){retired=false;retireError=error.Message;}
                 if(retired)
                 {
                     MarkSelectedCheckpointVerifiedClean();
-                    bool candidateStillMatches = candidate.revision==ticket.CandidateRevision &&
-                        ticket.CandidateStorageCommit==ticket.ExpectedCommit && TypedCaptureMatches(candidate,ticket.CapturedTypedData);
                     if(candidateStillMatches&&completed.ownerReceipt!=null)RegisterValidatedOwner(candidate,ticket.Slot,ticket.Path,ticket.Epoch,completed.ownerReceipt);
                     else InvalidateOwnerProof();
                     Status="Saved.";
                 }
                 else{MarkSelectedCheckpointDirty();InvalidateOwnerProof();Status="Save committed; checkpoint retirement needs recovery: "+retireError;}
+                if(candidateStillMatches)PublishReservedBuildContext(ticket.ReservedBuildPublication,candidate.storageCommit);
+                else reservedBuildOwner=null;
                 // Diagnostic reporting must never affect a successful durable commit.
                 var observer=ValidatedSaveMeasurement;
                 if(observer!=null&&completed.trace!=null)

@@ -29,7 +29,7 @@ namespace DragLab.Runtime
             if(BlockForManualRefill())return false;
             if (screen != "Tuning" || draft == null) return false;
             var pending = draft; PlayerProfile committed; string error;
-            if (!MechanicsTransactions.Try(profile, profile.catalog, pending.revision, pending.ApplyTo, ProfileStore.TrySave, out committed, out error)) { notice = error; return false; }
+            if (!MechanicsTransactions.TrySelected(profile, profile.catalog, pending.revision, pending.ApplyTo, false, out committed, out error)) { notice = error; return false; }
             profile = committed; settings = profile.driving; saveDelay = 0; lastBenchmarkKey = statsKey = null; ShowGarageCar(); BeginTuneDraft(); notice = "Tune applied and saved. Races use this build."; return true;
         }
         void ApplyTuneDraft() { ApplyTuneDraftNow(); }

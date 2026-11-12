@@ -179,6 +179,19 @@ namespace DragLab.Editor
             VerifyLegacyStorage("S06B");
         }
 
+        public static void RunReservedBuildOwnerHandoff()
+        {
+            if (!Application.isBatchMode || EditorApplication.isPlaying)
+                throw new InvalidOperationException("Use a separate batch Editor outside Play Mode.");
+            SqlitePluginSetup.Configure();
+            string checkpoint = "S06D2B1";
+            VerifyScopedManagedChecks(checkpoint, "reserved-build-owner-handoff", ReservedBuildOwnerHandoffChecks.Run);
+            VerifyScopedManagedChecks(checkpoint, "typed-fluid-refill-pilot-regression", TypedFluidRefillPilotChecks.Run);
+            VerifyScopedManagedChecks(checkpoint, "selected-owner-regression", SelectedProfileOwnerChecks.Run);
+            VerifyTypedSaveMigration(checkpoint);
+            VerifyLegacyStorage(checkpoint);
+        }
+
         public static void RunTypedFluidRefillPilot()
             => RunRefillCheckpoint("S06C");
 

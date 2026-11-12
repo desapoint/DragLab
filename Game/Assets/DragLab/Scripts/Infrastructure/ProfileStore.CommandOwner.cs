@@ -22,6 +22,7 @@ namespace DragLab.Infrastructure
             internal readonly TypedFluidRefillCoordinator Coordinator;
             internal readonly string Slot, Path;
             internal readonly long Epoch;
+            internal ReservedBuildOwnerBinding PendingReservedBuildOwner;
             internal bool BeginAttempted;
             internal TypedOwnerLease(object token, PlayerProfile profile, TypedFluidRefillCoordinator coordinator,
                 string slot, string path, long epoch)
@@ -165,10 +166,12 @@ namespace DragLab.Infrastructure
             { error="Typed owner or durable refill proof changed before publication."; return false; }
             if(applyPreparedPatch==null){error="A prepared affected-row publication is required.";return false;}
             SelectedOwnerProof nextProof;
+            ReservedBuildOwnerBinding nextReservedOwner;
             try
             {
                 nextProof=new SelectedOwnerProof { Profile=profile,Slot=lease.Slot,Path=CanonicalOwnerPath(lease.Path),Epoch=lease.Epoch,
                     ProfileRevision=receipt.LedgerRevision,StorageCommit=receipt.CommitId,Receipt=receipt };
+                nextReservedOwner=PrepareRefillReservedBuildOwner(profile,receipt.CommitId);
             }
             catch(Exception ex){error="Owner proof could not be prepared: "+ex.Message;return false;}
             selectedOwnerProof=null;
@@ -182,6 +185,8 @@ namespace DragLab.Infrastructure
             // prepared above and clear the matching lease without a throwing callback.
             typedOwnerLease=null;
             selectedOwnerProof=nextProof;
+            reservedBuildOwner=nextReservedOwner;
+            lease.PendingReservedBuildOwner=null;
             return true;
         }
 
@@ -193,17 +198,21 @@ namespace DragLab.Infrastructure
         {
             CheckCommandOwnerThread(); error=null;
             var proof=selectedOwnerProof;
+            var pendingReservations=lease?.PendingReservedBuildOwner;
             if(lease==null||!ReferenceEquals(typedOwnerLease,lease)||!lease.BeginAttempted||!lease.Coordinator.HasPending||
                 lease.Coordinator.PendingState!=TypedFluidRefillCoordinatorState.CommittedAwaitingHandling||
                 !ReferenceEquals(controlledRecoveryLease,lease)||profile==null||proof==null||!ReferenceEquals(proof.Profile,profile)||
                 !ContextMatches(lease.Slot,lease.Path,lease.Epoch)||proof.Receipt!=receipt||receipt==null||
                 receipt.Generation!=originalGeneration||receipt.CommitId<minimumCommit||receipt.LedgerRevision<minimumRevision||
-                profile.storageCommit!=receipt.CommitId||profile.revision!=receipt.LedgerRevision)
-            { if(ReferenceEquals(controlledRecoveryLease,lease)){controlledRecoveryLease=null;selectedOwnerProof=null;}
+                profile.storageCommit!=receipt.CommitId||profile.revision!=receipt.LedgerRevision||
+                pendingReservations==null||!ReferenceEquals(pendingReservations.Profile,profile)||pendingReservations.Commit!=receipt.CommitId)
+            { if(lease!=null&&ReferenceEquals(controlledRecoveryLease,lease))AbandonControlledRecoveryLoad(lease);
               error="Controlled recovery did not return the validated current owner for this lease."; return false; }
             if(!lease.Coordinator.Acknowledge(true,out error))return false;
             controlledRecoveryLease=null;
             typedOwnerLease=null;
+            reservedBuildOwner=pendingReservations;
+            lease.PendingReservedBuildOwner=null;
             // selectedOwnerProof was registered by the validated Load and remains current.
             return true;
         }
@@ -212,7 +221,7 @@ namespace DragLab.Infrastructure
         {
             CheckCommandOwnerThread();
             if(lease!=null&&ReferenceEquals(typedOwnerLease,lease)&&ReferenceEquals(controlledRecoveryLease,lease))
-            { controlledRecoveryLease=null; selectedOwnerProof=null; }
+            { controlledRecoveryLease=null; selectedOwnerProof=null;lease.PendingReservedBuildOwner=null; }
         }
 
         // Acquires the owner lease before TryBegin invokes the caller's factory. The
@@ -254,6 +263,7 @@ namespace DragLab.Infrastructure
                 controlledRecoveryLease!=null || !ContextMatches(lease.Slot,lease.Path,lease.Epoch))
             { error="Only the exact retained completed fluid operation can enter controlled recovery."; return false; }
             controlledRecoveryLease=lease;
+            lease.PendingReservedBuildOwner=null;
             try
             {
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
@@ -263,11 +273,11 @@ namespace DragLab.Infrastructure
                 var proof=selectedOwnerProof;
                 if (proof==null || !ReferenceEquals(proof.Profile,profile) || !ContextMatches(lease.Slot,lease.Path,lease.Epoch) ||
                     writeBlocked || selectedCheckpointDirty)
-                { controlledRecoveryLease=null;selectedOwnerProof=null;profile=null; error="Validated recovery did not return a current clean selected owner."; return false; }
+                { AbandonControlledRecoveryLoad(lease);profile=null;error="Validated recovery did not return a current clean selected owner.";return false; }
                 receipt=proof.Receipt;
                 return true;
             }
-            catch(Exception ex) { controlledRecoveryLease=null;selectedOwnerProof=null;profile=null; error="Validated recovery failed: "+ex.Message; return false; }
+            catch(Exception ex) { AbandonControlledRecoveryLoad(lease);profile=null;error="Validated recovery failed: "+ex.Message;return false; }
         }
         internal static bool CanUseCheckpoint() => typedOwnerLease == null && !IsValidatedSavePending();
         internal static void MarkSelectedCheckpointDirty() { CheckCommandOwnerThread(); selectedCheckpointDirty=true; selectedOwnerProof=null; }

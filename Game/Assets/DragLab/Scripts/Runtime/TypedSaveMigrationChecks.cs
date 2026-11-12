@@ -442,6 +442,35 @@ namespace DragLab.Runtime
             // legacy decoder for the persisted v2 JSON payload, not pre-encoding memory.
             string sourceJson = JsonUtility.ToJson(original);
             original = LegacyProfileDecoder.DecodeAndValidate(sourceJson, catalog);
+            var ghostProfile = Fixture(vehicle, catalog);
+            ghostProfile.careerRuns = new List<CareerRun> { new CareerRun
+            {
+                runId = "legacy-inline-null-practice", carId = ghostProfile.SelectedCar.instanceId,
+                eventId = "", practice = true, rival = null
+            } };
+            var decodedGhost = LegacyProfileDecoder.DecodeAndValidate(JsonUtility.ToJson(ghostProfile), catalog);
+            Check(check, decodedGhost.careerRuns[0].rival == null,
+                "legacy decoder removes Unity's exact no-event null-rival sentinel");
+            ghostProfile.careerRuns[0].rival = new RivalEntry
+            {
+                model = "captured-model", tune = new Tune(), driver = new DriverSettings(),
+                behavior = new RivalBehavior(), mileageKm = 0,
+                hardware = new List<RivalPart> { new RivalPart { category = PartCategory.CylinderBlock, definitionId = "captured-engine", health = 1 } }
+            };
+            var decodedCaptured = LegacyProfileDecoder.DecodeAndValidate(JsonUtility.ToJson(ghostProfile), catalog);
+            Check(check, decodedCaptured.careerRuns[0].rival != null && decodedCaptured.careerRuns[0].rival.model == "captured-model",
+                "legacy decoder retains an actual captured rival on a no-event row");
+            ghostProfile.careerRuns[0].rival = new RivalEntry
+            {
+                model = "", tune = new Tune(), driver = new DriverSettings(), behavior = new RivalBehavior(),
+                mileageKm = 0, hardware = new List<RivalPart>()
+            };
+            ghostProfile.careerRuns[0].rival.behavior.throttle = .9;
+            bool rejectedEditedGhost = false;
+            try { LegacyProfileDecoder.DecodeAndValidate(JsonUtility.ToJson(ghostProfile), catalog); }
+            catch (InvalidDataException) { rejectedEditedGhost = true; }
+            Check(check, rejectedEditedGhost,
+                "legacy decoder preserves and rejects a no-event rival with nondefault nested behavior");
             long[] expectedFluid = FluidBits(original.SelectedCar.fluids);
             CreateLegacySchemaFixture(v2, sourceJson, original, 2);
             string sourceFingerprint = Fingerprint(v2);
