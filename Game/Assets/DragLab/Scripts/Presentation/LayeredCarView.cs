@@ -92,19 +92,17 @@ namespace DragLab.Presentation
         // Geometry follows the same resolved hardware/tune as physics, including draft previews.
         // Scale from immutable authored transforms, never from the previous frame.
         public void ApplySetup(VehicleSpec spec, Tune tune)
+            => ApplySetup(CarVisualSetup.Capture(spec, tune));
+
+        internal void ApplySetup(CarVisualSetup setup)
         {
-            drive=spec.drive;
-            if (nominalRadiusM <= 0) nominalRadiusM = spec.wheelRadiusM;
-            FrontTireSizeScale=(float)(spec.wheelRadiusM*tune.AxleDiameter(true)/nominalRadiusM);RearTireSizeScale=(float)(spec.wheelRadiusM*tune.AxleDiameter(false)/nominalRadiusM);
+            drive=setup.Drive;
+            if (nominalRadiusM <= 0) nominalRadiusM = setup.NominalWheelRadiusM;
+            FrontTireSizeScale=(float)(setup.NominalWheelRadiusM*setup.FrontDiameterMultiplier/nominalRadiusM);
+            RearTireSizeScale=(float)(setup.NominalWheelRadiusM*setup.RearDiameterMultiplier/nominalRadiusM);
             TireSizeScale=(FrontTireSizeScale+RearTireSizeScale)*.5f;
             if (float.IsNaN(TireSizeScale) || float.IsInfinity(TireSizeScale) || TireSizeScale <= 0) TireSizeScale = 1;
             float frontLift=artworkRadius*(FrontTireSizeScale-1),rearLift=artworkRadius*(RearTireSizeScale-1);
-            bool wheels = true, brakes = true, body = true;
-            if (tune.partsResolved) {
-                wheels = HasPart(spec, PartCategory.Wheels) && HasPart(spec, PartCategory.Tires);
-                brakes = HasPart(spec, PartCategory.Brakes);
-                body = HasPart(spec, PartCategory.Body);
-            }
             foreach (var part in geometry) {
                 bool wheel = part.id.EndsWith("-wheel", StringComparison.Ordinal);
                 bool brake = part.id.EndsWith("-rotor", StringComparison.Ordinal) || part.id.EndsWith("-caliper", StringComparison.Ordinal);
@@ -114,14 +112,12 @@ namespace DragLab.Presentation
                 if(!wheel&&!brake&&part.id!="shadow")part.transform.localRotation=Quaternion.Euler(0,0,Mathf.Atan((rearLift-frontLift)/(rearWheel.x-frontWheel.x))*Mathf.Rad2Deg);
                 // Each axle retains ground contact; the body follows the staggered ride height.
                 part.transform.localPosition = part.position + (part.id == "shadow" ? Vector3.zero : Vector3.up * lift);
-                part.renderer.enabled = wheel ? wheels : brake ? brakes : part.id == "shadow" || body;
+                part.renderer.enabled = wheel ? setup.ShowWheels : brake ? setup.ShowBrakes : part.id == "shadow" || setup.ShowBody;
             }
             UpdateSmokeContacts();
         }
         void UpdateSmokeContacts(){if(smoke!=null){smoke.SetContacts(frontWheel-Vector3.up*artworkRadius,rearWheel-Vector3.up*artworkRadius);}}
         public void ClearSlipEffects(){if(smoke!=null)smoke.Clear();}
-        static bool HasPart(VehicleSpec spec, PartCategory category)
-        { return spec.fittedParts != null && Array.Exists(spec.fittedParts, part => part.category == category); }
 
         public void SetPaint(Color color) { foreach (var layer in paintLayers) layer.color = color; }
         public void Animate(CarState state, bool effectsActive=true, bool acousticSlip=false)

@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Collections.Generic;
 using DragLab.Domain;
+using DragLab.Domain.Mechanics;
 using DragLab.Infrastructure;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -17,10 +18,22 @@ namespace DragLab.Runtime
         internal string Title { get; }
         internal CarInspection Inspection { get; }
         internal NativeDynoStyle Style { get; }
+        internal CartInspectionSnapshot CartInspection { get; }
+        internal IReadOnlyList<InspectionCurvePoint> Curve { get; }
+        internal double PeakHp => CartInspection!=null?CartInspection.PeakHp:Inspection.peakHp;
+        internal double HpRpm => CartInspection!=null?CartInspection.HpRpm:Inspection.hpRpm;
+        internal double PeakTorque => CartInspection!=null?CartInspection.PeakTorque:Inspection.peakTorque;
+        internal double TorqueRpm => CartInspection!=null?CartInspection.TorqueRpm:Inspection.torqueRpm;
+        internal double RedlineRpm => CartInspection!=null?CartInspection.RedlineRpm:Inspection.source.build.spec.redlineRpm;
         internal NativeDynoSeries(string id,string title,CarInspection inspection,NativeDynoStyle style)
         {
             if(string.IsNullOrWhiteSpace(id)||string.IsNullOrWhiteSpace(title))throw new ArgumentException("Dyno series needs an ID and title.");
-            Id=id;Title=title;Inspection=inspection??throw new ArgumentNullException(nameof(inspection));Style=style;
+            Id=id;Title=title;Inspection=inspection??throw new ArgumentNullException(nameof(inspection));Style=style;Curve=Array.AsReadOnly(inspection.curve.ToArray());
+        }
+        internal NativeDynoSeries(string id,string title,CartInspectionSnapshot inspection,NativeDynoStyle style)
+        {
+            if(string.IsNullOrWhiteSpace(id)||string.IsNullOrWhiteSpace(title))throw new ArgumentException("Dyno series needs an ID and title.");
+            Id=id;Title=title;CartInspection=inspection??throw new ArgumentNullException(nameof(inspection));Style=style;Curve=Array.AsReadOnly(inspection.Curve);
         }
     }
 
@@ -39,13 +52,12 @@ namespace DragLab.Runtime
         }
         static void DynoLegendGroup(VisualElement parent,NativeDynoSeries series,TorqueUnit units,bool last)
         {
-            var stats=series.Inspection;
             var group = new VisualElement { name = "dyno"+series.Id+"Legend", pickingMode = PickingMode.Ignore };
             group.AddToClassList("dyno-legend-group"); parent.Add(group);
             if(!last)group.AddToClassList("dyno-legend-current");
             var heading = new Label(series.Title) { enableRichText = false, pickingMode = PickingMode.Ignore }; heading.AddToClassList("dyno-legend-title"); group.Add(heading);
-            DynoLegend(group,"HP "+stats.peakHp.ToString("F0"),true,series.Style,"Maximum at "+stats.hpRpm.ToString("F0")+" RPM");
-            DynoLegend(group,"Torque "+DisplayUnits.Torque(stats.peakTorque,units).ToString("F0")+" "+DisplayUnits.TorqueLabel(units),false,series.Style,"Maximum at "+stats.torqueRpm.ToString("F0")+" RPM");
+            DynoLegend(group,"HP "+series.PeakHp.ToString("F0"),true,series.Style,"Maximum at "+series.HpRpm.ToString("F0")+" RPM");
+            DynoLegend(group,"Torque "+DisplayUnits.Torque(series.PeakTorque,units).ToString("F0")+" "+DisplayUnits.TorqueLabel(units),false,series.Style,"Maximum at "+series.TorqueRpm.ToString("F0")+" RPM");
         }
         static void DynoLegend(VisualElement parent,string text,bool hp,NativeDynoStyle style,string tooltip)
         {
@@ -106,9 +118,9 @@ namespace DragLab.Runtime
         {
             name = plotName; focusable = false; tabIndex = -1; AddToClassList("car-dyno-plot");
             Series = Array.AsReadOnly(series.ToArray()); Units = units;
-            maxRpm = Series.Max(item=>Math.Max(item.Inspection.source.build.spec.redlineRpm,item.Inspection.curve.Count==0?0:item.Inspection.curve[item.Inspection.curve.Count-1].rpm));
-            maxHp = Math.Max(1,Series.Max(item=>item.Inspection.peakHp))*1.08;
-            maxTorque = Math.Max(1,Series.Max(item=>item.Inspection.peakTorque))*1.08;
+            maxRpm = Series.Max(item=>Math.Max(item.RedlineRpm,item.Curve.Count==0?0:item.Curve[item.Curve.Count-1].rpm));
+            maxHp = Math.Max(1,Series.Max(item=>item.PeakHp))*1.08;
+            maxTorque = Math.Max(1,Series.Max(item=>item.PeakTorque))*1.08;
             Axis("dynoHpScale",maxHp.ToString("F0"),true,true);
             Axis("dynoTorqueScale",DisplayUnits.Torque(maxTorque,units).ToString("F0"),false,true);
             Axis("dynoHpZero","0",true,false);
@@ -139,7 +151,7 @@ namespace DragLab.Runtime
             double rpm=(point.x-plot.xMin)/plot.width*maxRpm;
             HoverRpm=rpm; hoverRpm.text=rpm.ToString("F0")+" RPM";
             for(int i=0;i<Series.Count;i++) {
-                hoverSamples[i]=Sample(Series[i].Inspection,rpm);
+                hoverSamples[i]=Sample(Series[i].Curve,rpm);
                 hoverLabels[i].text=Series[i].Title+"  "+Values(hoverSamples[i]);
             }
             hoverCard.RemoveFromClassList("hidden");
@@ -162,15 +174,15 @@ namespace DragLab.Runtime
             if(!HoverRpm.HasValue)return;
             HoverRpm=null;Array.Clear(hoverSamples,0,hoverSamples.Length);hoverCard.AddToClassList("hidden");MarkDirtyRepaint();
         }
-        static InspectionCurvePoint? Sample(CarInspection stats,double rpm)
+        static InspectionCurvePoint? Sample(IReadOnlyList<InspectionCurvePoint> curve,double rpm)
         {
-            if(stats==null || stats.curve.Count==0 || rpm<stats.curve[0].rpm || rpm>stats.curve[stats.curve.Count-1].rpm)return null;
-            for(int i=1;i<stats.curve.Count;i++) {
-                var a=stats.curve[i-1];var b=stats.curve[i];if(rpm>b.rpm)continue;
+            if(curve==null || curve.Count==0 || rpm<curve[0].rpm || rpm>curve[curve.Count-1].rpm)return null;
+            for(int i=1;i<curve.Count;i++) {
+                var a=curve[i-1];var b=curve[i];if(rpm>b.rpm)continue;
                 double f=(rpm-a.rpm)/(b.rpm-a.rpm);
                 return new InspectionCurvePoint {rpm=rpm,hp=a.hp+(b.hp-a.hp)*f,torque=a.torque+(b.torque-a.torque)*f};
             }
-            return stats.curve[0];
+            return curve[0];
         }
         void Axis(string id,string text,bool left,bool top)
         {
@@ -192,7 +204,7 @@ namespace DragLab.Runtime
             }
             // References are drawn behind the applied build, independent of legend order.
             foreach(var item in Series.OrderBy(item=>item.Style==NativeDynoStyle.Primary?1:0)) {
-                Curve(painter,item.Inspection,plot,true,item.Style); Curve(painter,item.Inspection,plot,false,item.Style);
+                Curve(painter,item.Curve,plot,true,item.Style); Curve(painter,item.Curve,plot,false,item.Style);
             }
             if(HoverRpm.HasValue) {
                 float x=plot.xMin+(float)(HoverRpm.Value/maxRpm)*plot.width;
@@ -210,12 +222,12 @@ namespace DragLab.Runtime
                 painter.BeginPath();painter.Arc(new Vector2(x,y),3.5f,Angle.Degrees(0),Angle.Degrees(360));painter.ClosePath();painter.Fill();painter.Stroke();
             }
         }
-        void Curve(Painter2D painter,CarInspection stats,Rect plot,bool hp,NativeDynoStyle style)
+        void Curve(Painter2D painter,IReadOnlyList<InspectionCurvePoint> curve,Rect plot,bool hp,NativeDynoStyle style)
         {
             painter.lineWidth = hp?2.5f:1.8f; painter.strokeColor = CurveColor(this,hp,style);
             float distance=0;
-            for (int i=1;i<stats.curve.Count;i++) {
-                var a=stats.curve[i-1]; var b=stats.curve[i];
+            for (int i=1;i<curve.Count;i++) {
+                var a=curve[i-1]; var b=curve[i];
                 Vector2 From(InspectionCurvePoint point)=>new Vector2(plot.xMin+(float)(point.rpm/maxRpm)*plot.width,plot.yMax-(float)((hp?point.hp/maxHp:point.torque/maxTorque))*plot.height);
                 var start=From(a); var end=From(b);
                 if (style==NativeDynoStyle.Primary) { painter.BeginPath(); painter.MoveTo(start); painter.LineTo(end); painter.Stroke(); }

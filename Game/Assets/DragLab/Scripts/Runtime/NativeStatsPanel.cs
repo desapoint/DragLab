@@ -18,57 +18,130 @@ namespace DragLab.Runtime
         readonly Dictionary<NativeStatGroup,VisualElement> groupFrames=new Dictionary<NativeStatGroup,VisualElement>();
         readonly Button differencesButton;
         readonly Label noDifferences;
-        internal bool DifferencesOnly {get;private set;}
+        readonly bool comparison;
+        readonly bool drivingPending;
+        readonly List<(VisualElement Element, Func<bool> Differs)> filteredGroups =
+            new List<(VisualElement, Func<bool>)>();
+        internal bool DifferencesOnly { get; private set; }
         internal Action<bool> DifferencesOnlyChanged;
         internal Action<string> GroupOpened;
-        internal void SetDrivingInspection(CarInspection inspection,UnitPreferences units,Action<NativeStatDefinition> info,CarInspection proposed=null)
+
+        internal NativeStatsPanel(InspectionStatSection section, bool hasProposed, UnitPreferences units,
+            IDictionary<string,bool> collapsed, Action<InspectionStatRow> info,
+            Action<VisualElement,RacingSurface.Kind> decorate, bool differencesOnly = false, bool drivingPending = false)
+            : this(hasProposed, drivingPending, differencesOnly, decorate)
+        {
+            if (section == null) throw new ArgumentNullException(nameof(section));
+            foreach (var group in section.Groups)
+                AddTypedGroup(this, group, units, collapsed, info, decorate);
+            FinishPanel();
+        }
+
+        internal NativeStatsPanel(CarInspection current, UnitPreferences units, IEnumerable<NativeStatGroup> groups,
+            IDictionary<string,bool> collapsed, Action<NativeStatDefinition> info,
+            Action<VisualElement,RacingSurface.Kind> decorate, CarInspection proposed = null, bool differencesOnly = false)
+            : this(proposed != null, false, differencesOnly, decorate)
+        {
+            Current = new NativeStatsSnapshot(current);
+            Proposed = proposed == null ? null : new NativeStatsSnapshot(proposed);
+            this.groups = groups.ToArray();
+            foreach (var group in this.groups) AddLegacyGroup(this, group, units, collapsed, info, decorate);
+            FinishPanel();
+        }
+
+        NativeStatsPanel(bool comparison, bool drivingPending, bool differencesOnly, Action<VisualElement,RacingSurface.Kind> decorate)
+        {
+            this.comparison = comparison;
+            this.drivingPending = drivingPending;
+            DifferencesOnly = comparison && differencesOnly;
+            AddToClassList("native-stats");
+            if (comparison)
+            {
+                AddToClassList("native-stats-comparison");
+                differencesButton = new Button(() => SetDifferencesOnly(!DifferencesOnly))
+                    { name = "statsDifferencesOnly", text = "Differences only", tabIndex = -1, focusable = false };
+                differencesButton.AddToClassList("action-button");
+                differencesButton.AddToClassList("stat-filter");
+                Add(differencesButton);
+                decorate(differencesButton, RacingSurface.Kind.SecondaryAction);
+                noDifferences = new Label("No differing stats") { name = "statsNoDifferences", enableRichText = false };
+                noDifferences.AddToClassList("hidden");
+                Add(noDifferences);
+            }
+            helpBubble = new VisualElement { name = "statHelpBubble", pickingMode = PickingMode.Ignore };
+            helpBubble.AddToClassList("stat-help-bubble");
+            helpBubble.AddToClassList("hidden");
+            helpText = new Label { name = "statHelpText", enableRichText = false, pickingMode = PickingMode.Ignore };
+            helpBubble.Add(helpText);
+            decorate(helpBubble, RacingSurface.Kind.Panel);
+            helpBubble.RegisterCallback<GeometryChangedEvent>(_ => PositionHelp());
+            RegisterCallback<GeometryChangedEvent>(_ => HideHelp());
+            RegisterCallback<WheelEvent>(_ => HideHelp());
+        }
+
+        void FinishPanel()
+        {
+            Add(helpBubble);
+            ApplyDifferenceFilter();
+        }
+
+        internal void SetDrivingInspection(CarInspection inspection, UnitPreferences units,
+            Action<NativeStatDefinition> info, CarInspection proposed = null)
         {
             HideHelp();
-            Current.DrivingInspection=inspection;
-            if(Proposed!=null&&proposed!=null)Proposed.DrivingInspection=proposed;
-            var body=this.Q("statsBody:Performance");
-            if(body!=null&&body.childCount>0) {
+            Current.DrivingInspection = inspection;
+            if (Proposed != null && proposed != null) Proposed.DrivingInspection = proposed;
+            var body = this.Q("statsBody:Performance");
+            if (body != null && body.childCount > 0)
+            {
                 body.Clear();
-                foreach(var definition in NativeStatCatalog.Performance(Current.Driving,Proposed?.Driving).Definitions)body.Add(StatRow(definition,units,info));
+                foreach (var definition in LegacyRowsForPerformance())
+                    body.Add(LegacyRow(definition, units, info));
             }
             ApplyDifferenceFilter();
         }
-        internal NativeStatsPanel(CarInspection current,UnitPreferences units,IEnumerable<NativeStatGroup> groups,
-            IDictionary<string,bool> collapsed,Action<NativeStatDefinition> info,Action<VisualElement,RacingSurface.Kind> decorate,CarInspection proposed=null,bool differencesOnly=false)
-        {
-            Current=new NativeStatsSnapshot(current);Proposed=proposed==null?null:new NativeStatsSnapshot(proposed);
-            this.groups=groups.ToArray();DifferencesOnly=proposed!=null&&differencesOnly;
-            AddToClassList("native-stats");
-            if(Proposed!=null) {
-                AddToClassList("native-stats-comparison");
-                differencesButton=new Button(()=>SetDifferencesOnly(!DifferencesOnly)) {name="statsDifferencesOnly",text="Differences only",tabIndex=-1,focusable=false};
-                differencesButton.AddToClassList("action-button");differencesButton.AddToClassList("stat-filter");Add(differencesButton);decorate(differencesButton,RacingSurface.Kind.SecondaryAction);
-                noDifferences=new Label("No differing stats") {name="statsNoDifferences",enableRichText=false};noDifferences.AddToClassList("hidden");Add(noDifferences);
-            }
-            foreach(var group in this.groups) AddGroup(this,group,units,collapsed,info,decorate);
-            helpBubble=new VisualElement {name="statHelpBubble",pickingMode=PickingMode.Ignore};helpBubble.AddToClassList("stat-help-bubble");helpBubble.AddToClassList("hidden");
-            helpText=new Label {name="statHelpText",enableRichText=false,pickingMode=PickingMode.Ignore};helpBubble.Add(helpText);Add(helpBubble);decorate(helpBubble,RacingSurface.Kind.Panel);
-            helpBubble.RegisterCallback<GeometryChangedEvent>(_=>PositionHelp());
-            RegisterCallback<GeometryChangedEvent>(_=>HideHelp());
-            RegisterCallback<WheelEvent>(_=>HideHelp());
-            ApplyDifferenceFilter();
-        }
+
         internal void SetDifferencesOnly(bool value)
         {
-            DifferencesOnly=Proposed!=null&&value;HideHelp();ApplyDifferenceFilter();DifferencesOnlyChanged?.Invoke(DifferencesOnly);
+            DifferencesOnly = comparison && value;
+            HideHelp();
+            ApplyDifferenceFilter();
+            DifferencesOnlyChanged?.Invoke(DifferencesOnly);
         }
-        bool GroupDiffers(NativeStatGroup group)
-            =>(group.Id=="Performance"?NativeStatCatalog.Performance(Current.Driving,Proposed.Driving).Definitions:group.Definitions).Any(d=>d.Differs(Current,Proposed))||group.Children.Any(GroupDiffers);
+
+        IEnumerable<NativeStatDefinition> LegacyRowsForPerformance()
+            => NativeStatCatalog.Performance(Current.Driving, Proposed?.Driving).Definitions;
+
+        IEnumerable<NativeStatDefinition> LegacyRows(NativeStatGroup group)
+            => group.Id == "Performance" ? LegacyRowsForPerformance() : group.Definitions;
+
+        bool LegacyGroupDiffers(NativeStatGroup group)
+            => LegacyRows(group).Any(d => d.Differs(Current, Proposed)) || group.Children.Any(LegacyGroupDiffers);
+
+        static bool TypedGroupDiffers(InspectionStatGroup group)
+            => group.Rows.Any(row => row.Differs) || group.Children.Any(TypedGroupDiffers);
+
         void ApplyDifferenceFilter()
         {
-            if(Proposed==null)return;
-            differencesButton.EnableInClassList("selected",DifferencesOnly);
-            differencesButton.tooltip=DifferencesOnly?"Show all comparison stats":"Hide unchanged comparison stats";
-            foreach(var row in this.Query<VisualElement>(className:"stat-row").ToList())row.EnableInClassList("hidden",DifferencesOnly&&!((NativeStatDefinition)row.userData).Differs(Current,Proposed));
-            foreach(var pair in groupFrames)pair.Value.EnableInClassList("hidden",DifferencesOnly&&!GroupDiffers(pair.Key));
-            bool empty=DifferencesOnly&&!groups.Any(GroupDiffers);
-            noDifferences.text=Current.DrivingPending||Proposed.DrivingPending?"Comparing performance…":"No differing stats";
-            noDifferences.EnableInClassList("hidden",!empty);
+            if (!comparison) return;
+            differencesButton.EnableInClassList("selected", DifferencesOnly);
+            differencesButton.tooltip = DifferencesOnly ? "Show all comparison stats" : "Hide unchanged comparison stats";
+            foreach (var row in this.Query<VisualElement>(className:"stat-row").ToList())
+            {
+                bool differs = row.userData is InspectionStatRow captured ? captured.Differs
+                    : ((NativeStatDefinition)row.userData).Differs(Current, Proposed);
+                row.EnableInClassList("hidden", DifferencesOnly && !differs);
+            }
+            bool any = false;
+            foreach (var group in filteredGroups)
+            {
+                bool differs = group.Differs();
+                group.Element.EnableInClassList("hidden", DifferencesOnly && !differs);
+                any |= differs;
+            }
+            bool pending = drivingPending || Current?.DrivingPending == true || Proposed?.DrivingPending == true;
+            noDifferences.text = pending ? "Comparing performance…" : "No differing stats";
+            noDifferences.EnableInClassList("hidden", !DifferencesOnly || any);
         }
         void HideHelp()=>helpBubble?.AddToClassList("hidden");
         void PositionHelp()
@@ -93,54 +166,123 @@ namespace DragLab.Runtime
             });
             target.RegisterCallback<PointerLeaveEvent>(_=>HideHelp());target.RegisterCallback<DetachFromPanelEvent>(_=>HideHelp());
         }
-        void AddGroup(VisualElement parent,NativeStatGroup group,UnitPreferences units,IDictionary<string,bool> collapsed,
-            Action<NativeStatDefinition> info,Action<VisualElement,RacingSurface.Kind> decorate)
+        void AddLegacyGroup(VisualElement parent, NativeStatGroup group, UnitPreferences units, IDictionary<string,bool> collapsed,
+            Action<NativeStatDefinition> info, Action<VisualElement,RacingSurface.Kind> decorate)
         {
-                var container=new VisualElement {name="statsGroupFrame:"+group.Id};container.AddToClassList("stat-group");
-                parent.Add(container);groupFrames[group]=container;
-                decorate(container,RacingSurface.Kind.Panel);
-                var body=new VisualElement {name="statsBody:"+group.Id};body.AddToClassList("stat-grid");
-                bool closed=collapsed.TryGetValue(group.Id,out var saved)?saved:group.InitiallyCollapsed,built=false;
-                var toggle=new Button {name="statsGroup:"+group.Id,text=group.Title,tabIndex=-1,focusable=false};toggle.AddToClassList("action-button");toggle.AddToClassList("stat-group-toggle");
-                var arrow=new FilledMenuIcon("Expand");arrow.AddToClassList("stat-chevron");toggle.Add(arrow);container.Add(toggle);decorate(toggle,RacingSurface.Kind.Button);
-                void UpdateGroup(){
-                    if(!closed&&!built){built=true;var rows=group.Id=="Performance"?NativeStatCatalog.Performance(Current.Driving,Proposed?.Driving).Definitions:group.Definitions;foreach(var definition in rows)body.Add(StatRow(definition,units,info));foreach(var child in group.Children)AddGroup(body,child,units,collapsed,info,decorate);}
-                    body.EnableInClassList("hidden",closed);arrow.EnableInClassList("collapsed",closed);toggle.tooltip=closed?"Expand "+group.Title:"Collapse "+group.Title;
-                }
-                toggle.clicked+=()=>{closed=!closed;collapsed[group.Id]=closed;UpdateGroup();ApplyDifferenceFilter();if(!closed)GroupOpened?.Invoke(group.Id);};UpdateGroup();container.Add(body);
+            AddGroup(parent, group.Id, group.Title, group.InitiallyCollapsed, collapsed, decorate,
+                () => LegacyGroupDiffers(group), body =>
+                {
+                    foreach (var row in LegacyRows(group)) body.Add(LegacyRow(row, units, info));
+                    foreach (var child in group.Children) AddLegacyGroup(body, child, units, collapsed, info, decorate);
+                });
         }
-        VisualElement StatRow(NativeStatDefinition definition,UnitPreferences units,Action<NativeStatDefinition> info)
+
+        void AddTypedGroup(VisualElement parent, InspectionStatGroup group, UnitPreferences units, IDictionary<string,bool> collapsed,
+            Action<InspectionStatRow> info, Action<VisualElement,RacingSurface.Kind> decorate)
         {
-            var row=new VisualElement {name="stat:"+definition.Id,userData=definition};row.AddToClassList("stat-row");
+            AddGroup(parent, group.Id, group.Title, group.InitiallyCollapsed, collapsed, decorate,
+                () => TypedGroupDiffers(group), body =>
+                {
+                    foreach (var row in group.Rows) body.Add(TypedRow(row, units, info));
+                    foreach (var child in group.Children) AddTypedGroup(body, child, units, collapsed, info, decorate);
+                });
+        }
+
+        void AddGroup(VisualElement parent, string id, string title, bool initiallyCollapsed,
+            IDictionary<string,bool> collapsed, Action<VisualElement,RacingSurface.Kind> decorate,
+            Func<bool> differs, Action<VisualElement> buildRows)
+        {
+            var container = new VisualElement { name = "statsGroupFrame:" + id };
+            container.AddToClassList("stat-group");
+            parent.Add(container);
+            filteredGroups.Add((container, differs));
+            decorate(container, RacingSurface.Kind.Panel);
+            var body = new VisualElement { name = "statsBody:" + id };
+            body.AddToClassList("stat-grid");
+            bool closed = collapsed != null && collapsed.TryGetValue(id, out var saved) ? saved : initiallyCollapsed;
+            bool built = false;
+            var toggle = new Button { name = "statsGroup:" + id, text = title, tabIndex = -1, focusable = false };
+            toggle.AddToClassList("action-button");
+            toggle.AddToClassList("stat-group-toggle");
+            var arrow = new FilledMenuIcon("Expand");
+            arrow.AddToClassList("stat-chevron");
+            toggle.Add(arrow);
+            container.Add(toggle);
+            decorate(toggle, RacingSurface.Kind.Button);
+            void UpdateGroup()
+            {
+                if (!closed && !built)
+                {
+                    built = true;
+                    buildRows(body);
+                }
+                body.EnableInClassList("hidden", closed);
+                arrow.EnableInClassList("collapsed", closed);
+                toggle.tooltip = closed ? "Expand " + title : "Collapse " + title;
+            }
+            toggle.clicked += () =>
+            {
+                closed = !closed;
+                if (collapsed != null) collapsed[id] = closed;
+                UpdateGroup();
+                ApplyDifferenceFilter();
+                if (!closed) GroupOpened?.Invoke(id);
+            };
+            UpdateGroup();
+            container.Add(body);
+        }
+
+        VisualElement LegacyRow(NativeStatDefinition definition, UnitPreferences units, Action<NativeStatDefinition> info)
+        {
+            double? previous = definition.Number?.Invoke(Current);
+            return StatRow(definition, definition.Id, definition.Label, definition.Value(Current, units),
+                comparison ? definition.Value(Proposed, units) : null, definition.Text != null,
+                previous, comparison ? definition.Number?.Invoke(Proposed) : previous,
+                definition.Minimum, definition.Maximum, definition.BenefitDirection, definition.Unit,
+                definition.InfoExplanation(Current, Proposed), units, () => info(definition));
+        }
+
+        VisualElement TypedRow(InspectionStatRow row, UnitPreferences units, Action<InspectionStatRow> info)
+        {
+            string Value(double? number, string text)
+                => row.IsNumeric ? number.HasValue ? row.FormatValue(number.Value, units) : "—" : text;
+            return StatRow(row, row.Id, row.Label, Value(row.CurrentNumber, row.CurrentText),
+                comparison ? Value(row.ProposedNumber, row.ProposedText) : null, !row.IsNumeric,
+                row.CurrentNumber, comparison ? row.ProposedNumber : row.CurrentNumber,
+                row.Minimum, row.Maximum, row.BenefitDirection, row.Unit, row.Information, units, () => info?.Invoke(row));
+        }
+
+        VisualElement StatRow(object data, string id, string labelText, string current, string proposed, bool isText,
+            double? previous, double? next, double lowerBound, double upperBound, int direction, string unit,
+            string explanation, UnitPreferences units, Action info)
+        {
+            var row=new VisualElement {name="stat:"+id,userData=data};row.AddToClassList("stat-row");
             var line=new VisualElement();line.AddToClassList("stat-line");row.Add(line);
             var caption=new VisualElement();caption.AddToClassList("stat-caption");line.Add(caption);
-            var label=new Label(definition.Label) {enableRichText=false};caption.Add(label);
-            string explanation=definition.InfoExplanation(Current,Proposed);
-            var help=new Button(()=>{HideHelp();info(definition);}) {name="statInfo:"+definition.Id,text="i",tooltip=definition.Label,tabIndex=-1,focusable=false};help.AddToClassList("info-button");caption.Add(help);
-            if(Proposed!=null)HelpHint(help,explanation);
-            string current=definition.Value(Current,units),value=Proposed==null?current:current+" → "+definition.Value(Proposed,units);
-            var number=new Label(value) {name="statValue:"+definition.Id,enableRichText=false,tooltip=value};number.AddToClassList("stat-value");line.Add(number);
-            if(definition.Text!=null)row.AddToClassList("stat-text-row");
-            if(definition.Number==null)return row;
-            var previous=definition.Number(Current);var next=Proposed==null?previous:definition.Number(Proposed);
+            var label=new Label(labelText) {enableRichText=false};caption.Add(label);
+            var help=new Button(()=>{HideHelp();info();}) {name="statInfo:"+id,text="i",tooltip=labelText,tabIndex=-1,focusable=false};help.AddToClassList("info-button");caption.Add(help);
+            if(comparison)HelpHint(help,explanation);
+            string value=comparison?current+" → "+proposed:current;
+            var number=new Label(value) {name="statValue:"+id,enableRichText=false,tooltip=value};number.AddToClassList("stat-value");line.Add(number);
+            if(isText)row.AddToClassList("stat-text-row");
             if(!previous.HasValue||!next.HasValue)return row;
-            double minimum=Math.Min(definition.Minimum,Math.Min(previous.Value,next.Value)),maximum=Math.Max(definition.Maximum,Math.Max(previous.Value,next.Value));
+            double minimum=Math.Min(lowerBound,Math.Min(previous.Value,next.Value)),maximum=Math.Max(upperBound,Math.Max(previous.Value,next.Value));
             double range=Math.Max(.001,maximum-minimum),a=(previous.Value-minimum)/range,b=(next.Value-minimum)/range,delta=next.Value-previous.Value;
             var bar=new VisualElement();bar.AddToClassList("stat-bar");row.Add(bar);
             var fill=new VisualElement();fill.AddToClassList("stat-bar-fill");fill.style.width=Length.Percent((float)a*100);bar.Add(fill);
-            string effect=Math.Abs(delta)<.00001?"Unchanged":definition.BenefitDirection==0?"Tradeoff":delta*definition.BenefitDirection>0?"Better":"Worse";
-            if(Proposed!=null) {
+            string effect=Math.Abs(delta)<.00001?"Unchanged":direction==0?"Tradeoff":delta*direction>0?"Better":"Worse";
+            if(comparison) {
                 var change=new VisualElement();change.AddToClassList("stat-bar-change");change.AddToClassList("stat-"+effect.ToLowerInvariant());
                 change.style.left=Length.Percent((float)Math.Min(a,b)*100);change.style.width=Length.Percent((float)Math.Abs(b-a)*100);bar.Add(change);
                 if(effect=="Tradeoff")HelpHint(change,explanation);
             }
             var bounds=new VisualElement();bounds.AddToClassList("stat-range");row.Add(bounds);
-            bounds.Add(new Label(definition.Convert(minimum,units).ToString("0.##")+" "+definition.UnitLabel(units)));
-            if(Proposed!=null) {
-                var difference=new Label(definition.Convert(delta,units).ToString("+0.##;-0.##;0")+" "+definition.UnitLabel(units)+" · "+effect) {name="statDelta:"+definition.Id};difference.AddToClassList("stat-delta");difference.AddToClassList("stat-"+effect.ToLowerInvariant());bounds.Add(difference);
+            bounds.Add(new Label(NativeStatFormatting.Convert(unit,minimum,units).ToString("0.##")+" "+NativeStatFormatting.UnitLabel(unit,units)));
+            if(comparison) {
+                var difference=new Label(NativeStatFormatting.Convert(unit,delta,units).ToString("+0.##;-0.##;0")+" "+NativeStatFormatting.UnitLabel(unit,units)+" · "+effect) {name="statDelta:"+id};difference.AddToClassList("stat-delta");difference.AddToClassList("stat-"+effect.ToLowerInvariant());bounds.Add(difference);
                 if(effect=="Tradeoff")HelpHint(difference,explanation);
             }
-            bounds.Add(new Label(definition.Convert(maximum,units).ToString("0.##")+" "+definition.UnitLabel(units)));
+            bounds.Add(new Label(NativeStatFormatting.Convert(unit,maximum,units).ToString("0.##")+" "+NativeStatFormatting.UnitLabel(unit,units)));
             return row;
         }
     }

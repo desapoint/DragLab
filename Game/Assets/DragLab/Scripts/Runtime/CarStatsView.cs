@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using UnityEngine;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
@@ -12,12 +13,25 @@ namespace DragLab.Runtime
         Vector2 scroll;
         GUIStyle prose, muted, rightValue;
         bool showWarnings;
-        CarInspection before, after, healthy;
+        CarInspectionPresentation before, after, healthy;
+        readonly System.Runtime.CompilerServices.ConditionalWeakTable<CarInspection, CarInspectionPresentation> presentations =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<CarInspection, CarInspectionPresentation>();
         bool showHealthy=true, healthComparison;
         bool comparison;
         UnitPreferences units;
         internal void SetScrollForInspection(float y) { scroll.y = y; }
         public void Draw(Rect area, CarInspection installed, CarInspection preview, string title, string partSlot = null, CarInspection healthyReference = null)
+            => Draw(Display(installed), Display(preview), title, partSlot, Display(healthyReference), area);
+
+        CarInspectionPresentation Display(CarInspection inspection)
+            => inspection == null ? null : presentations.GetValue(inspection, CarInspectionPresentation.Capture);
+
+        internal void Draw(Rect area, CarInspectionPresentation installed, CarInspectionPresentation preview,
+            string title, string partSlot = null, CarInspectionPresentation healthyReference = null)
+            => Draw(installed, preview, title, partSlot, healthyReference, area);
+
+        void Draw(CarInspectionPresentation installed, CarInspectionPresentation preview, string title,
+            string partSlot, CarInspectionPresentation healthyReference, Rect area)
         {
             before = installed; healthy=healthyReference;healthComparison=preview==null&&healthy!=null&&showHealthy;after=healthComparison?healthy:preview??installed;comparison=preview!=null||healthComparison; units = SharedUnitSettings.Current;
             if (prose == null) { prose = new GUIStyle(GUI.skin.label) { wordWrap = true }; muted = new GUIStyle(prose) { normal = { textColor = new Color(.65f, .72f, .8f) }, fontSize = 11 }; rightValue = new GUIStyle(prose) { alignment = TextAnchor.UpperRight }; }
@@ -52,17 +66,17 @@ namespace DragLab.Runtime
             Row("Peak engine torque", before.peakTorque, after.peakTorque, "Nm", 1, "Twisting force before gearing. Extra torque can exceed clutch or tire capacity.");
             Row("Peak settled boost (gauge)", DisplayUnits.Pressure(before.boostBar, units.pressure), DisplayUnits.Pressure(after.boostBar, units.pressure), DisplayUnits.PressureLabel(units.pressure), 0, "Pressure above ambient, not absolute pressure. More boost brings more power and more mechanical load.");
             GUILayout.Label("Boost reference: " + SharedUnitSettings.Boost(after.boostBar), muted);
-            GUILayout.Label(after.source.build.spec.sound.cylinders + " cylinders / " + after.source.build.spec.DisplacementLitres.ToString("F1") + " L / " + after.fueling + " / " + after.induction + " / " + after.transmissionName, prose);
-            var layout = after.source.build.spec.drive; var awd = AxleDriveDynamics.Configuration(after.source.build.spec, after.source.build.tune);
-            GUILayout.Label("Drive: " + layout + (layout == DriveType.AWD ? " / " + awd.mode + (awd.mode == AwdMode.FixedSplit || awd.mode == AwdMode.OpenCenter || awd.mode == AwdMode.ActiveBias ? " / configured front:rear " + awd.frontBias.ToString("P0") + ":" + (1 - awd.frontBias).ToString("P0") : "") : ""), prose);
-            if (layout == DriveType.AWD && awd.mode == AwdMode.OnDemand) GUILayout.Label((awd.primaryFront ? "Front" : "Rear") + " primary / secondary up to " + awd.maximumSecondary.ToString("P0") + " / coupling response " + awd.responseSeconds.ToString("F2") + " s", muted);
-            if (new InductionProfile(after.source.build.spec, after.source.build.tune).turboCount > 0) Row("Turbo response constant", before.turboSpoolSeconds, after.turboSpoolSeconds, "s", -1, "Smaller is quicker response. Actual boost also depends on RPM, load and launch controls.");
-            Row("Fuel delivery supported power", before.source.build.spec.fuelPowerCapacityHp, after.source.build.spec.fuelPowerCapacityHp, "hp", 1, "Delivery headroom. Does not add output unless the old fuel system was limiting it.");
-            Row("Ignition supported power", before.source.build.spec.ignitionPowerCapacityHp, after.source.build.spec.ignitionPowerCapacityHp, "hp", 1, "Ignition capacity headroom under load; no unrelated torque-strength or RPM rating.");
+            GUILayout.Label(after.car.cylinders + " cylinders / " + after.car.displacementLitres.ToString("F1") + " L / " + after.fueling + " / " + after.induction + " / " + after.transmissionName, prose);
+            var layout = after.car.drive; var awd = after.car;
+            GUILayout.Label("Drive: " + layout + (layout == DriveType.AWD ? " / " + awd.awdMode + (awd.awdMode == AwdMode.FixedSplit || awd.awdMode == AwdMode.OpenCenter || awd.awdMode == AwdMode.ActiveBias ? " / configured front:rear " + awd.frontBias.ToString("P0") + ":" + (1 - awd.frontBias).ToString("P0") : "") : ""), prose);
+            if (layout == DriveType.AWD && awd.awdMode == AwdMode.OnDemand) GUILayout.Label((awd.primaryFront ? "Front" : "Rear") + " primary / secondary up to " + awd.maximumSecondary.ToString("P0") + " / coupling response " + awd.responseSeconds.ToString("F2") + " s", muted);
+            if (after.car.hasTurbo) Row("Turbo response constant", before.turboSpoolSeconds, after.turboSpoolSeconds, "s", -1, "Smaller is quicker response. Actual boost also depends on RPM, load and launch controls.");
+            Row("Fuel delivery supported power", before.car.fuelPowerCapacityHp, after.car.fuelPowerCapacityHp, "hp", 1, "Delivery headroom. Does not add output unless the old fuel system was limiting it.");
+            Row("Ignition supported power", before.car.ignitionPowerCapacityHp, after.car.ignitionPowerCapacityHp, "hp", 1, "Ignition capacity headroom under load; no unrelated torque-strength or RPM rating.");
             GUILayout.Label("THERMALS / installed cooling");
             Row("Engine heat transfer", before.coolingTransferPercent, after.coolingTransferPercent, "%", 1, "Condition-adjusted conductance relative to factory. More heat reaches the radiator, rather than remaining in the engine.");
             Row("Radiator heat rejection", before.radiatorWattsPerC, after.radiatorWattsPerC, "W/°C", 1, "Cooling capacity before road airflow. A larger radiator can sustain more continuous load.");
-            GUILayout.Label("Axle differentials: front " + after.source.build.spec.frontDifferential.kind + " / rear " + after.source.build.spec.rearDifferential.kind + ". Open/LSD/locked differ when left/right grip differs.", muted);
+            GUILayout.Label("Axle differentials: front " + after.car.frontDifferential + " / rear " + after.car.rearDifferential + ". Open/LSD/locked differ when left/right grip differs.", muted);
             GUILayout.Label("MASS / tires and engine momentum");
             Row("Vehicle translating mass", before.vehicleMassKg, after.vehicleMassKg, "kg", -1, "Actual translating mass: installed build, current oil/coolant, driver, ballast and current fuel.");
             Row("Installed build + oil/coolant", before.mass.dryInstalledKg, after.mass.dryInstalledKg, "kg", -1, "Installed hardware and current oil/coolant, without driver, ballast or fuel; wheel and flywheel replacement masses count once.");
@@ -83,15 +97,15 @@ namespace DragLab.Runtime
             Row("All-wheel rotational inertia", before.wheelInertia, after.wheelInertia, "kg m²", 0, "Resistance to changing wheel rotation. Larger/heavier assemblies can slow acceleration.");
             Row("Flywheel mass", before.flywheelMassKg, after.flywheelMassKg, "kg", 0, "A heavier flywheel stores more energy and drops revs more slowly; a light one reacts faster.");
             Row("Flywheel rotational inertia", before.flywheelInertia, after.flywheelInertia, "kg m²", 0, "Geometry matters as well as mass. More inertia smooths engagement but slows RPM response.");
-            Row("Tire pressure", DisplayUnits.Pressure(before.source.build.tune.tirePressurePsi / DisplayUnits.PsiPerBar, units.pressure), DisplayUnits.Pressure(after.source.build.tune.tirePressurePsi / DisplayUnits.PsiPerBar, units.pressure), DisplayUnits.PressureLabel(units.pressure), 0, "Grip depends on pressure; the current model favors about 26 psi / 1.79 bar. Higher is not automatically better.");
+            Row("Tire pressure", DisplayUnits.Pressure(before.car.tirePressurePsi / DisplayUnits.PsiPerBar, units.pressure), DisplayUnits.Pressure(after.car.tirePressurePsi / DisplayUnits.PsiPerBar, units.pressure), DisplayUnits.PressureLabel(units.pressure), 0, "Grip depends on pressure; the current model favors about 26 psi / 1.79 bar. Higher is not automatically better.");
             Row("Clutch torque capacity", before.clutchCapacityNm, after.clutchCapacityNm, "Nm", 1, "Current condition and temperature reduce capacity. For converter/CVT hardware this is not a friction-clutch diagnostic.");
             Row("Shift handover time", before.shiftSeconds, after.shiftSeconds, "s", -1, "Shorter handovers can reduce interruption. Actual behavior depends on gearbox type.");
             Row("Brake deceleration rating", before.brakeG, after.brakeG, "g", 1, "Stopping capability before the current tire-grip cap; better brakes cannot bypass tire grip.");
             Row("Lowest part health", before.condition * 100, after.condition * 100, "%", 1, "The weakest-condition installed part, not average car health.");
             GUILayout.Label("GEARING / theoretical speeds at engine redline");
-            Row("Final-drive ratio", before.source.build.tune.finalDrive, after.source.build.tune.finalDrive, ":1", 0, "A higher number gives more wheel torque but less speed per engine revolution.");
-            Row("Launch target", before.source.build.tune.launchRpm, after.source.build.tune.launchRpm, "RPM", 0, "Too high can spin tires; too low can bog. It is a target, not a guaranteed held RPM.");
-            Row("Shift target", before.source.build.tune.shiftRpm, after.source.build.tune.shiftRpm, "RPM", 0, "Shift near the useful power range; automatic control also respects its calculated shift points and limiter.");
+            Row("Final-drive ratio", before.car.finalDrive, after.car.finalDrive, ":1", 0, "A higher number gives more wheel torque but less speed per engine revolution.");
+            Row("Launch target", before.car.launchRpm, after.car.launchRpm, "RPM", 0, "Too high can spin tires; too low can bog. It is a target, not a guaranteed held RPM.");
+            Row("Shift target", before.car.shiftRpm, after.car.shiftRpm, "RPM", 0, "Shift near the useful power range; automatic control also respects its calculated shift points and limiter.");
             for (int i = 0; i < after.gearRedlineMps.Length; i++)
                 Row(after.transmission == TransmissionType.CVT ? (i == 0 ? "CVT shortest ratio speed" : "CVT tallest ratio speed") : "Gear " + (i + 1) + " redline speed", before.transmission == after.transmission && before.gearRedlineMps.Length > i ? DisplayUnits.Speed(before.gearRedlineMps[i], units.speed) : double.NaN, DisplayUnits.Speed(after.gearRedlineMps[i], units.speed), DisplayUnits.SpeedLabel(units.speed), 0, "Higher speed per revolution trades launch leverage for reach; this is not a guaranteed top speed.");
             if (after.transmission != TransmissionType.CVT) for (int i = 0; i < after.rpmAfterUpshift.Length; i++) Row("Upshift " + (i + 1) + " → " + (i + 2) + " engagement", before.transmission == after.transmission && before.rpmAfterUpshift.Length > i ? before.rpmAfterUpshift[i] : double.NaN, after.rpmAfterUpshift[i], "RPM", 0, "Approximate engine speed after the shift; aim to land inside the useful power range.");
@@ -101,41 +115,38 @@ namespace DragLab.Runtime
             if (after.completed) Row("Modeled quarter-mile elapsed time", before.completed ? before.elapsed : double.NaN, after.elapsed, "s", -1, "For comparing builds under the same driver; it does not predict your exact launch technique.");
             else GUILayout.Label("Quarter-mile estimate unavailable: failed, incomplete or did not finish.", prose);
             Row("Probe final speed", DisplayUnits.Speed(before.trapMps, units.speed), DisplayUnits.Speed(after.trapMps, units.speed), DisplayUnits.SpeedLabel(units.speed), 1, "Final probe speed; only a completed probe reaches quarter-mile trap distance.");
-            Row("Maximum measured tire slip", before.source.build.Drivable ? before.maxSlip * 100 : double.NaN, after.source.build.Drivable ? after.maxSlip * 100 : double.NaN, "%", -1, "Excludes very low speed. Measured from actual wheel surface speed versus ground speed. Unavailable when required hardware prevents driving.");
-            var bf=before.source.startingFluids??FluidState.Full(before.source.build.spec.fluids);var af=after.source.startingFluids??FluidState.Full(after.source.build.spec.fluids);
+            Row("Maximum measured tire slip", before.car.drivable ? before.maxSlip * 100 : double.NaN, after.car.drivable ? after.maxSlip * 100 : double.NaN, "%", -1, "Excludes very low speed. Measured from actual wheel surface speed versus ground speed. Unavailable when required hardware prevents driving.");
+            var bf=before.car;var af=after.car;
             Row("Oil quantity",bf.oilLitres,af.oilLitres,"L",0,"Quantity persists across hardware swaps. Top-up to installed capacity; excess after a smaller pan can aerate.");
-            Row("Oil fill capacity",before.source.build.spec.fluids.oilCapacityLitres,after.source.build.spec.fluids.oilCapacityLitres,"L",0,"Larger pans add fluid mass when filled, without refilling automatically.");
+            Row("Oil fill capacity",before.car.oilCapacityLitres,after.car.oilCapacityLitres,"L",0,"Larger pans add fluid mass when filled, without refilling automatically.");
             Row("Coolant quantity",bf.coolantLitres,af.coolantLitres,"L",0,"Fill supports circulation and thermal capacity. Leaks and boiling reduce quantity.");
             Row("Oil condition",bf.oilCondition*100,af.oilCondition*100,"%",1,"Aging degrades lubrication; oil and filter service restore the fluid, not damaged bearings.");
-            Row("Cam duration at 0.050 inch",before.source.build.spec.valvetrain.durationAt050Degrees,after.source.build.spec.valvetrain.durationAt050Degrees,"crank °",0,"Larger cams shift torque upward and can increase low-speed fuel demand. Match springs and use compatible timing hardware.");
+            Row("Cam duration at 0.050 inch",before.car.camDuration,after.car.camDuration,"crank °",0,"Larger cams shift torque upward and can increase low-speed fuel demand. Match springs and use compatible timing hardware.");
             if (partSlot != null) ComponentComparison(partSlot);
-            showComponentDetails=GUILayout.Toggle(showComponentDetails,"Show installed component ratings and descriptions ("+after.source.components.Count+")",GUI.skin.button);
-            if(showComponentDetails)foreach (var item in after.source.components)
+            showComponentDetails=GUILayout.Toggle(showComponentDetails,"Show installed component ratings and descriptions ("+after.componentCount+")",GUI.skin.button);
+            if(showComponentDetails)foreach (var item in after.components)
             {
-                var definition = Array.Find(after.source.build.spec.fittedParts, p => p.id == item.definitionId); if (definition == null) continue;
-                bool wears = PartSemantics.Wears(definition.category);
-                GUILayout.Label(definition.category + " / " + definition.quality + (wears ? " / health " + item.condition.health.ToString("P0") + " / " + item.condition.temperatureC.ToString("F0") + " °C" : " / no mechanical wear"), prose);
-                GUILayout.Label(definition.name + " / " + SharedUnitSettings.TorqueText(definition.description), muted);
-                foreach (var value in PartSemantics.Stats(definition)) GUILayout.Label(value.label + ": " + (value.unit == "Nm" ? SharedUnitSettings.Torque(value.value, "0.##") : value.unit == "bar" ? SharedUnitSettings.Pressure(value.value) : value.value.ToString("0.##") + " " + value.unit), muted);
+                GUILayout.Label(item.category + " / " + item.quality + (item.wears ? " / health " + item.health.ToString("P0") + " / " + item.temperatureC.ToString("F0") + " °C" : " / no mechanical wear"), prose);
+                GUILayout.Label(item.name + " / " + SharedUnitSettings.TorqueText(item.description), muted);
+                foreach (var value in item.ratings) GUILayout.Label(value.label + ": " + (value.unit == "Nm" ? SharedUnitSettings.Torque(value.value, "0.##") : value.unit == "bar" ? SharedUnitSettings.Pressure(value.value) : value.value.ToString("0.##") + " " + value.unit), muted);
             }
             GUILayout.Label("Modeled, fictional specifications. Settled dyno excludes transient lag and combustion cuts. Shared contact, fuel, wear and fluids are active; Operating costs use the current provisional economy policy.", muted);
             GUILayout.EndScrollView(); GUILayout.EndArea();
         }
         void ComponentComparison(string slot)
         {
-            var a = before.source.components.Find(p => p.slot == slot); var b = after.source.components.Find(p => p.slot == slot);
-            var old = a == null ? null : Array.Find(before.source.build.spec.fittedParts, p => p.id == a.definitionId);
-            var next = b == null ? null : Array.Find(after.source.build.spec.fittedParts, p => p.id == b.definitionId);
+            var old = before.components.FirstOrDefault(p => p.slot == slot);
+            var next = after.components.FirstOrDefault(p => p.slot == slot);
             GUILayout.Label("SELECTED COMPONENT / " + slot);
             if (next == null) { GUILayout.Label("Removing this component leaves an empty slot. Review its removal effect and build warnings.", prose); return; }
             GUILayout.Label(next.name + " / " + next.quality, prose);
             GUILayout.Label(SharedUnitSettings.TorqueText(next.description), prose);
-            foreach (var metric in PartSemantics.Stats(next)) {
+            foreach (var metric in next.ratings) {
                 double previous = double.NaN;
-                if (old != null) foreach (var prior in PartSemantics.Stats(old)) if (prior.key == metric.key) previous = prior.value;
+                if (old != null) foreach (var prior in old.ratings) if (prior.key == metric.key) previous = prior.value;
                 Row(metric.label, previous, metric.value, metric.unit, metric.direction, metric.explanation);
             }
-            if (!PartSemantics.Wears(next.category)) GUILayout.Label("No modeled mechanical wear / no periodic replacement requirement.", muted);
+            if (!next.wears) GUILayout.Label("No modeled mechanical wear / no periodic replacement requirement.", muted);
 
         }
         void Row(string label, double previous, double value, string unit, int beneficialDirection, string explanation)
@@ -213,8 +224,8 @@ namespace DragLab.Runtime
         void DrawDyno(Rect rect)
         {
             if (Event.current.type != EventType.Repaint) return;
-            double maxRpm = Math.Max(before.source.build.spec.redlineRpm, after.source.build.spec.redlineRpm), maxHp = Math.Max(1, Math.Max(before.peakHp, after.peakHp)), maxNm = Math.Max(1, Math.Max(before.peakTorque, after.peakTorque));
-            if(healthy!=null&&showHealthy){maxRpm=Math.Max(maxRpm,healthy.source.build.spec.redlineRpm);maxHp=Math.Max(maxHp,healthy.peakHp);maxNm=Math.Max(maxNm,healthy.peakTorque);}
+            double maxRpm = Math.Max(before.car.redlineRpm, after.car.redlineRpm), maxHp = Math.Max(1, Math.Max(before.peakHp, after.peakHp)), maxNm = Math.Max(1, Math.Max(before.peakTorque, after.peakTorque));
+            if(healthy!=null&&showHealthy){maxRpm=Math.Max(maxRpm,healthy.car.redlineRpm);maxHp=Math.Max(maxHp,healthy.peakHp);maxNm=Math.Max(maxNm,healthy.peakTorque);}
             var plot = new Rect(rect.x + 35, rect.y + 25, rect.width - 75, rect.height - 50);
             GUI.Label(new Rect(rect.x, rect.y, rect.width, 20), "DYNO / HP thick, engine " + SharedUnitSettings.TorqueLabel + " thin / independent scales");
             GUI.Label(new Rect(rect.x, plot.y - 3, 40, 20), maxHp.ToString("F0")); GUI.Label(new Rect(plot.xMax + 4, plot.y - 3, 42, 20), DisplayUnits.Torque(maxNm, units.torque).ToString("F0"));
@@ -225,7 +236,7 @@ namespace DragLab.Runtime
             if(!healthComparison)Curve(after, plot, maxRpm, maxHp, maxNm, new Color(.25f, 1, .55f));
             if(healthy!=null&&showHealthy)Curve(healthy,plot,maxRpm,maxHp,maxNm,new Color(.3f,.65f,1));
         }
-        void Curve(CarInspection stats, Rect plot, double rpm, double hp, double nm, Color color)
+        void Curve(CarInspectionPresentation stats, Rect plot, double rpm, double hp, double nm, Color color)
         {
             for(int i=1;i<stats.curve.Count;i++) {
                 var a=stats.curve[i-1];var b=stats.curve[i];

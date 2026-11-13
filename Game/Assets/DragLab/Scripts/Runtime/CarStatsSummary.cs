@@ -19,7 +19,7 @@ namespace DragLab.Runtime
         }
         GUIStyle quickLabel, quickValue, quickTile;
         List<QuickStat> coreSummary, changedSummary;
-        CarInspection summaryBefore, summaryAfter;
+        CarInspectionPresentation summaryBefore, summaryAfter;
         string summarySlot;
         PressureUnit summaryPressure;
         SpeedUnit summarySpeed;
@@ -55,46 +55,45 @@ namespace DragLab.Runtime
             Add(changedSummary, "Flywheel inertia", "Flywheel rotational inertia", before.flywheelInertia, after.flywheelInertia, "kg m²", 0, "F3");
             Add(changedSummary, "Shift time", "Shift handover time", before.shiftSeconds, after.shiftSeconds, "s", -1, "F2");
             Add(changedSummary, "Turbo response", "Turbo response constant", before.turboSpoolSeconds, after.turboSpoolSeconds, "s", -1, "F2");
-            Add(changedSummary, "Tire pressure", "Tire pressure", DisplayUnits.Pressure(before.source.build.tune.tirePressurePsi / DisplayUnits.PsiPerBar, units.pressure), DisplayUnits.Pressure(after.source.build.tune.tirePressurePsi / DisplayUnits.PsiPerBar, units.pressure), DisplayUnits.PressureLabel(units.pressure), 0, "F2");
-            Add(changedSummary, "Final drive", "Final-drive ratio", before.source.build.tune.finalDrive, after.source.build.tune.finalDrive, ":1", 0, "F2");
-            Add(changedSummary, "Measured wheelspin", "Maximum measured tire slip", before.source.build.Drivable ? before.maxSlip * 100 : double.NaN, after.source.build.Drivable ? after.maxSlip * 100 : double.NaN, "%", -1);
-            Add(changedSummary, "Launch RPM", "Launch target", before.source.build.tune.launchRpm, after.source.build.tune.launchRpm, "RPM", 0, "F0");
-            Add(changedSummary, "Shift RPM", "Shift target", before.source.build.tune.shiftRpm, after.source.build.tune.shiftRpm, "RPM", 0, "F0");
-            Add(changedSummary, "Fuel power capacity", "Fuel delivery supported power", before.source.build.spec.fuelPowerCapacityHp, after.source.build.spec.fuelPowerCapacityHp, "hp", 1);
-            Add(changedSummary, "Ignition capacity", "Ignition supported power", before.source.build.spec.ignitionPowerCapacityHp, after.source.build.spec.ignitionPowerCapacityHp, "hp", 1);
-            Add(changedSummary,"Oil capacity","Oil fill capacity",before.source.build.spec.fluids.oilCapacityLitres,after.source.build.spec.fluids.oilCapacityLitres,"L",0,"F1");
-            Add(changedSummary,"Coolant capacity","Coolant fill capacity",before.source.build.spec.fluids.coolantCapacityLitres,after.source.build.spec.fluids.coolantCapacityLitres,"L",0,"F1");
-            Add(changedSummary,"Valve control","Spring control rating",before.source.build.spec.valvetrain.springSafeRpm,after.source.build.spec.valvetrain.springSafeRpm,"RPM",1,"F0");
-            Add(changedSummary,"Cam duration","Cam duration",before.source.build.spec.valvetrain.durationAt050Degrees,after.source.build.spec.valvetrain.durationAt050Degrees,"crank °",0,"F0");
+            Add(changedSummary, "Tire pressure", "Tire pressure", DisplayUnits.Pressure(before.car.tirePressurePsi / DisplayUnits.PsiPerBar, units.pressure), DisplayUnits.Pressure(after.car.tirePressurePsi / DisplayUnits.PsiPerBar, units.pressure), DisplayUnits.PressureLabel(units.pressure), 0, "F2");
+            Add(changedSummary, "Final drive", "Final-drive ratio", before.car.finalDrive, after.car.finalDrive, ":1", 0, "F2");
+            Add(changedSummary, "Measured wheelspin", "Maximum measured tire slip", before.car.drivable ? before.maxSlip * 100 : double.NaN, after.car.drivable ? after.maxSlip * 100 : double.NaN, "%", -1);
+            Add(changedSummary, "Launch RPM", "Launch target", before.car.launchRpm, after.car.launchRpm, "RPM", 0, "F0");
+            Add(changedSummary, "Shift RPM", "Shift target", before.car.shiftRpm, after.car.shiftRpm, "RPM", 0, "F0");
+            Add(changedSummary, "Fuel power capacity", "Fuel delivery supported power", before.car.fuelPowerCapacityHp, after.car.fuelPowerCapacityHp, "hp", 1);
+            Add(changedSummary, "Ignition capacity", "Ignition supported power", before.car.ignitionPowerCapacityHp, after.car.ignitionPowerCapacityHp, "hp", 1);
+            Add(changedSummary,"Oil capacity","Oil fill capacity",before.car.oilCapacityLitres,after.car.oilCapacityLitres,"L",0,"F1");
+            Add(changedSummary,"Coolant capacity","Coolant fill capacity",before.car.coolantCapacityLitres,after.car.coolantCapacityLitres,"L",0,"F1");
+            Add(changedSummary,"Valve control","Spring control rating",before.car.springSafeRpm,after.car.springSafeRpm,"RPM",1,"F0");
+            Add(changedSummary,"Cam duration","Cam duration",before.car.camDuration,after.car.camDuration,"crank °",0,"F0");
             AddText("Gearbox", before.transmissionName, after.transmissionName);
             AddText("Induction", before.induction, after.induction);
             AddText("Fuel delivery", before.fueling, after.fueling);
-            Add(changedSummary, "Idle control", "Idle control authority", before.source.build.spec.engineBehavior.idleControl*100, after.source.build.spec.engineBehavior.idleControl*100, "%", 1);
-            Add(changedSummary, "Fuel metering variation", "Fuel metering variation", before.source.build.spec.engineBehavior.mixtureVariation*100, after.source.build.spec.engineBehavior.mixtureVariation*100, "%", -1);
-            Add(changedSummary, "Throttle hesitation decay", "Throttle hesitation time", before.source.build.spec.engineBehavior.hesitationSeconds, after.source.build.spec.engineBehavior.hesitationSeconds, "s", -1, "F2");
-            AddText("Front differential", before.source.build.spec.frontDifferential.kind.ToString(), after.source.build.spec.frontDifferential.kind.ToString());
-            AddText("Rear differential", before.source.build.spec.rearDifferential.kind.ToString(), after.source.build.spec.rearDifferential.kind.ToString());
-            var oldControl = new EngineBehaviorProfile(before.source.build.spec, before.source.build.tune);
-            var newControl = new EngineBehaviorProfile(after.source.build.spec, after.source.build.tune);
+            Add(changedSummary, "Idle control", "Idle control authority", before.car.idleControl*100, after.car.idleControl*100, "%", 1);
+            Add(changedSummary, "Fuel metering variation", "Fuel metering variation", before.car.mixtureVariation*100, after.car.mixtureVariation*100, "%", -1);
+            Add(changedSummary, "Throttle hesitation decay", "Throttle hesitation time", before.car.hesitationSeconds, after.car.hesitationSeconds, "s", -1, "F2");
+            AddText("Front differential", before.car.frontDifferential.ToString(), after.car.frontDifferential.ToString());
+            AddText("Rear differential", before.car.rearDifferential.ToString(), after.car.rearDifferential.ToString());
+            var oldControl = before.car;
+            var newControl = after.car;
             AddText("Rev limiter", oldControl.limiter == LimiterStyle.None ? "None" : oldControl.limiter + " / " + oldControl.limitRpm.ToString("F0") + " RPM", newControl.limiter == LimiterStyle.None ? "None" : newControl.limiter + " / " + newControl.limitRpm.ToString("F0") + " RPM");
-            AddText("Two-step", oldControl.twoStep ? oldControl.launchLimiter + " / " + oldControl.launchRpm.ToString("F0") + " RPM" : "Off", newControl.twoStep ? newControl.launchLimiter + " / " + newControl.launchRpm.ToString("F0") + " RPM" : "Off");
-            AddText("Shift light", before.source.build.tune.partShiftLight ? before.source.build.tune.ShiftLightRpm(before.source.build.spec).ToString("F0") + " RPM" : "None", after.source.build.tune.partShiftLight ? after.source.build.tune.ShiftLightRpm(after.source.build.spec).ToString("F0") + " RPM" : "None");
-            if (after.source.build.spec.drive == DriveType.AWD) AddText("AWD center / coupling", AxleDriveDynamics.Configuration(before.source.build.spec, before.source.build.tune).mode.ToString(), AxleDriveDynamics.Configuration(after.source.build.spec, after.source.build.tune).mode.ToString());
+            AddText("Two-step", oldControl.twoStep ? oldControl.launchLimiter + " / " + oldControl.twoStepRpm.ToString("F0") + " RPM" : "Off", newControl.twoStep ? newControl.launchLimiter + " / " + newControl.twoStepRpm.ToString("F0") + " RPM" : "Off");
+            AddText("Shift light", before.car.partShiftLight ? before.car.shiftLightRpm.ToString("F0") + " RPM" : "None", after.car.partShiftLight ? after.car.shiftLightRpm.ToString("F0") + " RPM" : "None");
+            if (after.car.drive == DriveType.AWD) AddText("AWD center / coupling", before.car.awdMode.ToString(), after.car.awdMode.ToString());
             if (slot != null) {
-                var a = before.source.components.Find(p => p.slot == slot); var b = after.source.components.Find(p => p.slot == slot);
-                var old = a == null ? null : Array.Find(before.source.build.spec.fittedParts, p => p.id == a.definitionId);
-                var next = b == null ? null : Array.Find(after.source.build.spec.fittedParts, p => p.id == b.definitionId);
-                foreach (var metric in PartSemantics.Stats(next)) {
+                var old = before.components.FirstOrDefault(p => p.slot == slot);
+                var next = after.components.FirstOrDefault(p => p.slot == slot);
+                foreach (var metric in next?.ratings ?? Array.Empty<PartStat>()) {
                     if (changedSummary.Any(s => s.rangeLabel == metric.label && s.unit == metric.unit)) continue;
-                    var previous = PartSemantics.Stats(old).Where(s => s.key == metric.key).ToArray();
+                    var previous = (old?.ratings ?? Array.Empty<PartStat>()).Where(s => s.key == metric.key).ToArray();
                     Add(changedSummary, "Part / " + metric.label, metric.label, previous.Length == 0 ? double.NaN : previous[0].value, metric.value, metric.unit, metric.direction, "0.##");
                 }
             }
             changedSummary = comparison ? changedSummary.Where(s => s.Different).ToList() : new List<QuickStat>();
             // Direct tuning edits lead; calculated CG/inertia side effects stay in the full detail screen.
             if(slot==null)changedSummary=changedSummary.OrderBy(metric=>{
-                if(metric.label=="CG position")return before.source.build.tune.payloadPositionM!=after.source.build.tune.payloadPositionM?0:30;
-                if(metric.label=="CG height")return before.source.build.tune.payloadHeightM!=after.source.build.tune.payloadHeightM?0:30;
+                if(metric.label=="CG position")return before.car.payloadPositionM!=after.car.payloadPositionM?0:30;
+                if(metric.label=="CG height")return before.car.payloadHeightM!=after.car.payloadHeightM?0:30;
                 return metric.label=="Rotating acceleration load"?20:10;
             }).ToList();
         }
@@ -128,7 +127,7 @@ namespace DragLab.Runtime
                     DrawSummaryTiles(changedSummary.Take(4).ToList(), width);
                     if (changedSummary.Count > 4) GUILayout.Label("+ " + (changedSummary.Count - 4) + " more changes in the details below.", muted);
                 } else GUILayout.Label("No other summarized values change; check component descriptions for function/sound differences.", muted);
-            } else GUILayout.Label("Lowest part health " + after.condition.ToString("P0") + " / " + after.transmissionName + " / " + after.source.build.spec.drive, muted);
+            } else GUILayout.Label("Lowest part health " + after.condition.ToString("P0") + " / " + after.transmissionName + " / " + after.car.drive, muted);
             GUILayout.EndVertical();
             if (Event.current.type == EventType.Repaint) { var rect = GUILayoutUtility.GetLastRect(); SummaryRect = new Rect(GUIUtility.GUIToScreenPoint(rect.position), rect.size * GUI.matrix.m00); }
         }
