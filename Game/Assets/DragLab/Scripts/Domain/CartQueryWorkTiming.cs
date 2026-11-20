@@ -10,7 +10,8 @@ namespace DragLab.Domain.Mechanics
         {
             TotalMarketSetup, QuoteValidation, VehicleListings, VehicleListingCore, PartsMarketValidation, TotalSupplyPrice,
             MarketStockFallback, LedgerStockFallback, PhysicalBuildFacts, PhysicalResolve, PhysicalPrepare,
-            PhysicalCalculate, PhysicalTransition, PhysicalSnapshot, PhysicalStats, Count
+            PhysicalCalculate, PhysicalTransition, PhysicalSnapshot, PhysicalStats,
+            SourceHeader, SourceAssets, SourceBuilds, SourceDefinitions, SourceStock, SourceJobs, SourceQueryInput, Count
         }
 
         [ThreadStatic] static long[] current;

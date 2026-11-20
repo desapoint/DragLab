@@ -52,7 +52,8 @@ namespace DragLab.Runtime
                 bool measureListingValidation=probe!=null&&index==(int)CartPhase.Total;
                 listingProofHits=measureListingValidation?VehicleListingsValidationProof.TypedProofHitsForChecks:0;
                 listingValidationRuns=measureListingValidation?VehicleListingsValidationProof.TypedCoreRunsForChecks:0;
-                measureQuery=probe?.measureCartQueryWork==true&&(index==(int)CartPhase.Total||index==(int)CartPhase.PhysicalQuery);
+                measureQuery=probe?.measureCartQueryWork==true&&(index==(int)CartPhase.SourceCapture||
+                    index==(int)CartPhase.Total||index==(int)CartPhase.PhysicalQuery);
                 queryAttachment=measureQuery?CartQueryWorkTiming.Attach(probe.cartQueryTicks):default;
                 if(measureQuery)probe.cartQueryMeasured=true;
             }

@@ -146,6 +146,7 @@ namespace DragLab.Runtime
                 cartPreview.Clear();
             }
             using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.SourceCapture))
+            using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.SourceQueryInput))
                 input = CartQueryInput.Capture(lines);
             var quote=refreshedQuote ?? PriceNativeCart(car,input,lines);
             string problem=quote.TotalError ?? quote.RowError;

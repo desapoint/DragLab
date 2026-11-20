@@ -58,6 +58,15 @@ namespace DragLab.Domain.Mechanics
             return ResolveStock(request).Snapshot;
         }
 
+        // The Cart source fence needs the first shelf position and source
+        // values. It does not consume stock or track all aliased positions.
+        internal (int Ordinal, int Units, int DeliveryPercent) ReadStockSource(PartDefinition request)
+        {
+            var row = ResolveStockRow(request);
+            if (row == null) return (-1, 0, 10);
+            return (owner.inventory.market.parts?.IndexOf(row) ?? -1, row.units, row.deliveryPercent);
+        }
+
         internal int Available(PartDefinition request)
         {
             Check();

@@ -66,9 +66,16 @@ namespace DragLab.Domain.Mechanics
         internal static ReservedBuildValues CaptureInspection(PlayerProfile owner, OwnedCar car)
         {
             var slots = car.installed.slots;
-            var capturedParts = slots.Select(slot => owner.parts.Find(part => part.instanceId == slot.partInstanceId)).ToArray();
-            return new ReservedBuildValues(car.fuel, car.fluids, car.tune, car.paintHex, capturedParts,
-                slots.Select(slot => (slot.slot, slot.partInstanceId)).ToArray());
+            var capturedParts = new PartInstance[slots.Count];
+            var bindings = new (string Slot, string PartId)[slots.Count];
+            for (int i = 0; i < slots.Count; i++)
+            {
+                var slot = slots[i];
+                string partId = slot.partInstanceId;
+                capturedParts[i] = owner.parts.Find(part => part.instanceId == partId);
+                bindings[i] = (slot.slot, partId);
+            }
+            return new ReservedBuildValues(car.fuel, car.fluids, car.tune, car.paintHex, capturedParts, bindings);
         }
 
         internal bool MatchesInspection(PlayerProfile owner, OwnedCar car)

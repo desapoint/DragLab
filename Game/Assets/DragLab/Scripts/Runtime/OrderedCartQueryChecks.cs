@@ -78,6 +78,7 @@ namespace DragLab.Runtime
                     L1DQueryPhase(trace, "proof cache and same-revision freshness");
                     L1DQueryValidationProofChecks(trace);
                     L1DQueryFreshRecalculationChecks(trace);
+                    L1DQueryCartSourceChecks(trace);
                     L1DQueryPhaseComplete(trace, "proof cache and same-revision freshness");
                     L1DQueryPhase(trace, "performance descriptions and frozen regressions");
                     L1DQueryPerformanceMeasurements(trace);
@@ -108,6 +109,7 @@ namespace DragLab.Runtime
                         () => L1DQueryColdTireValidationChecks(trace));
                     L1DQueryRunSelectedPhase(trace, selectedPhases, "proof", "proof cache", () => L1DQueryValidationProofChecks(trace));
                     L1DQueryRunSelectedPhase(trace, selectedPhases, "fresh", "same-revision freshness", () => L1DQueryFreshRecalculationChecks(trace));
+                    L1DQueryRunSelectedPhase(trace, selectedPhases, "source", "cart page source capture", () => L1DQueryCartSourceChecks(trace));
                     L1DQueryRunSelectedPhase(trace, selectedPhases, "perf", "performance descriptions", () => L1DQueryPerformanceMeasurements(trace));
                     L1DQueryRunSelectedPhase(trace, selectedPhases, "legacy", "frozen regressions", () => CartQueryReferenceValuation(trace));
                     trace.Add("OPEN|selected phase subset is diagnostic only and is not the full L1D checkpoint");
@@ -144,7 +146,7 @@ namespace DragLab.Runtime
 
         static HashSet<string> OrderedCartQuerySelectedPhases()
         {
-            string[] allowed = { "guards", "input", "clock", "vectors", "historic", "fitted", "isolation", "physical", "business", "scope", "tire", "proof", "fresh", "perf", "legacy" };
+            string[] allowed = { "guards", "input", "clock", "vectors", "historic", "fitted", "isolation", "physical", "business", "scope", "tire", "proof", "fresh", "source", "perf", "legacy" };
             string[] args = Environment.GetCommandLineArgs();
             int flagIndex = -1;
             for (int i = 0; i < args.Length; i++)
@@ -2141,6 +2143,115 @@ namespace DragLab.Runtime
             Check(false, "alias list replaced with equal contents");
             stock.definitions = aliases;
             Check(true, "original stock restored");
+        }
+
+        static void L1DQueryCartSourceChecks(Trace trace)
+        {
+            CartPreviewCharacterizationFixtures.CreateNormalized(out var owner, out _, WholePartMoveSeed + 2);
+            if (!GraphCreateSameModelPair(owner, out var donor, out var target, out string reason))
+            {
+                trace.Assert(false, "cart source fixture has a distinct matching-model move target / " + reason);
+                return;
+            }
+
+            var selected = CartPreviewCharacterizationFixtures.AddSecondOwnedCar(owner);
+            var detached = CartPreviewCharacterizationFixtures.DetachOwnedEngineToStorage(owner, selected.instanceId);
+            var donorPart = WpmInstalledPart(owner, donor, PartCategory.Pistons);
+            var targetPart = WpmInstalledPart(owner, target, PartCategory.Pistons);
+            var enginePart = WpmEnginePart(owner, detached, PartCategory.Pistons);
+            var engineCompanion = WpmEnginePart(owner, detached, PartCategory.Rods);
+            var targetMember = targetPart?.condition?.elements?.FirstOrDefault(member => member != null);
+            bool fitted = donorPart != null && targetPart != null && enginePart != null && engineCompanion != null && targetMember != null;
+            trace.Assert(fitted, "cart source fixture has real fitted donor, destination and detached engine members");
+            if (!fitted) return;
+
+            var piston = owner.catalog.Find(targetPart.definitionId);
+            var memberOverride = piston.Copy();
+            memberOverride.id += "/cart-source-member";
+            targetMember.definitionId = memberOverride.id;
+            var missingOffer = piston.Copy();
+            missingOffer.id += "/cart-source-purchase";
+            owner.catalog.parts.Add(memberOverride);
+            owner.catalog.parts.Add(missingOffer);
+            owner.catalog.RebuildIndexes();
+
+            var stockedOffer = owner.catalog.Find(WpmInstalledPart(owner, donor, PartCategory.Cooling).definitionId);
+            var unrelatedOffer = owner.catalog.Find(WpmInstalledPart(owner, donor, PartCategory.Rods).definitionId);
+            var stocked = L1BStock(stockedOffer.id);
+            var unrelated = L1BStock(unrelatedOffer.id);
+            owner.inventory.market = new PartsStockState { generation = 4, parts = new List<NewPartStock> { stocked, unrelated } };
+
+            var carMove = new PartCartLine { action = CartAction.Move, assetId = donorPart.instanceId,
+                definitionId = donorPart.definitionId, destination = InventoryKind.Car, destinationId = target.instanceId };
+            var rows = new[]
+            {
+                carMove, carMove,
+                new PartCartLine { action = CartAction.Move, assetId = donorPart.instanceId,
+                    destination = InventoryKind.Engine, destinationId = detached.instanceId },
+                new PartCartLine { action = CartAction.Move, assetId = enginePart.instanceId,
+                    destination = InventoryKind.Car, destinationId = target.instanceId },
+                new PartCartLine { action = CartAction.NewSet, definitionId = stockedOffer.id },
+                new PartCartLine { action = CartAction.NewUnits, definitionId = missingOffer.id }
+            };
+
+            long revision = owner.revision, commit = owner.storageCommit;
+            int authoringRevision = owner.catalog.AuthoringRevision, generation = owner.inventory.market.generation;
+            string sourceBefore = SourceSnapshot(owner);
+            var references = NormalizationReferences(owner);
+            var stockBefore = L1BSourceState(owner, stockedOffer, missingOffer, memberOverride);
+            var rowsBefore = CartRowsSnapshot.Capture(rows);
+            var randomBefore = UnityEngine.Random.state;
+            var capture = CartQueryReferenceInvoke(() => new PrototypeGame.CartPreviewSources(owner, selected, rows));
+            var sources = capture.Value as PrototypeGame.CartPreviewSources;
+            trace.Assert(sources != null && capture.Error == null && capture.JsonCalls == 0 && capture.Identities.Count == 0,
+                "cart page captures duplicate and cross-target rows without JSON or gameplay identities / " + capture.Error);
+            if (sources == null) return;
+
+            void Expect(bool expected, string label)
+            {
+                var observed = CartQueryReferenceInvoke(() => sources.Matches(owner));
+                trace.Assert(observed.Error == null && Equals(observed.Value, expected) && observed.JsonCalls == 0 &&
+                    observed.Identities.Count == 0 && owner.revision == revision && owner.storageCommit == commit &&
+                    owner.catalog.AuthoringRevision == authoringRevision && owner.inventory.market.generation == generation,
+                    "cart page source freshness and purity at the same revision / " + label + " / " + observed.Error);
+            }
+
+            void Change(Action change, Action restore, string label)
+            {
+                change();
+                try { Expect(false, label); }
+                finally { restore(); }
+                Expect(true, label + " restored");
+            }
+
+            Expect(true, "unchanged mixed source");
+            string paint = donor.paintHex;
+            Change(() => donor.paintHex = paint + "-changed", () => donor.paintHex = paint, "non-selected fitted donor");
+            string selectedPaint = selected.paintHex;
+            Change(() => selected.paintHex = selectedPaint + "-changed", () => selected.paintHex = selectedPaint,
+                "selected car omitted from the move rows");
+            float targetHealth = targetPart.condition.health;
+            Change(() => targetPart.condition.health = targetHealth == .5f ? .75f : .5f, () => targetPart.condition.health = targetHealth,
+                "other car's fitted destination part");
+            float engineHealth = engineCompanion.condition.health;
+            Change(() => engineCompanion.condition.health = engineHealth == .5f ? .75f : .5f,
+                () => engineCompanion.condition.health = engineHealth, "detached engine fitted part omitted from the move rows");
+            string description = memberOverride.description;
+            Change(() => memberOverride.description += " changed", () => memberOverride.description = description,
+                "authored definition referenced only by a fitted car member");
+            int offerPrice = stockedOffer.price;
+            Change(() => stockedOffer.price++, () => stockedOffer.price = offerPrice, "explicit purchase definition");
+            int units = stocked.units;
+            Change(() => stocked.units--, () => stocked.units = units, "available shelf units");
+            Change(() => stocked.definitions.Add(unrelatedOffer.id), () => stocked.definitions.RemoveAt(1), "available shelf aliases");
+            Change(() => unrelated.definitions[0] = piston.id, () => unrelated.definitions[0] = unrelatedOffer.id,
+                "previously missing offer resolves by product to an existing shelf row");
+
+            trace.Assert(sourceBefore == SourceSnapshot(owner) &&
+                NormalizationReferenceDiff(references, NormalizationReferences(owner)).Count == 0 &&
+                stockBefore.Same(L1BSourceState(owner, stockedOffer, missingOffer, memberOverride)) &&
+                rowsBefore.MatchesRows(rows) && ReferenceEquals(rows[0], rows[1]) && randomBefore.Equals(UnityEngine.Random.state),
+                "capture and freshness checks preserve source values, references, catalogue and stock indexes, ordered rows and RNG");
         }
 
         static void L1DQueryFreshRecalculationChecks(Trace trace)
