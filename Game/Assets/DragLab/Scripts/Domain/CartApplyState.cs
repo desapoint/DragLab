@@ -323,6 +323,7 @@ namespace DragLab.Domain.Mechanics
         internal sealed class ScopedCartCatalogRead:ICartCatalogRead
         {
             MechanicalCatalog catalog;MechanicalCatalog.LookupScope scope;internal bool IsDisposed=>catalog==null&&scope==null;internal ScopedCartCatalogRead(MechanicalCatalog value){catalog=value;}
+            internal Action<string,PartDefinition> ObserveDefinition { get; set; }
             string[] models;
             MechanicalCatalog.LookupScope Scope=>scope??(scope=catalog.OpenLookupScope());
             public string[] Models()
@@ -333,12 +334,17 @@ namespace DragLab.Domain.Mechanics
             }
             public bool FitsModel(string model, PartDefinition definition) => catalog.FitsAuthoredModel(model, definition);
             public CartApplyCatalogProduct FindProduct(string id){var d=Scope.FindDefinition(id,out var found,out var position,out var group);return new CartApplyCatalogProduct(d,found,position,group);}
-            public PartDefinition FindDefinition(string id)=>Scope.FindDefinitionValue(id);
+            public PartDefinition FindDefinition(string id)
+            {
+                var definition=Scope.FindDefinitionValue(id);
+                ObserveDefinition?.Invoke(id,definition);
+                return definition;
+            }
             public Dictionary<PartCategory,string> Recipe(string model)=>catalog.Recipe(model);
             public VehicleSpec Spec(string id)=>catalog.Spec(id);
             public BuildResolution Resolve(string id,IDictionary<PartCategory,string> installed,Tune adjustments=null)=>catalog.ResolveCore(id,installed,adjustments,FindDefinition);
             public bool Fits(VehicleSpec spec,PartDefinition definition)=>catalog.Fits(spec,definition);
-            public void Dispose(){scope?.Dispose();scope=null;catalog=null;models=null;}
+            public void Dispose(){scope?.Dispose();scope=null;catalog=null;models=null;ObserveDefinition=null;}
         }
         sealed class ScopedCartApplySupply:ICartApplySupply
         {ScopedMarketReadSet market;internal ScopedCartApplySupply(ScopedMarketReadSet value){market=value;}public CartApplyQuote Quote(PartDefinition d,int count,bool unit,int quantity=1){var q=market.Quote(d,count,unit,quantity);return new CartApplyQuote(q.Cost,q.Fee,q.LocalUnits,q.ExpressUnits);}public CartApplyConsumeReceipt Consume(PartDefinition d,int count,bool unit){var result=market.Consume(d,count,unit);return new CartApplyConsumeReceipt(new CartApplyQuote(result.Quote.Cost,result.Quote.Fee,result.Quote.LocalUnits,result.Quote.ExpressUnits),Convert(result.StockDeltas,false),Convert(result.HoldDeltas,true));}static CartApplySupplyDelta[] Convert(IEnumerable<ScopedQuantityDelta> values,bool hold)=>values?.Select(v=>new CartApplySupplyDelta(v.IdentityGroup,v.Before,v.After,v.Positions,hold)).ToArray()??Array.Empty<CartApplySupplyDelta>();}

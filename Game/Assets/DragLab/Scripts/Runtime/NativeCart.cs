@@ -14,6 +14,7 @@ namespace DragLab.Runtime
         bool cartPageOpen;
         string cartPageOwner,cartPageRequestedOwner;
         CartRowsSnapshot cartPageKey;
+        readonly CartInspectionMemo cartInspectionMemo = new CartInspectionMemo();
         CartInspectionRequest pendingCartInspection;
         PrototypeGame.CartPreviewSources cartPageSources;
         long cartPageRevision;
@@ -31,6 +32,9 @@ namespace DragLab.Runtime
         readonly List<RacingSurface> cartPageSurfaces=new List<RacingSurface>();
         internal bool CartPageOpen=>cartPageOpen;
         internal int CartPreviewBuildCount {get;private set;}
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        internal int CartInspectionMemoHits => cartInspectionMemo.Hits;
+#endif
         internal static string NativeCartRowKey(PartCartLine line)=>line.action+"/"+(line.assetId??line.definitionId)+"/"+line.role;
         internal static string CartPaymentTitle(long total)=>total<0?"You receive":total>0?"You pay":"No payment";
         internal static string CartPaymentAmount(long total)=>DisplayUnits.Money(total<0?-total:total);
@@ -337,8 +341,9 @@ namespace DragLab.Runtime
             CartQueryPhysicalResult plan,actual;
             using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PhysicalQuery))
             {
-                plan=request.Quote.PreviewPlan?game.QueryCartPhysical(carId,input,comparison):null;
-                actual=plan?.Success==true?plan:game.QueryCartPhysical(carId,empty,new CartQueryOutputRequest(target,includeCurrent:true));
+                plan=request.Quote.PreviewPlan?game.QueryCartPhysical(carId,input,comparison,cartInspectionMemo):null;
+                actual=plan?.Success==true?plan:game.QueryCartPhysical(carId,empty,
+                    new CartQueryOutputRequest(target,includeCurrent:true),cartInspectionMemo);
             }
             using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewUi))
             {

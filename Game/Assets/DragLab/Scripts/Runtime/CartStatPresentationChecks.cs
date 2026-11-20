@@ -438,6 +438,8 @@ namespace DragLab.Runtime
                 emptyPhysical.Stats.Single().Sections.SelectMany(section => section.Groups).SelectMany(FlattenRows).All(row => !row.Differs),
                 "Empty live cart retains a paired stat presentation with no affected parts or differences");
 
+            RunCartInspectionMemoChecks(trace, owner, car, wornHead, input, emptyComparison);
+
             foreach(string[] targets in new[]{Array.Empty<string>(),null})
             {
                 var targetOutput=new CartQueryOutputRequest(targets,includeCurrent:true,stats:new InspectionStatRequest(InspectionStatViews.Full));
@@ -460,6 +462,127 @@ namespace DragLab.Runtime
                 trace.Assert(failed?.PhysicalResult?.Success==false&&failed.PhysicalResult.Stats==null,"failed physical operation suppresses all stats presentations");
             }
             else trace.Assert(false,"authored fixture has a valid HeadIntake offer for mid-Apply failure");
+        }
+
+        static void RunCartInspectionMemoChecks(StatTrace trace, PlayerProfile owner, OwnedCar car,
+            PartInstance wornHead, CartQueryInput plan, CartQueryOutputRequest output)
+        {
+            string id = car.instanceId;
+            var memo = new CartInspectionMemo();
+            var culture = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+
+                (CartQueryPhysicalResult Result, int Calculations) Query(CartInspectionMemo cache)
+                {
+                    CartQueryPhysicalResult result = null;
+                    var operations = L1DRecordCandidateOperations(() =>
+                    {
+                        using (RuntimeDataEncodingProbe.Measure("native-cart-inspection-memo"))
+                            result = OrderedCartQueryProjection.Evaluate(owner, id, plan, L1DQueryEmptyReservations(),
+                                CartQueryPurpose.PhysicalOnly, output, ValuationPolicy.Defaults(),
+                                new CartQueryClockInput(CartPreviewCharacterizationFixtures.FixedNowTicks),
+                                false, false, inspectionMemo: cache).PhysicalResult;
+                    });
+                    return (result, operations.Count(value => value == CartQueryCheckOperation.PhysicalCalculation));
+                }
+
+                var cold = Query(memo);
+                var warm = Query(memo);
+                trace.Assert(cold.Result.Success && warm.Result.Success && cold.Calculations == 4 && warm.Calculations == 2,
+                    "memo reuses only Current and No wear, with both planned inspections freshly evaluated");
+                var expected = L1DQueryCaptureInspection(InspectionBuild.Capture(owner, car), false);
+                var healthy = CartHealthyExpected(owner, id, false);
+                trace.Assert(warm.Result.Success &&
+                    L1DInspectionProjectionMatches(warm.Result.Current.Single().Inspection, expected) &&
+                    L1DInspectionProjectionMatches(warm.Result.HealthyCurrent.Single().Inspection, healthy) &&
+                    warm.Result.Stats.Single().Sections.SelectMany(section => section.Groups).SelectMany(FlattenRows)
+                        .Single(row => row.Id == "part:HeadIntake:health").Differs,
+                    "warm native cart keeps actual/healthy curves and warnings, and compares the newly installed proposal");
+                trace.Assert(RuntimeDataEncodingProbe.CurrentThreadJsonCallCount == 0,
+                    "native cart memo lookup and physical projection use no runtime manipulation JSON");
+
+                void CheckMiss(string why)
+                {
+                    var result = Query(memo);
+                    trace.Assert(result.Result.Success && result.Calculations == 4, "cart memo misses on " + why);
+                }
+
+                double originalOil = car.fluids.oilLitres;
+                car.fluids.oilLitres += .1;
+                CheckMiss("a change to live fluid levels");
+                car.fluids.oilLitres = originalOil;
+
+                float condition = wornHead.condition.health;
+                wornHead.condition.health = .28f;
+                CheckMiss("a change to installed condition");
+                wornHead.condition.health = condition;
+
+                var tirePack = owner.parts.Find(part => part.instanceId ==
+                    car.installed.slots.Single(slot => slot.slot == nameof(PartCategory.Tires)).partInstanceId);
+                var catalog = owner.catalog;
+                var spec = catalog.Spec(car.vehicleId);
+                var tireDefinition = catalog.parts.First(part => part.category == PartCategory.Tires &&
+                    part.id != tirePack.definitionId && catalog.Fits(spec, part));
+                var corner = tirePack.condition.tires[0];
+                string originalCorner = corner.definitionId;
+                float originalGrip = tireDefinition.grip;
+                int authoringRevision = catalog.AuthoringRevision;
+                // Ensure the authored edit is the only source change since the previous query.
+                try
+                {
+                    corner.definitionId = tireDefinition.id;
+                    Query(memo);
+                    tireDefinition.grip += .03f;
+                    CheckMiss("a same-revision edit to a tire override fitted at one corner");
+                    trace.Assert(catalog.AuthoringRevision == authoringRevision,
+                        "authored definition fixture mutates in place without invalidating by revision");
+                }
+                finally
+                {
+                    corner.definitionId = originalCorner;
+                    tireDefinition.grip = originalGrip;
+                }
+
+                var factoryHead = catalog.Find(catalog.Recipe(car.vehicleId)[PartCategory.HeadIntake]);
+                var upgradedHead = catalog.parts.First(part => part.category == PartCategory.HeadIntake &&
+                    part.id != factoryHead.id && catalog.Fits(spec, part));
+                string originalHead = wornHead.definitionId;
+                float originalMass = factoryHead.massKg;
+                try
+                {
+                    wornHead.definitionId = upgradedHead.id;
+                    var original = Query(memo).Result;
+                    factoryHead.massKg += 5;
+                    var changed = Query(memo);
+                    trace.Assert(original.Success && changed.Result.Success && changed.Calculations == 4 &&
+                        changed.Result.Current.Single().Inspection.VehicleMassKg != original.Current.Single().Inspection.VehicleMassKg,
+                        "memo invalidates and recomputes mass when an unfitted OEM reference changes");
+                }
+                finally
+                {
+                    wornHead.definitionId = originalHead;
+                    factoryHead.massKg = originalMass;
+                }
+
+                Query(memo);
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+                CheckMiss("a number formatting change used in warning explanations");
+
+                var savedElements = tirePack.condition.elements;
+                try
+                {
+                    tirePack.condition.elements = Array.Empty<EngineElement>();
+                    var cachedPath = Query(memo).Result;
+                    var uncachedPath = Query(null).Result;
+                    trace.Assert(!cachedPath.Success && cachedPath.ErrorStage == uncachedPath.ErrorStage &&
+                        cachedPath.ErrorType == uncachedPath.ErrorType && cachedPath.ErrorMessage == uncachedPath.ErrorMessage,
+                        "a warm memo rejects malformed fitted members with the original validation outcome");
+                }
+                finally { tirePack.condition.elements = savedElements; }
+            }
+            finally { CultureInfo.CurrentCulture = culture; }
         }
 
         static bool StatNoMutableEscape(object root)

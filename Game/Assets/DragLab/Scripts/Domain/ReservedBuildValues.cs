@@ -90,6 +90,7 @@ namespace DragLab.Domain.Mechanics
         }
 
         internal static bool SameTuneValues(Tune a, Tune b) => TuneSame(a, b, true);
+        internal static bool SameFluidValues(FluidState a, FluidState b) => FluidsSame(a, b, true);
 
         internal FuelState FuelCopy() { return fuel == null ? null : fuel.Copy(); }
         internal FluidState FluidsCopy() { return fluids == null ? null : fluids.Copy(); }

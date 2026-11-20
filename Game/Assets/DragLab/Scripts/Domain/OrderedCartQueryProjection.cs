@@ -48,7 +48,8 @@ namespace DragLab.Domain.Mechanics
         internal static CartQueryResult Evaluate(PlayerProfile owner, string carId, CartQueryInput input,
             ReservedBuildContext reservations, CartQueryPurpose purpose, CartQueryOutputRequest output,
             ValuationPolicy policy, CartQueryClockInput clock, bool validateBlocks, bool includeOwnerReservation,
-            bool includeReadProvenance = true, bool trustTypedVehicleListingsProof = false)
+            bool includeReadProvenance = true, bool trustTypedVehicleListingsProof = false,
+            CartInspectionMemo inspectionMemo = null)
         {
             var requestError = ValidateRequest(input, reservations, purpose, output, validateBlocks,
                 includeOwnerReservation);
@@ -66,7 +67,7 @@ namespace DragLab.Domain.Mechanics
                         return new CartQueryResult(purpose, feeResult: EvaluateFee(scope, carId, input));
                     case CartQueryPurpose.PhysicalOnly:
                         return new CartQueryResult(purpose, physicalResult: EvaluatePhysical(scope, carId,
-                            input, reservations, output, policy));
+                            input, reservations, output, policy, inspectionMemo: inspectionMemo));
                     case CartQueryPurpose.Combined:
                         var total = EvaluateTotal(scope, carId, input, reservations, policy, clock,
                             validateBlocks, includeOwnerReservation);
@@ -502,7 +503,8 @@ namespace DragLab.Domain.Mechanics
 
         internal static CartQueryPhysicalResult EvaluatePhysical(CartQueryOperationScope scope,
             string carId, CartQueryInput input, ReservedBuildContext reservations,
-            CartQueryOutputRequest output, ValuationPolicy policy, DesktopInspectionPreparation desktop = null)
+            CartQueryOutputRequest output, ValuationPolicy policy, DesktopInspectionPreparation desktop = null,
+            CartInspectionMemo inspectionMemo = null)
         {
             CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.Physical);
             var stage = CartQueryErrorStage.PhysicalSetup;
@@ -536,6 +538,9 @@ namespace DragLab.Domain.Mechanics
                     throw new ArgumentNullException("source");
 
                 var targetCarIds = output.TargetCarIds;
+                var numberFormat = inspectionMemo != null && desktop == null && !output.RunUnassistedProbe
+                    ? NumberFormatInfo.CurrentInfo : null;
+                if (numberFormat?.IsReadOnly != true) inspectionMemo = null;
                 CartPhysicalPreview[] current = null;
                 CartHealthyInspectionPreview[] healthyCurrent = null;
                 bool captureStats = output.Stats != null && !output.Stats.IsEmpty;
@@ -555,11 +560,11 @@ namespace DragLab.Domain.Mechanics
                         {
                             current[targetIndex] = CapturePhysicalPreview(owner, state, target,
                                 catalog, output.RunUnassistedProbe, facts, out var inspection,
-                                desktop, DesktopInspectionSide.Current);
+                                desktop, DesktopInspectionSide.Current, scope, inspectionMemo, numberFormat);
                             if (currentInspections != null) currentInspections[targetIndex] = inspection;
                         }
                         if (output.IncludeHealthyCurrent) healthyCurrent[targetIndex] = CaptureHealthyPreview(
-                            state, target, catalog, output.RunUnassistedProbe, facts, desktop);
+                            state, target, catalog, output.RunUnassistedProbe, facts, desktop, scope, inspectionMemo, numberFormat);
                         else if (desktop != null && desktop.CurrentHasWear)
                             CaptureHealthyPreview(state, target, catalog, false, facts, desktop);
                         scope.PinCatalog(fence);
@@ -720,10 +725,11 @@ namespace DragLab.Domain.Mechanics
         static CartPhysicalPreview CapturePhysicalPreview(PlayerProfile owner, CartApplyWorkingSet state,
             string targetCarId, ICartCatalogRead catalog, bool runUnassistedProbe, QueryBuildFacts facts,
             out CarInspection calculated, DesktopInspectionPreparation desktop = null,
-            DesktopInspectionSide side = DesktopInspectionSide.Current)
+            DesktopInspectionSide side = DesktopInspectionSide.Current, CartQueryOperationScope scope = null,
+            CartInspectionMemo inspectionMemo = null, NumberFormatInfo numberFormat = null)
         {
             calculated = CalculateInspection(state, catalog, runUnassistedProbe, facts,
-                healthy: false, out var build, desktop, side);
+                healthy: false, out var build, desktop, side, scope, inspectionMemo, numberFormat);
             var changedParts = state.ChangedPartSnapshots().ToDictionary(snapshot => snapshot.Identity,
                 snapshot => snapshot);
             var capture = new CartApplyCaptureContext();
@@ -758,16 +764,19 @@ namespace DragLab.Domain.Mechanics
 
         static CartHealthyInspectionPreview CaptureHealthyPreview(CartApplyWorkingSet state,
             string targetCarId, ICartCatalogRead catalog, bool runUnassistedProbe, QueryBuildFacts facts,
-            DesktopInspectionPreparation desktop = null)
+            DesktopInspectionPreparation desktop = null, CartQueryOperationScope scope = null,
+            CartInspectionMemo inspectionMemo = null, NumberFormatInfo numberFormat = null)
         {
             var calculated = CalculateInspection(state, catalog, runUnassistedProbe, facts, healthy: true, out _,
-                desktop, DesktopInspectionSide.Healthy);
+                desktop, DesktopInspectionSide.Healthy, scope, inspectionMemo, numberFormat);
             return new CartHealthyInspectionPreview(targetCarId, CartInspectionSnapshot.Capture(calculated));
         }
 
         static CarInspection CalculateInspection(CartApplyWorkingSet state, ICartCatalogRead catalog,
             bool runUnassistedProbe, QueryBuildFacts facts, bool healthy, out InspectionBuild build,
-            DesktopInspectionPreparation desktop = null, DesktopInspectionSide side = DesktopInspectionSide.Current)
+            DesktopInspectionPreparation desktop = null, DesktopInspectionSide side = DesktopInspectionSide.Current,
+            CartQueryOperationScope scope = null, CartInspectionMemo inspectionMemo = null,
+            NumberFormatInfo numberFormat = null)
         {
             if (healthy)
             {
@@ -782,16 +791,31 @@ namespace DragLab.Domain.Mechanics
                         throw new InvalidOperationException("Inspection has invalid fitted condition for " + component.Slot + ": " + invalid);
                 }
             }
-            build = facts.Input.Inspection(catalog, healthy);
-            if (!build.build.spec.hasInstalledParts || build.components == null)
-                throw new InvalidOperationException("Inspection requires a concrete installed build.");
-            // The no-wear branch must validate the original records before entering simulation.
-            RequireExistingFittedState(state, catalog, build.build.spec, facts.Components);
+            MechanicalCatalog sourceCatalog = null;
+            var reader = inspectionMemo == null ? null : scope.GetInspectionMemoReader(out sourceCatalog);
+            int revision = sourceCatalog?.AuthoringRevision ?? 0;
+            var cached = inspectionMemo?.Find(sourceCatalog, reader, facts.Input, healthy, numberFormat);
+            var reads = reader != null && cached == null ? new CartInspectionMemo.DefinitionReads() : null;
+            if (reads != null) reader.ObserveDefinition = reads.Record;
+            try
+            {
+                build = cached?.source ?? facts.Input.Inspection(catalog, healthy);
+                if (!build.build.spec.hasInstalledParts || build.components == null)
+                    throw new InvalidOperationException("Inspection requires a concrete installed build.");
+                // Validate original records on both no-wear evaluations and cache hits.
+                RequireExistingFittedState(state, catalog, build.build.spec, facts.Components);
+            }
+            finally
+            {
+                if (reads != null) reader.ObserveDefinition = null;
+            }
+            if (cached != null) return cached;
             var simulation = CarInspection.PrepareCar(build);
             CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.PhysicalCalculation);
             CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.PhysicalProbe,
                 runUnassistedProbe && build.build.Drivable);
             var result = CarInspection.CalculatePrepared(build, simulation, runUnassistedProbe);
+            if (reads != null) inspectionMemo.Store(sourceCatalog, revision, facts.Input, healthy, numberFormat, reads, result);
             desktop?.Add(side, result, build);
             return result;
         }
@@ -1009,6 +1033,13 @@ namespace DragLab.Domain.Mechanics
                 catalog = CartApplyCatalogReaders.Scoped(catalogSource);
             }
             return catalog;
+        }
+
+        internal CartApplyWorkingSet.ScopedCartCatalogRead GetInspectionMemoReader(out MechanicalCatalog source)
+        {
+            var reader = (CartApplyWorkingSet.ScopedCartCatalogRead)ResolveCatalog();
+            source = catalogSource;
+            return reader;
         }
 
         internal void PinCatalog(CartQueryProvenanceFence fence)

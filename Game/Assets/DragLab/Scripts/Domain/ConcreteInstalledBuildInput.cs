@@ -112,6 +112,26 @@ namespace DragLab.Domain
         internal Dictionary<PartCategory,string> CopyDefinitions() => new Dictionary<PartCategory,string>(definitions);
         internal Tune CopyTune() => tune?.Copy();
 
+        internal bool SameInspectionInputs(ConcreteInstalledBuildInput other)
+        {
+            if (other == null || carId != other.carId || vehicleId != other.vehicleId ||
+                engineAssemblyId != other.engineAssemblyId || garageJobId != other.garageJobId ||
+                rebuildReserved != other.rebuildReserved || hasFuel != other.hasFuel ||
+                BitConverter.DoubleToInt64Bits(fuelLitres) != BitConverter.DoubleToInt64Bits(other.fuelLitres) ||
+                !ReservedBuildValues.SameFluidValues(fluids, other.fluids) ||
+                !ReservedBuildValues.SameTuneValues(tune, other.tune) ||
+                !definitions.SequenceEqual(other.definitions) || components.Length != other.components.Length)
+                return false;
+            for (int i = 0; i < components.Length; i++)
+            {
+                var a = components[i];
+                var b = other.components[i];
+                if (a.Slot != b.Slot || a.BindingId != b.BindingId || !ReservedBuildValues.SamePartValues(a.Part, b.Part))
+                    return false;
+            }
+            return true;
+        }
+
         internal PartInstance CopyFittedPart(string slot, string definitionId = null)
         {
             var match = components.FirstOrDefault(component => component.Part != null

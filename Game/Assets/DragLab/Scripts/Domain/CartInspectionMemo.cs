@@ -1,0 +1,80 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using DragLab.Domain;
+
+namespace DragLab.Domain.Mechanics
+{
+    // One detached Current and one detached No wear result for the native cart.
+    // Planned rows, availability and physical presentation are evaluated afresh.
+    internal sealed class CartInspectionMemo
+    {
+        readonly Entry[] entries = new Entry[2];
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        internal int Hits { get; private set; }
+#endif
+
+        sealed class Entry
+        {
+            internal WeakReference<MechanicalCatalog> Catalog;
+            internal int Revision;
+            internal NumberFormatInfo Format;
+            internal ConcreteInstalledBuildInput Input;
+            internal DefinitionReads Reads;
+            internal CarInspection Inspection;
+        }
+
+        // Include lookups performed inside resolution, such as reference OEM
+        // mass and individually fitted tire/wheel definitions.
+        internal sealed class DefinitionReads
+        {
+            readonly Dictionary<string, PartDefinition> definitions = new Dictionary<string, PartDefinition>(StringComparer.Ordinal);
+
+            internal void Record(string id, PartDefinition definition)
+            {
+                if (id != null && !definitions.ContainsKey(id))
+                    definitions.Add(id, definition?.Copy());
+            }
+
+            internal bool Matches(ICartCatalogRead reader)
+            {
+                foreach (var pair in definitions)
+                {
+                    var current = reader.FindDefinition(pair.Key);
+                    if (pair.Value == null ? current != null :
+                        !MarketCatalogLayout.SameAuthoredDefinition(current, pair.Value))
+                        return false;
+                }
+                return true;
+            }
+        }
+
+        internal CarInspection Find(MechanicalCatalog catalog, ICartCatalogRead reader,
+            ConcreteInstalledBuildInput input, bool healthy, NumberFormatInfo format)
+        {
+            var entry = entries[healthy ? 1 : 0];
+            if (entry == null || !entry.Catalog.TryGetTarget(out var source) || !ReferenceEquals(source, catalog) ||
+                entry.Revision != catalog.AuthoringRevision || !ReferenceEquals(entry.Format, format) ||
+                !entry.Input.SameInspectionInputs(input) || !entry.Reads.Matches(reader))
+                return null;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            Hits++;
+#endif
+            return entry.Inspection;
+        }
+
+        internal void Store(MechanicalCatalog catalog, int revision, ConcreteInstalledBuildInput input, bool healthy,
+            NumberFormatInfo format, DefinitionReads reads, CarInspection result)
+        {
+            entries[healthy ? 1 : 0] = new Entry
+            {
+                Catalog = new WeakReference<MechanicalCatalog>(catalog),
+                Revision = revision,
+                Format = format,
+                Input = input,
+                Reads = reads,
+                Inspection = result
+            };
+        }
+    }
+}

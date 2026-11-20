@@ -18,11 +18,12 @@ namespace DragLab.Runtime
             => new CartQueryClockInput(0, () => RuntimeEntropy.UtcNow.Ticks);
 
         CartQueryResult EvaluateCartQuery(string carId, CartQueryInput input, CartQueryPurpose purpose,
-            CartQueryOutputRequest output, bool validateBlocks, bool includeOwnerReservation)
+            CartQueryOutputRequest output, bool validateBlocks, bool includeOwnerReservation,
+            CartInspectionMemo inspectionMemo = null)
         {
             var result = OrderedCartQueryProjection.Evaluate(profile, carId, input, CartReservationsForQuery(profile),
                 purpose, output, PricingPolicy, CartQueryClock(), validateBlocks, includeOwnerReservation,
-                includeReadProvenance: false, trustTypedVehicleListingsProof: true);
+                includeReadProvenance: false, trustTypedVehicleListingsProof: true, inspectionMemo: inspectionMemo);
             if (result.RequestError != null) throw new InvalidOperationException(result.RequestError.ErrorMessage);
             return result;
         }
@@ -31,8 +32,9 @@ namespace DragLab.Runtime
             => EvaluateCartQuery(carId, input, CartQueryPurpose.TotalOnly, CartQueryOutputRequest.None, true,
                 includeOwnerReservation).TotalResult;
 
-        internal CartQueryPhysicalResult QueryCartPhysical(string carId, CartQueryInput input, CartQueryOutputRequest output)
-            => EvaluateCartQuery(carId, input, CartQueryPurpose.PhysicalOnly, output, false, false).PhysicalResult;
+        internal CartQueryPhysicalResult QueryCartPhysical(string carId, CartQueryInput input, CartQueryOutputRequest output,
+            CartInspectionMemo inspectionMemo = null)
+            => EvaluateCartQuery(carId, input, CartQueryPurpose.PhysicalOnly, output, false, false, inspectionMemo).PhysicalResult;
 
         internal CartQueryFeeResult QueryCartFee(string carId, CartQueryInput input)
             => EvaluateCartQuery(carId, input, CartQueryPurpose.FeeOnly, CartQueryOutputRequest.None, false, false).FeeResult;
