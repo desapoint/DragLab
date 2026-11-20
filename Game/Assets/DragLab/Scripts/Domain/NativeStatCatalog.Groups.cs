@@ -193,11 +193,47 @@ namespace DragLab.Domain
             }
             var group=Group("ExhaustSections","Exhaust sections");group.Children=children.AsReadOnly();return group;
         }
+        static readonly PartCategory[] ComponentSlots = (PartCategory[])Enum.GetValues(typeof(PartCategory));
+
+        // Component schema is ordinarily built eagerly, even for rows that will
+        // be filtered out. Let suspect inputs keep that original evaluation order.
+        internal static bool CanSelectComponents(NativeStatsSnapshot snapshot)
+        {
+            if (snapshot == null) return true;
+            foreach (var slot in ComponentSlots)
+            {
+                var part = snapshot.Part(slot);
+                if (part == null) continue;
+                var condition = part.condition;
+                if (condition == null) return false;
+                var hardware = snapshot.Definition(slot)?.awdHardware;
+                if (hardware?.version == 1 && hardware.calibration == null) return false;
+
+                var elements = condition.elements;
+                if (elements == null || elements.Length == 0) continue;
+                bool hasTireView = elements[0] is TireCondition;
+                if (hasTireView && elements.Length != 4) return false;
+                foreach (var member in elements)
+                {
+                    if (member == null || member.role == null || hasTireView && !(member is TireCondition) ||
+                        slot == PartCategory.Wheels && (member.cylinder < 0 || member.cylinder >= 4))
+                        return false;
+                }
+            }
+            return true;
+        }
+
         static NativeStatGroup Components(CarInspection current,CarInspection proposed)
+            => Components(new NativeStatsSnapshot(current), proposed == null ? null : new NativeStatsSnapshot(proposed));
+
+        internal static NativeStatGroup Components(NativeStatsSnapshot a, NativeStatsSnapshot b,
+            IReadOnlyCollection<PartCategory> selected = null)
         {
             var children=new List<NativeStatGroup> {Group("SavedTuning","Saved tuning",SavedTuneRows)};
-            var a=new NativeStatsSnapshot(current);var b=proposed==null?null:new NativeStatsSnapshot(proposed);
-            foreach(var slot in Enum.GetValues(typeof(PartCategory)).Cast<PartCategory>().Where(slot=>a.Has(slot)||b!=null&&b.Has(slot))) {
+            foreach (var slot in ComponentSlots)
+            {
+                if (selected != null && !selected.Contains(slot) || !a.Has(slot) && b?.Has(slot) != true)
+                    continue;
                 string id="part:"+slot;var rows=new List<NativeStatDefinition>();
                 var hardware=T(id+":hardware","Hardware",s=>slot==PartCategory.Wheels&&s.Has(slot)?WheelDescription(s):slot==PartCategory.Tires&&s.Has(slot)?TireDescription(s):s.Definition(slot)?.name??"Not installed","Installed component, not a replacement recommendation.");
                 hardware.Detail=s=>s.Definition(slot)==null?"No component installed in this slot.":s.Definition(slot).description+"\nDefinition: "+s.Definition(slot).id+"\nOwned instance: "+s.Part(slot).instanceId;rows.Add(hardware);
@@ -218,12 +254,15 @@ namespace DragLab.Domain
                     rows.Add(T(id+":awdIsolation","Failed-branch isolation",s=>s.Definition(slot)?.awdHardware==null?"—":s.Definition(slot).awdHardware.calibration.isolateFailedAxle?"Supported":"Not provided","Physical disconnect capability in this component. The complete build combines its center assembly and transfer housing."));
                     rows.Add(T(id+":awdAdjustment","AWD adjustments",s=>AwdHardware.Summary(s.Definition(slot)),"Only the installed hardware/controller's supported calibration is editable; primary axle, fixed geometry and failure-isolation hardware remain specifications."));
                 }
-                var metrics=slot==PartCategory.Tires||slot==PartCategory.Wheels?Enumerable.Empty<PartStat>():PartSemantics.Stats(a.Definition(slot)).Concat(PartSemantics.Stats(b?.Definition(slot))).GroupBy(m=>m.key).Select(g=>g.First());
-                foreach(var metric in metrics) {
+                var metrics=slot==PartCategory.Tires||slot==PartCategory.Wheels
+                    ? Enumerable.Empty<IGrouping<string,PartStat>>()
+                    : PartSemantics.Stats(a.Definition(slot)).Concat(PartSemantics.Stats(b?.Definition(slot))).GroupBy(m=>m.key);
+                foreach(var values in metrics) {
+                    var metric=values.First();
                     var key=metric.key;
                     rows.Add(N(id+":rating:"+key,metric.label,s=> {
                         var found=PartSemantics.Stats(s.Definition(slot)).Where(m=>m.key==key).ToArray();return found.Length==0?(double?)null:found[0].value;
-                    },metric.unit,"0.##",Math.Min(0,PartSemantics.Stats(a.Definition(slot)).Concat(PartSemantics.Stats(b?.Definition(slot))).Where(m=>m.key==key).Min(m=>m.value)*1.25),Math.Max(1,PartSemantics.Stats(a.Definition(slot)).Concat(PartSemantics.Stats(b?.Definition(slot))).Where(m=>m.key==key).Max(m=>m.value)*1.25),metric.explanation,metric.direction));
+                    },metric.unit,"0.##",Math.Min(0,values.Min(m=>m.value)*1.25),Math.Max(1,values.Max(m=>m.value)*1.25),metric.explanation,metric.direction));
                 }
                 if(slot==PartCategory.Clutch) {
                     rows.Add(N(id+":oil","Clutch oil quantity",s=>s.Definition(slot)?.clutchEnvironment==ClutchEnvironment.Wet?(double?)s.Part(slot).condition.clutchOilLitres:null,"L","F2",0,10,"Actual dedicated wet-clutch oil bath; dry clutches do not receive a fabricated fluid level."));
@@ -290,11 +329,18 @@ namespace DragLab.Domain
             return Group("Performance","Performance / warnings",rows.ToArray());
         }
         internal static IReadOnlyList<NativeStatGroup> Groups(CarInspection current,CarInspection proposed=null)
+            => Groups(current, proposed, () => Components(current, proposed));
+
+        internal static IReadOnlyList<NativeStatGroup> Groups(CarInspection current, CarInspection proposed,
+            Func<NativeStatGroup> buildComponents)
         {
             var induction=Group(InductionGroup.Id,InductionGroup.Title,InductionGroup.Definitions.ToArray());induction.Children=Array.AsReadOnly(new[] {Exhaust(current,proposed)});
             var transmission=Group(TransmissionGroup.Id,TransmissionGroup.Title,TransmissionGroup.Definitions.ToArray());transmission.Children=Array.AsReadOnly(new[] {Gearing(current,proposed)});
             var tires=Group(TiresGroup.Id,TiresGroup.Title,TiresGroup.Definitions.Where(d=>d.Id!="wheelWidth"&&d.Id!="tirePressure").ToArray());tires.Children=Array.AsReadOnly(new[]{AxleWheels(true),AxleWheels(false)});
-            return Array.AsReadOnly(new[] {Engine,induction,transmission,tires,WeightGroup,CoolingGroup,Components(current,proposed),Performance(current,proposed)});
+            var groups=new List<NativeStatGroup> {Engine,induction,transmission,tires,WeightGroup,CoolingGroup};
+            if(buildComponents!=null)groups.Add(buildComponents());
+            groups.Add(Performance(current,proposed));
+            return groups.AsReadOnly();
         }
         internal static NativeStatGroup TuningSummary()=>new NativeStatGroup("TuneSummary","Changes",
             N("tuningHp","HP",s=>s.Inspection.peakHp,"HP","F0",0,500,"Estimated full-load power with the captured tune, installed hardware, wear and supplies.",1),

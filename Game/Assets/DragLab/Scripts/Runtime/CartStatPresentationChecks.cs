@@ -191,6 +191,8 @@ namespace DragLab.Runtime
                 FrozenStatCatalog.Groups(current,diverse).Where(group=>variedGroups.Contains(group.Id)),
                 "authored mixed hardware",unit,currentOracle,new FrozenStatsSnapshot(diverse));
 
+            CheckSelectedStatProjection(trace, carId, current, diverse);
+
             var single=InspectionStatPresentation.Capture(carId,current,null,new InspectionStatRequest(InspectionStatViews.Full));
             trace.Assert(!single.HasProposed,"single-view result explicitly marks absent proposed side");
             foreach(var row in single.Sections.SelectMany(s=>s.Groups).SelectMany(FlattenRows))
@@ -272,18 +274,116 @@ namespace DragLab.Runtime
                     trace.Assert(row.Information==def.InfoExplanation(current,proposed),p+" exact help metadata "+def.Id);
                     if(row.IsNumeric)
                     {
-                        trace.Assert(row.CurrentNumber==def.Number(current)&&row.ProposedNumber==def.Number(proposed),p+" raw numeric values "+def.Id);
+                        trace.Assert(row.CurrentNumber==def.Number(current)&&row.ProposedNumber==(proposed==null?null:def.Number(proposed)),p+" raw numeric values "+def.Id);
                         trace.Assert(row.Differs==def.Differs(current,proposed),p+" numeric difference rule "+def.Id);
                         if(row.CurrentNumber.HasValue)trace.Assert(row.FormatValue(row.CurrentNumber.Value,units)==def.Value(current,units),p+" shared formatted value "+def.Id);
                     }
                     else
                     {
-                        trace.Assert(row.CurrentText==def.Text(current)&&row.ProposedText==def.Text(proposed),p+" raw text values "+def.Id);
+                        trace.Assert(row.CurrentText==def.Text(current)&&row.ProposedText==(proposed==null?null:def.Text(proposed)),p+" raw text values "+def.Id);
                         trace.Assert(row.Differs==def.Differs(current,proposed),p+" text difference rule "+def.Id);
                     }
                 }
                 CompareGroupTrees(trace,a[i].Children,e[i].Children,p,units,current,proposed);
             }
+        }
+
+        static void CheckSelectedStatProjection(StatTrace trace, string target, CarInspection current, CarInspection proposed)
+        {
+            const InspectionStatViews cart = InspectionStatViews.PartSummary | InspectionStatViews.PartSpecific | InspectionStatViews.PartEffects;
+            var categories = new[] { PartCategory.Wheels, PartCategory.Tires, PartCategory.Wheels, PartCategory.Exhaust, PartCategory.Differential };
+            var headOnly = new[] { PartCategory.HeadIntake };
+            var units = new UnitPreferences();
+
+            void Compare(string label, CarInspection other, InspectionStatViews views, PartCategory[] selected)
+            {
+                var actual = InspectionStatPresentation.Capture(target, current, other, new InspectionStatRequest(views, selected));
+                var a = new FrozenStatsSnapshot(current);
+                var b = other == null ? null : new FrozenStatsSnapshot(other);
+                var slots = selected ?? Array.Empty<PartCategory>();
+                trace.Assert(actual.HasProposed == (other != null) && actual.TargetCarId == target, label + " side and target parity");
+                var expectedOrder = new[] { InspectionStatViews.PartSummary, InspectionStatViews.PartSpecific, InspectionStatViews.PartEffects }
+                    .Where(view => (views & view) != 0);
+                trace.Assert(actual.Sections.Select(section => section.View).SequenceEqual(expectedOrder), label + " section mask/order");
+                foreach (var section in actual.Sections)
+                {
+                    var expected = section.View == InspectionStatViews.PartSummary
+                        ? new[] { FrozenStatCatalog.PartSummary(current, other, slots) }
+                        : section.View == InspectionStatViews.PartSpecific
+                            ? FrozenStatCatalog.PartSpecific(current, other, slots)
+                            : FrozenStatCatalog.PartEffects(current, other, slots);
+                    CompareGroupTrees(trace, section.Groups, expected, label + "/" + section.View, units, a, b);
+                }
+            }
+
+            var warningA = new SetupWarning("Repeated test warning", "Current detail.", "Current advice.");
+            var warningB = new SetupWarning("Repeated test warning", "Planned detail.", "Planned advice.", true);
+            current.warnings.Add(warningA);
+            current.warnings.Add(warningA);
+            proposed.warnings.Add(warningB);
+            try
+            {
+                Compare("selected mixed hardware with duplicate category and warning", proposed, cart, categories);
+                Compare("selected effects without component group", proposed, InspectionStatViews.PartEffects, categories);
+                Compare("selected current-only part and help", null, InspectionStatViews.PartSpecific, headOnly);
+                Compare("selected current-only wide effects", null, InspectionStatViews.PartEffects, categories);
+                Compare("selected empty categories", proposed, cart, Array.Empty<PartCategory>());
+                Compare("selected unspecified categories", proposed, cart, null);
+            }
+            finally
+            {
+                current.warnings.Remove(warningA);
+                current.warnings.Remove(warningA);
+                proposed.warnings.Remove(warningB);
+            }
+
+            var wheel = current.source.components.Single(part => part.slot == nameof(PartCategory.Wheels)).condition.elements[0];
+            var tires = current.source.components.Single(part => part.slot == nameof(PartCategory.Tires)).condition;
+            var originalTires = tires.elements;
+            var originalSpeeds = current.gearRedlineMps;
+            int originalCorner = wheel.cylinder;
+
+            void CompareFailure(string label, InspectionStatViews view, Action frozen)
+            {
+                var expected = CaptureStatError(frozen);
+                var actual = CaptureStatError(() => InspectionStatPresentation.Capture(target, current, proposed,
+                    new InspectionStatRequest(view, headOnly)));
+                trace.Assert(expected != null && actual?.GetType() == expected.GetType() && actual.Message == expected.Message, label);
+            }
+
+            try
+            {
+                wheel.cylinder = -1;
+                current.warnings.Add(null);
+                CompareFailure("unselected malformed wheel still fails before malformed warning schema", cart,
+                    () => FrozenStatCatalog.PartEffects(current, proposed, headOnly));
+            }
+            finally
+            {
+                wheel.cylinder = originalCorner;
+                current.warnings.RemoveAt(current.warnings.Count - 1);
+            }
+
+            try
+            {
+                tires.elements = new EngineElement[] { new TireCondition() };
+                current.gearRedlineMps = null;
+                CompareFailure("effects retain malformed gearing precedence before unselected tires", cart,
+                    () => FrozenStatCatalog.PartEffects(current, proposed, headOnly));
+                CompareFailure("part-only request retains eager failure for an unselected mixed tire pack",
+                    InspectionStatViews.PartSpecific, () => FrozenStatCatalog.PartSpecific(current, proposed, headOnly));
+            }
+            finally
+            {
+                tires.elements = originalTires;
+                current.gearRedlineMps = originalSpeeds;
+            }
+        }
+
+        static Exception CaptureStatError(Action capture)
+        {
+            try { capture(); return null; }
+            catch (Exception error) { return error; }
         }
 
         static InspectionStatRow FindRow(InspectionStatPresentation p,string id)=>p.Sections.SelectMany(s=>s.Groups).SelectMany(FlattenRows).FirstOrDefault(r=>r.Id==id);
@@ -437,6 +537,18 @@ namespace DragLab.Runtime
             trace.Assert(emptyPhysical?.Stats?.Single().HasProposed == true && emptyPhysical.Stats.Single().Sections.Length == 2 &&
                 emptyPhysical.Stats.Single().Sections.SelectMany(section => section.Groups).SelectMany(FlattenRows).All(row => !row.Differs),
                 "Empty live cart retains a paired stat presentation with no affected parts or differences");
+
+            var storageLine = installRows.Single().Copy();
+            storageLine.install = false;
+            var storage = L1DQueryInvoke(owner, carId, CartQueryInput.Capture(new[] { storageLine }),
+                L1DQueryEmptyReservations(), CartQueryPurpose.PhysicalOnly, emptyComparison, ValuationPolicy.Defaults(),
+                new CartQueryClockInput(CartPreviewCharacterizationFixtures.FixedNowTicks), false, false, queryTrace,
+                "storage-only-cart-comparison").PhysicalResult;
+            trace.Assert(storage?.Success == true && storage.Stats?.Single().HasProposed == true &&
+                storage.Stats.Single().Sections.Select(section => section.View)
+                    .SequenceEqual(new[] { InspectionStatViews.PartSummary, InspectionStatViews.PartEffects }) &&
+                storage.Stats.Single().Sections.SelectMany(section => section.Groups).SelectMany(FlattenRows).All(row => !row.Differs),
+                "Buying to storage keeps a paired comparison with no inferred fitted-part category or difference");
 
             RunCartInspectionMemoChecks(trace, owner, car, wornHead, input, emptyComparison);
 

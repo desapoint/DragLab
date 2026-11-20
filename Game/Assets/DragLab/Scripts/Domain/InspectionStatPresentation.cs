@@ -78,13 +78,28 @@ namespace DragLab.Domain
             {
                 DrivingInspection = proposedDriving.Inspection, DrivingPending = proposedDriving.Pending, DrivingError = proposedDriving.Error
             };
-            var groups = (views & (InspectionStatViews.Full | InspectionStatViews.PartEffects)) == 0
-                ? null : NativeStatCatalog.Groups(current, proposed);
+            bool full = (views & InspectionStatViews.Full) != 0;
+            bool effects = (views & InspectionStatViews.PartEffects) != 0;
+            bool partSpecific = (views & InspectionStatViews.PartSpecific) != 0;
+            bool selectComponents = !full && (effects || partSpecific) &&
+                NativeStatCatalog.CanSelectComponents(currentSnapshot) &&
+                NativeStatCatalog.CanSelectComponents(proposedSnapshot);
+
+            IReadOnlyList<NativeStatGroup> groups = null;
+            if (full || effects)
+            {
+                Func<NativeStatGroup> selectedComponents = partSpecific
+                    ? () => NativeStatCatalog.Components(currentSnapshot, proposedSnapshot, categories)
+                    : null;
+                groups = selectComponents
+                    ? NativeStatCatalog.Groups(current, proposed, selectedComponents)
+                    : NativeStatCatalog.Groups(current, proposed);
+            }
             NativeStatGroup performance = null;
             bool drivingChanged = currentSnapshot.DrivingInspection != null || proposedSnapshot?.DrivingInspection != null;
             if (drivingChanged && (views & (InspectionStatViews.Full | InspectionStatViews.Performance)) != 0)
                 performance = NativeStatCatalog.Performance(currentSnapshot.Driving, proposedSnapshot?.Driving);
-            if ((views & InspectionStatViews.Full) != 0)
+            if (full)
                 selected.Add(Section(InspectionStatViews.Full,
                     performance == null ? groups : groups.Select(group => group.Id == "Performance" ? performance : group),
                     currentSnapshot, proposedSnapshot));
@@ -92,13 +107,16 @@ namespace DragLab.Domain
                 selected.Add(Section(InspectionStatViews.TuningSummary, new[] { NativeStatCatalog.TuningSummary() }, currentSnapshot, proposedSnapshot));
             if ((views & InspectionStatViews.PartSummary) != 0)
                 selected.Add(Section(InspectionStatViews.PartSummary, new[] { NativeStatCatalog.PartSummary(current, proposed, categories) }, currentSnapshot, proposedSnapshot));
-            if ((views & InspectionStatViews.PartSpecific) != 0)
+            if (partSpecific)
             {
-                var specific = groups == null ? NativeStatCatalog.PartSpecific(current, proposed, categories)
-                    : NativeStatCatalog.PartSpecificFromComponents(groups.Single(group => group.Id == "Components"), categories);
+                var components = groups?.Single(group => group.Id == "Components");
+                if (components == null && selectComponents)
+                    components = NativeStatCatalog.Components(currentSnapshot, proposedSnapshot, categories);
+                var specific = components == null ? NativeStatCatalog.PartSpecific(current, proposed, categories)
+                    : NativeStatCatalog.PartSpecificFromComponents(components, categories);
                 selected.Add(Section(InspectionStatViews.PartSpecific, specific, currentSnapshot, proposedSnapshot));
             }
-            if ((views & InspectionStatViews.PartEffects) != 0)
+            if (effects)
                 selected.Add(Section(InspectionStatViews.PartEffects, NativeStatCatalog.PartEffectsFromGroups(current, groups, categories), currentSnapshot, proposedSnapshot));
             if ((views & InspectionStatViews.Performance) != 0)
             {
