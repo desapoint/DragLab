@@ -40,7 +40,13 @@ namespace DragLab.Domain.Mechanics
         }
         internal static bool Matches(PlayerProfile p,string carId,CartQueryInput input)
             =>Active(p)&&SameCart(p,carId,input);
-        static bool Same(MechanicalCatalog c,string a,string b)=>a==b||PartsMarket.ProductKey(c.Find(a))==PartsMarket.ProductKey(c.Find(b));
+        static bool SameProduct(PartProductValue first, PartProductValue second)
+        {
+            if (first == null || second == null) return first == second;
+            if (!first.TryProductEquivalent(second, out var same))
+                throw new InvalidOperationException("Unsupported part product facts in reservation.");
+            return same;
+        }
         public static int Held(PlayerProfile p,PartDefinition d,bool currentOnly=false)
         {if(!Active(p))return 0;var stock=PartsMarket.Stock(p,d);return p.inventory.cart.supply.Where(s=>(!currentOnly||s.generation==p.inventory.market.generation)&&(s.definitionId==d.id||stock!=null&&stock.definitions.Contains(s.definitionId))).Sum(s=>s.units);}
         internal static int Held(PlayerProfile p,PartDefinition d,bool currentOnly,NewPartStock resolvedStock)
@@ -50,15 +56,56 @@ namespace DragLab.Domain.Mechanics
         {
             var lines=rows.Select(l=>l.Copy()).ToList();var old=p.inventory.cart;
             if(lines.Count==0){Clear(p);return;}
-            if(old!=null&&old.carId==carId&&Lines(old.lines)==Lines(lines))return;
+            if(SameCart(p,carId,CartQueryInput.Capture(lines)))return;
             var car=p.cars.Find(c=>c.instanceId==carId);if(car==null){Clear(p);return;}
             bool retain=Active(p)&&old.carId==carId;
             var next=new CartReservationState{carId=carId,createdRun=p.vehicleStock.completedRuns,expiresRun=checked(p.vehicleStock.completedRuns+LifetimeRaces),generation=p.inventory.market.generation,lines=lines};
-            var requirements=lines.Where(l=>l.action==CartAction.NewSet||l.action==CartAction.NewUnits).GroupBy(l=>PartsMarket.ProductKey(p.catalog.Find(l.definitionId)),StringComparer.Ordinal);
-            foreach(var group in requirements){var d=p.catalog.Find(group.First().definitionId);int needed=group.Sum(l=>checked(l.quantity*(l.action==CartAction.NewUnits?1:InventoryUnits.Count(p,car,p.catalog.Find(l.definitionId)))));int heldCurrent=0;
-                if(retain)foreach(var prior in old.supply.Where(s=>Same(p.catalog,s.definitionId,d.id)).OrderBy(s=>s.generation)){int take=Math.Min(needed,prior.units);if(take>0){next.supply.Add(new ReservedPartSupply{definitionId=d.id,units=take,generation=prior.generation});needed-=take;if(prior.generation==p.inventory.market.generation)heldCurrent+=take;}}
-                var stock=PartsMarket.Stock(p,d);int available=stock==null?0:Math.Max(0,stock.units-heldCurrent);int fresh=Math.Min(needed,available);if(fresh>0)next.supply.Add(new ReservedPartSupply{definitionId=d.id,units=fresh,generation=p.inventory.market.generation});
+            var products = new Dictionary<string, PartProductValue>(StringComparer.Ordinal);
+            PartProductValue Product(string id)
+            {
+                if (id == null) return null;
+                if (!products.TryGetValue(id, out var value))
+                {
+                    var definition = p.catalog.Find(id);
+                    products[id] = value = definition == null ? null : PartProductValue.Capture(definition);
+                }
+                return value;
             }
+            var requirements = new List<(PartDefinition Definition, PartProductValue Product, int Needed)>();
+            foreach (var line in lines)
+            {
+                if (line.action != CartAction.NewSet && line.action != CartAction.NewUnits) continue;
+                var definition = p.catalog.Find(line.definitionId);
+                if (definition == null) throw new InvalidOperationException("Offer unavailable.");
+                var product = Product(definition.id);
+                int needed = checked(line.quantity * (line.action == CartAction.NewUnits ? 1 : InventoryUnits.Count(p, car, definition)));
+                int index = requirements.FindIndex(entry => SameProduct(entry.Product, product));
+                if (index < 0) requirements.Add((definition, product, needed));
+                else
+                {
+                    var existing = requirements[index];
+                    requirements[index] = (existing.Definition, existing.Product, checked(existing.Needed + needed));
+                }
+            }
+            using (var market = ScopedMarketReadSet.OpenBorrowed(p))
+                foreach (var group in requirements)
+                {
+                    var definition = group.Definition;
+                    int needed = group.Needed, heldCurrent = 0;
+                    if (retain)
+                        foreach (var prior in old.supply.Where(s => s.definitionId == definition.id ||
+                            SameProduct(Product(s.definitionId), group.Product)).OrderBy(s => s.generation))
+                        {
+                            int take = Math.Min(needed, prior.units);
+                            if (take <= 0) continue;
+                            next.supply.Add(new ReservedPartSupply { definitionId = definition.id, units = take, generation = prior.generation });
+                            needed -= take;
+                            if (prior.generation == p.inventory.market.generation) heldCurrent += take;
+                        }
+                    var stock = market.Stock(definition);
+                    int fresh = Math.Min(needed, Math.Max(0, stock.Units - heldCurrent));
+                    if (fresh > 0) next.supply.Add(new ReservedPartSupply { definitionId = definition.id, units = fresh, generation = p.inventory.market.generation });
+                }
             p.inventory.cart=next;ReleaseOldUsed(p,old,new HashSet<string>(lines.Where(l=>l.action==CartAction.BuyUsed).Select(l=>l.assetId)));
         }
         static void ReleaseOldUsed(PlayerProfile p,CartReservationState old,HashSet<string> keep)

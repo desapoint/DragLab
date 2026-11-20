@@ -29,9 +29,14 @@ namespace DragLab.Domain.Mechanics
         internal static string ValidateForQuoteTyped(PlayerProfile profile,
             ICartCatalogRead explicitCatalog,ICartCatalogRead profileCatalog,
             ReservedBuildContext reservations)
+            =>ValidateForQuoteTyped(profile,explicitCatalog,profileCatalog,reservations,null);
+
+        internal static string ValidateForQuoteTyped(PlayerProfile profile,
+            ICartCatalogRead explicitCatalog,ICartCatalogRead profileCatalog,
+            ReservedBuildContext reservations,CartQueryOperationScope trustedScope)
             =>ValidateForQuoteCore(profile,explicitCatalog,profileCatalog,
                 p=>GarageBusiness.ValidateForQuery(p,reservations),
-                (p,reader)=>VehicleListings.ValidateForQuery(p,reader),
+                (p,reader)=>VehicleListings.ValidateForQuery(p,explicitCatalog,profileCatalog,trustedScope),
                 OrderedCartQueryProjection.ValidatePartForQuery,
                 OrderedCartQueryProjection.ReadQueryTires);
         private static string ValidateForQuoteCore(PlayerProfile profile,

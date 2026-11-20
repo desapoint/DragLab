@@ -129,10 +129,19 @@ namespace DragLab.Domain.Mechanics
             internal LookupScope(MechanicalCatalog catalog){owner=catalog;}
             internal PartDefinition FindDefinition(string id,out bool found,out int position,out int identityGroup)
             {
-                Check();position=-1;identityGroup=-1;
+                var value=LookupDefinition(id,out found);
+                position=-1;identityGroup=-1;
+                return Group(value,out position,out identityGroup);
+            }
+            // Value-only consumers should not pay the first-reference/group scan used by
+            // product projections. Keep the same borrowed index and private repair path.
+            internal PartDefinition FindDefinitionValue(string id)=>LookupDefinition(id,out _);
+            PartDefinition LookupDefinition(string id,out bool found)
+            {
+                Check();
                 if(id==null){found=false;return null;}
                 Initialize();
-                if(startsAuthoring){var authored=startingParts.Find(p=>p.id==id);found=authored!=null;return Group(authored, out position,out identityGroup);}
+                if(startsAuthoring){var authored=startingParts.Find(p=>p.id==id);found=authored!=null;return authored;}
                 var index=shadow;
                 if(index==null)
                 {
@@ -142,10 +151,10 @@ namespace DragLab.Domain.Mechanics
                 }
                 IndexedPart part=default(IndexedPart);
                 if(index.TryGetValue(id,out part)&&part.position<startingParts.Count&&ReferenceEquals(startingParts[part.position],part.value)&&part.value.id==id)
-                {found=true;return Group(part.value,out position,out identityGroup);}
+                {found=true;return part.value;}
                 var fallback=startingParts.Find(p=>p.id==id);
                 if(fallback!=null||part.value!=null)shadow=RebuildPrivate();
-                found=fallback!=null;return Group(fallback,out position,out identityGroup);
+                found=fallback!=null;return fallback;
             }
             void Initialize()
             {
@@ -290,6 +299,9 @@ namespace DragLab.Domain.Mechanics
             return !DriveBranch(category)||spec.drive==DriveType.AWD||category==PartCategory.FrontAxle&&spec.drive==DriveType.FWD||category==PartCategory.RearAxle&&spec.drive==DriveType.RWD;
         }
         public bool Fits(VehicleSpec spec, PartDefinition part)=>FitsDetached(spec,part);
+        // The catalogue owns its authored specs. A scalar fitment read can use
+        // the private value directly while Spec still returns an independent copy.
+        internal bool FitsAuthoredModel(string model, PartDefinition part) => FitsDetached(specs[model], part);
         // Shared pure predicate: also safe to evaluate on detached authored snapshots.
         internal static bool FitsDetached(VehicleSpec spec, PartDefinition part)
         {

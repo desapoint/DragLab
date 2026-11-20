@@ -27,14 +27,14 @@ namespace DragLab.Domain.Mechanics
             var part=catalog.FindDefinition(definitionId);
             if(part==null||!PartsMarket.FitsAny(state,part)||state.Reputation<part.reputationRequired)
                 throw new InvalidOperationException("Part offer requires REP "+(part==null?0:part.reputationRequired)+"; no preceding rank purchase is required.");
-            if(install&&!catalog.Fits(catalog.Spec(car.VehicleId),part))throw new InvalidOperationException("Incompatible purchase for selected vehicle.");
+            if(install&&!catalog.FitsModel(car.VehicleId,part))throw new InvalidOperationException("Incompatible purchase for selected vehicle.");
             int count=PartsMarket.Count(state,car,part);
             var quote=state.Supply.Quote(part,count,false);
             int price=quote.Cost;
             if(price<0||state.Cash<price)throw new InvalidOperationException("Insufficient cash.");
             var allocated=state.Identities.Allocate("part",rowIndex,quantityOrdinal,"part");
             var item=new PartInstance{instanceId=allocated.DomainFieldValue,definitionId=part.id};
-            var memberSpec=catalog.Fits(catalog.Spec(car.VehicleId),part)?InventoryUnits.Spec(state,car,part):PartsMarket.Reference(state,part);
+            var memberSpec=catalog.FitsModel(car.VehicleId,part)?InventoryUnits.Spec(state,car,part):PartsMarket.Reference(state,part);
             bool membersUninitialized=item.condition.elements==null||item.condition.elements.Length==0;
             EngineElements.Ensure(memberSpec,part,item);
             if(membersUninitialized&&state.MemberPolicy==PartMoveMemberPolicy.ProjectionRequireExisting&&item.condition.elements!=null)

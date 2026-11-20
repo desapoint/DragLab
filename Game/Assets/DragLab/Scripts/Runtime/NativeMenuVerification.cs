@@ -315,7 +315,11 @@ namespace DragLab.Runtime
         IEnumerator Key(WindowsKeyboardProbe input, ushort key)
         { input.Key(key, true); yield return null; yield return new WaitForSecondsRealtime(.08f); input.Key(key, false); yield return null; yield return new WaitForSecondsRealtime(.2f); }
         IEnumerator Click(WindowsKeyboardProbe input, string id)
-        { return Click(input,shell.Root.Q(id)); }
+        {
+            var target = shell.Root.Q(id);
+            if (target == null) throw new InvalidOperationException("Native click target is missing: " + id);
+            yield return Click(input, target);
+        }
         IEnumerator Click(WindowsKeyboardProbe input, VisualElement target)
         {
             if(target==null)throw new InvalidOperationException("Native click target is missing.");

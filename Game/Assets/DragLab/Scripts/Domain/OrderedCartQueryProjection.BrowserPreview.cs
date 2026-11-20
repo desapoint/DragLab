@@ -297,7 +297,7 @@ namespace DragLab.Domain.Mechanics
 
         internal static BrowserOfferPreview EvaluateBrowserOffer(PlayerProfile owner, BrowserPreviewReference browser,
             string definitionId, string assetId = null, bool unit = false, BrowserPosition? position = null,
-            bool includeStats = false)
+            bool includeStats = false, bool includeInspection = true)
         {
             using (var scope = new CartQueryOperationScope(owner))
             {
@@ -311,7 +311,7 @@ namespace DragLab.Domain.Mechanics
                     && (unit ? actualUnit == null : actualPart == null))
                     return new BrowserOfferPreview("Unavailable", "Part no longer exists.");
                 return EvaluateBrowserOffer(owner, browser, catalog, definition, actualPart, actualUnit,
-                    position, includeStats, null, null);
+                    position, includeStats, null, null, includeInspection: includeInspection);
             }
         }
 
@@ -367,7 +367,7 @@ namespace DragLab.Domain.Mechanics
         static BrowserOfferPreview EvaluateBrowserOffer(PlayerProfile owner, BrowserPreviewReference browser,
             ICartCatalogRead catalog, PartDefinition definition, PartInstance actualPart, LooseEngineElement unit,
             BrowserPosition? position, bool includeStats, int? price, Func<CarInspection> secondary,
-            CartApplyWorkingSet secondaryState = null)
+            CartApplyWorkingSet secondaryState = null, bool includeInspection = true)
         {
             var classification = ClassifyBrowserOffer(browser, catalog, definition, out var structural);
             if (!classification.RequiresEstimate)
@@ -468,7 +468,7 @@ namespace DragLab.Domain.Mechanics
                 stats = InspectionStatPresentation.Capture(browser.TargetCarId, referenceInspection, proposed, request);
             }
             return new BrowserOfferPreview(compatibility, reason, matching, position, change,
-                CartInspectionSnapshot.Capture(proposed), stats, price, secondaryFailure, secondaryQuote);
+                includeInspection ? CartInspectionSnapshot.Capture(proposed) : null, stats, price, secondaryFailure, secondaryQuote);
         }
 
         static void RequireBrowserBaseFit(ICartCatalogRead catalog, BrowserBuild build, PartDefinition definition)

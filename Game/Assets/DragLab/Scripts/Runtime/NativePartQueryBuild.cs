@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using DragLab.Domain;
 
 namespace DragLab.Runtime
 {
@@ -39,7 +40,7 @@ namespace DragLab.Runtime
             phase=source.Entries.Count==0?Phase.Complete:Phase.Filter;
         }
 
-        internal bool Advance(int itemCap,double softMilliseconds)
+        internal bool Advance(PlayerProfile owner,int itemCap,double softMilliseconds)
         {
             if(Complete)return true;if(itemCap<1)itemCap=1;
             long start=Stopwatch.GetTimestamp();int done=0;LastStepItems=0;
@@ -59,8 +60,9 @@ namespace DragLab.Runtime
                     case Phase.Evaluate:
                     {
                         long itemStart=Stopwatch.GetTimestamp();
-                        var entry=candidates[index++];
-                        if(!entry.Ready&&!model.Restore(entry))model.Evaluate(entry);
+                        var entry=candidates[index];
+                        if(!entry.Ready&&!model.Restore(entry))model.Evaluate(owner,entry,includeDetails:false);
+                        index++;
                         EvaluationMilliseconds+=Elapsed(itemStart);ItemsVisited++;done++;LastStepItems++;
                         if(index>=candidates.Count){index=0;phase=Phase.FinalFilter;}
                         break;

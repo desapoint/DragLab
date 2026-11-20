@@ -33,15 +33,17 @@ namespace DragLab.Domain.Mechanics
         readonly Tune tune;
         readonly string paint;
         readonly PartInstance[] parts;
+        readonly (string Slot, string PartId)[] bindings;
 
         ReservedBuildValues(FuelState fuelValue, FluidState fluidValue, Tune tuneValue,
-            string paintValue, PartInstance[] partValues)
+            string paintValue, PartInstance[] partValues, (string Slot, string PartId)[] bindingValues = null)
         {
             fuel = fuelValue == null ? null : fuelValue.Copy();
             fluids = fluidValue == null ? null : fluidValue.Copy();
             tune = tuneValue == null ? null : tuneValue.Copy();
             paint = paintValue;
             parts = CopyParts(partValues);
+            bindings = bindingValues;
         }
 
         internal static ReservedBuildValues FromSnapshot(ReservedBuildSnapshot snapshot)
@@ -61,11 +63,49 @@ namespace DragLab.Domain.Mechanics
         internal static ReservedBuildValues Capture(PlayerProfile owner, OwnedCar car)
         { return CaptureCreated(owner, car); }
 
+        internal static ReservedBuildValues CaptureInspection(PlayerProfile owner, OwnedCar car)
+        {
+            var slots = car.installed.slots;
+            var capturedParts = slots.Select(slot => owner.parts.Find(part => part.instanceId == slot.partInstanceId)).ToArray();
+            return new ReservedBuildValues(car.fuel, car.fluids, car.tune, car.paintHex, capturedParts,
+                slots.Select(slot => (slot.slot, slot.partInstanceId)).ToArray());
+        }
+
+        internal bool MatchesInspection(PlayerProfile owner, OwnedCar car)
+        {
+            if (!FuelSame(fuel, car.fuel, true) || !FluidsSame(fluids, car.fluids, true) ||
+                !TuneSame(tune, car.tune, true) || !StringSame(paint, car.paintHex) ||
+                car.installed?.slots == null || bindings == null || bindings.Length != car.installed.slots.Count) return false;
+            for (int i = 0; i < bindings.Length; i++)
+            {
+                var live = car.installed.slots[i];
+                if (live == null || bindings[i] != (live.slot, live.partInstanceId)) return false;
+            }
+            for (int i = 0; i < parts.Length; i++)
+            {
+                var captured = parts[i];
+                if (captured == null || !PartSame(captured, owner.parts.Find(part => part.instanceId == captured.instanceId), true)) return false;
+            }
+            return true;
+        }
+
+        internal static bool SameTuneValues(Tune a, Tune b) => TuneSame(a, b, true);
+
         internal FuelState FuelCopy() { return fuel == null ? null : fuel.Copy(); }
         internal FluidState FluidsCopy() { return fluids == null ? null : fluids.Copy(); }
         internal Tune TuneCopy() { return tune == null ? null : tune.Copy(); }
         internal string Paint { get { return paint; } }
         internal PartInstance[] PartsCopy() { return CopyParts(parts); }
+        internal IEnumerable<string> DefinitionIds()
+        {
+            foreach (var part in parts)
+            {
+                if (part == null) continue;
+                yield return part.definitionId;
+                if (part.condition?.elements == null) continue;
+                foreach (var unit in part.condition.elements) yield return unit?.definitionId;
+            }
+        }
 
         internal bool MatchesCurrent(ReservedBuildValues current, ReservedBuildComparisonMode mode)
         {
@@ -205,6 +245,8 @@ namespace DragLab.Domain.Mechanics
             if(a==null||b==null)return a==b;if(a.Length!=b.Length)return false;if(x&&ReferenceEquals(a,b))return true;
             for(int i=0;i<a.Length;i++)if(!PartSame(a[i],b[i],x))return false;return true;
         }
+        internal static bool SamePartValues(PartInstance a, PartInstance b) => PartSame(a, b, true);
+
         static bool PartSame(PartInstance a, PartInstance b, bool x)
         {
             if(a==null||b==null)return a==b;if(x&&ReferenceEquals(a,b))return true;

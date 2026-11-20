@@ -12,8 +12,13 @@ namespace DragLab.Runtime
     internal sealed partial class NativeMenuShell
     {
         bool cartPageOpen;
-        string cartPageKey,cartPageOwner,cartPageRequestedOwner;
-        PlayerProfile cartPageProfile;
+        string cartPageOwner,cartPageRequestedOwner;
+        CartRowsSnapshot cartPageKey;
+        CartInspectionRequest pendingCartInspection;
+        PrototypeGame.CartPreviewSources cartPageSources;
+        long cartPageRevision;
+        int cartPageCash;
+        (SpeedUnit Speed, PressureUnit Pressure, TorqueUnit Torque) cartPageUnits;
         VisualElement cartPage,cartRows,cartPreview;
         ScrollView cartScroll,cartPreviewScroll;
         Label cartError,cartEmpty;
@@ -73,10 +78,12 @@ namespace DragLab.Runtime
         }
         void OpenNativeCart()
         {
+            using var cartTiming = FramePacingProbe.Measure(FramePacingProbe.NativeCartSlot);
             if(ModalOpen)CloseDialog();game.PrepareNativeCart();if(cartPageOwner!=game.Profile.SelectedCar?.instanceId)cartReceipt=null;cartPageOwner=game.Profile.SelectedCar?.instanceId;cartPageOpen=true;RefreshNativeCart("Parts");partsPage.AddToClassList("hidden");
         }
         void BackFromNativeCart()
         {
+            CancelPendingCartInspection();
             cartPageOpen=false;cartPage.AddToClassList("hidden");RefreshParts("Parts");
         }
         void EditCartPurchase(PartCartLine line)
@@ -86,22 +93,67 @@ namespace DragLab.Runtime
             if(line.action==CartAction.BuyUsed&&stock==null){cartError.text="Used stock unavailable.";return;}
             OpenPartPurchase(new NativePartEntry{Id=stock==null?"new:"+d.id:"used:"+stock.Id,Source=stock==null?"New":"Used",Definition=d,AssetId=stock?.Id,Part=stock?.part,Unit=stock?.unit,Price=stock==null?InventoryPricing.NewSet(d):game.NativeUsedPrice(stock)},line);
         }
-        void RefreshNativeCart(string route)
+        void RefreshNativeCart(string route, CartDisplayQuote refreshedQuote=null)
         {
+            using var cartTiming = FramePacingProbe.Measure(FramePacingProbe.NativeCartSlot);
+            PlayerProfile p;OwnedCar car;var units=default(UnitPreferences);var displayUnits=default((SpeedUnit Speed, PressureUnit Pressure, TorqueUnit Torque));
+            bool current;
+            using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.SourceFreshness))
+            {
             if(route=="Parts"&&cartPageRequestedOwner!=null){cartPageOwner=cartPageRequestedOwner;cartPageOpen=cartPageOwner==game.Profile.SelectedCar?.instanceId;cartPageRequestedOwner=null;}
             else if(route!="Garage"&&route!="Parts")cartPageRequestedOwner=null;
             if(route!="Parts"&&route!="Settings")cartPageOpen=false;
             if(cartPageOpen&&cartPageOwner!=game.Profile.SelectedCar?.instanceId)cartPageOpen=false;
-            cartPage.EnableInClassList("hidden",route!="Parts"||!cartPageOpen);if(route!="Parts"||!cartPageOpen)return;
-            game.PrepareNativeCart();var p=game.Profile;var car=p.SelectedCar;
-            string key=p.revision+"/"+car?.instanceId+"/"+p.cash+"/"+JsonUtility.ToJson(SharedUnitSettings.Current)+"/"+JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});
-            if(cartPageProfile==p&&cartPageKey==key)return;cartPageProfile=p;cartPageKey=key;
-            var offset=cartScroll.scrollOffset;var previewOffset=cartPreviewScroll.scrollOffset;
-            foreach(var s in cartPageSurfaces)surfaces.Remove(s);cartPageSurfaces.Clear();cartRows.Clear();cartPreview.Clear();
-            string problem=null;int total=0;long purchases=0,credits=0;
-            try{total=game.NativeCartTotal();}catch(Exception e){problem=e.Message;}
-            foreach(var line in game.CartLines.ToArray()){
-                string id=NativeCartRowKey(line);var d=p.catalog.Find(line.definitionId);int? amount=null;try{amount=game.NativeCartLinePrice(line);if(amount>=0)purchases+=amount.Value;else credits-=amount.Value;}catch(Exception e){problem=problem??e.Message;}
+            cartPage.EnableInClassList("hidden",route!="Parts"||!cartPageOpen);
+            if(route!="Parts"||!cartPageOpen)
+            {
+                CancelPendingCartInspection();
+                return;
+            }
+            game.PrepareNativeCart();p=game.Profile;car=p.SelectedCar;units=SharedUnitSettings.Current;
+            displayUnits=(units.speed,units.pressure,units.torque);
+            current=cartPageRevision==p.revision&&cartPageCash==p.cash&&cartPageUnits.Equals(displayUnits)&&
+                cartPageKey?.MatchesRows(game.CartLines)==true&&cartPageSources?.Matches(p)==true;
+            }
+            if(current)
+            {
+                PublishPendingCartInspection(car, units);
+                return;
+            }
+            PartCartLine[] lines;CartRowsSnapshot key;CartQueryInput input;var offset=Vector2.zero;var previewOffset=Vector2.zero;
+            using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.SourceCapture))
+            {
+            lines = game.CartLines.ToArray();
+            key = CartRowsSnapshot.Capture(lines);
+            cartPageRevision = p.revision;
+            cartPageCash = p.cash;
+            cartPageUnits = displayUnits;
+            cartPageKey = key;
+            cartPageSources = new PrototypeGame.CartPreviewSources(p, car, lines);
+            offset=cartScroll.scrollOffset;
+            previewOffset=pendingCartInspection?.ScrollOffset ?? cartPreviewScroll.scrollOffset;
+            pendingCartInspection=null;
+            }
+            using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.RowAndFooterUi))
+            {
+                foreach (var surface in cartPageSurfaces) surfaces.Remove(surface);
+                cartPageSurfaces.Clear();
+                cartRows.Clear();
+                cartPreview.Clear();
+            }
+            using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.SourceCapture))
+                input = CartQueryInput.Capture(lines);
+            var quote=refreshedQuote ?? PriceNativeCart(car,input,lines);
+            string problem=quote.TotalError ?? quote.RowError;
+            int total=quote.Total;
+            using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.RowAndFooterUi))
+            {
+            long purchases=0,credits=0;
+            for (int index = 0; index < lines.Length; index++) {
+                var line = lines[index];
+                string id=NativeCartRowKey(line);var d=p.catalog.Find(line.definitionId);int? amount=quote.Prices[index];
+                if (amount >= 0) purchases += amount.Value;
+                else if (amount.HasValue) credits -= amount.Value;
                 var row=new VisualElement{name="cartRow:"+id};row.AddToClassList("cart-row");cartRows.Add(row);
                 var top=new VisualElement();top.AddToClassList("cart-row-heading");row.Add(top);var name=new Label(d?.name??line.assetId){enableRichText=false};name.AddToClassList("cart-row-name");top.Add(name);
                 var price=new Label(amount.HasValue?(amount.Value<0?"Receive ":"")+CartPaymentAmount(amount.Value):"Unavailable"){name="cartPrice:"+id};price.AddToClassList("cart-row-price");top.Add(price);
@@ -117,11 +169,16 @@ namespace DragLab.Runtime
                 var controls=new VisualElement();controls.AddToClassList("cart-row-controls");row.Add(controls);
                 if(buying){controls.Add(new Label(individual?"Units":setSize>1?"Sets":"Quantity"));var number=new FloatField{name="cartQuantity:"+id,isDelayed=true,formatString="0"};number.AddToClassList("setting-number");number.SetValueWithoutNotify(line.quantity);number.SetEnabled(fresh);controls.Add(number);
                     number.RegisterValueChangedCallback(e=>{float value=e.newValue;if(float.IsNaN(value)||float.IsInfinity(value)||value!=Mathf.Floor(value)||value<1||value>99){number.SetValueWithoutNotify(line.quantity);cartError.text="Enter a whole quantity from 1 to 99.";return;}
-                        if(!game.EditNativeCartPurchase(line,JsonUtility.ToJson(line),car.instanceId,individual,line.role,(int)value,line.install,line.positions)){number.SetValueWithoutNotify(line.quantity);cartError.text=game.NativeNotice;return;}partsStateKey=null;cartPageKey=null;});
+                        if(!game.EditNativeCartPurchase(line,key,car.instanceId,individual,line.role,(int)value,line.install,line.positions)){number.SetValueWithoutNotify(line.quantity);cartError.text=game.NativeNotice;return;}partsStateKey=null;cartPageKey=null;});
                     CartButton(controls,"cartEdit:"+id,"Edit",()=>EditCartPurchase(line)).Insert(1,new FilledMenuIcon("Pencil"));}
                 CartButton(controls,"cartRemove:"+id,"Remove",()=>{game.RemoveNativeCartLine(line);partsStateKey=null;cartPageKey=null;});
             }
-            var note=root.Q<Label>("cartDelivery");note.AddToClassList("hidden");if(game.CartCount>0)try{int delivery=PartCart.DeliveryFee(p,car.instanceId,game.CartLines);if(delivery>0){note.text="Express delivery included · "+DisplayUnits.Money(delivery)+" (5–10% on missing stock)";note.RemoveFromClassList("hidden");}}catch(InvalidOperationException){}
+            var note=root.Q<Label>("cartDelivery");note.AddToClassList("hidden");
+            if (quote.DeliveryFee > 0 && quote.DeliveryFee <= int.MaxValue)
+            {
+                note.text="Express delivery included · "+DisplayUnits.Money((int)quote.DeliveryFee)+" (5–10% on missing stock)";
+                note.RemoveFromClassList("hidden");
+            }
             if(game.CartCount>0)cartReceipt=null;
             cartEmpty.text=cartReceipt??"Your cart is empty. Browse the shop to buy parts, or open inventory to fit, move or sell your spares.";
             cartEmpty.EnableInClassList("hidden",game.CartCount>0);root.Q("cartBrowseActions").EnableInClassList("hidden",game.CartCount>0);cartClear.SetEnabled(game.CartCount>0);
@@ -130,27 +187,215 @@ namespace DragLab.Runtime
             root.Q<Label>("cartTotal").text=problem==null?CartPaymentAmount(total):"Unavailable";root.Q<Label>("cartBalance").text=problem==null?DisplayUnits.Money((long)p.cash-total):"—";
             var reservation=p.inventory.cart;if(reservation!=null&&reservation.carId==car?.instanceId){var status=new Label(CartReservations.Active(p)?(reservation.expiresRun==p.vehicleStock.completedRuns?"Stock reserved · until next race completes":"Stock reserved · "+(reservation.expiresRun-p.vehicleStock.completedRuns)+" races remaining"):"Reservation expired · review stock"){name="cartReservationStatus"};status.AddToClassList("cart-row-summary");cartRows.Insert(0,status);}
             cartError.text=problem??(total>p.cash?"Insufficient cash.":"");cartCheckout.SetEnabled(problem==null&&game.CartCount>0&&total<=p.cash);
-            cartWarnings.SetEnabled(car!=null);
-            if(car==null){cartCurrentWarnings=Array.Empty<SetupWarning>();cartPlannedWarnings=null;cartWarningUnavailable="No selected car";SetWarningButton(cartWarnings,cartCurrentWarnings);cartWarnings.tooltip=cartWarningUnavailable;}
-            if(car!=null){var model=new NativePartBrowser(p,game.CartLines,false,"Cart",game.NativeUsedPrice,game.NativeSalePrice,partPreviewCache);CartPreviewBuildCount++;
-                var currentWarnings=model.Current?.warnings.ToArray()??CurrentOwnedWarnings(car);var nextWarnings=model.Plan?.warnings.ToArray()??(game.CartCount==0?currentWarnings:null);
-                cartCurrentWarnings=currentWarnings;cartPlannedWarnings=nextWarnings;cartWarningUnavailable=nextWarnings==null?"Planned inspection unavailable · "+(model.PlanError??"Check the installation plan."):null;SetWarningButton(cartWarnings,nextWarnings??currentWarnings);
-                var combined=NativeWarningOverview.Combine(currentWarnings,nextWarnings,nextWarnings!=null);cartWarnings.Q<Label>().text="Warnings · "+combined.Length;
-                cartWarnings.tooltip=combined.Length==0?"No warnings reported":string.Join(" · ",combined.GroupBy(w=>w.State).Select(g=>g.Count()+" "+g.Key.ToLowerInvariant()));
-                if(model.Current!=null){var planned=model.Plan??(game.CartCount==0?model.Current:null);
-                    if(planned!=null){cartPreview.Add(new NativeDynoPanel(new[]{new NativeDynoSeries("Current","Current",model.Current,NativeDynoStyle.Primary),new NativeDynoSeries("Plan","Planned",planned,NativeDynoStyle.Alternative),new NativeDynoSeries("NoWear","No wear",OwnedHealthy(car),NativeDynoStyle.Reference)},SharedUnitSettings.Current.torque,"cartDyno"));
-                        var affected=Enum.GetValues(typeof(PartCategory)).Cast<PartCategory>().Where(c=>JsonUtility.ToJson(model.Current.source.components.FirstOrDefault(p=>p.slot==c.ToString()))!=JsonUtility.ToJson(planned.source.components.FirstOrDefault(p=>p.slot==c.ToString()))).ToArray();
-                        NativeStatsPanel stats=null;stats=new NativeStatsPanel(model.Current,SharedUnitSettings.Current,new[]{NativeStatCatalog.PartSummary(model.Current,planned,affected)},new Dictionary<string,bool>(),d=>OpenDialog(d.Label,d.InfoExplanation(stats.Current,stats.Proposed),new[]{new DialogAction("Close",CloseDialog)}),CartSurface,planned){name="cartQuickStats"};stats.AddToClassList("part-quick-stats");stats.Q<Button>("statsDifferencesOnly").name="cartQuickDifferences";cartPreview.Add(stats);
-                        if(!cartStatGroups.TryGetValue(car.instanceId,out var collapsed)){collapsed=new Dictionary<string,bool>();cartStatGroups[car.instanceId]=collapsed;}
-                        var groups=NativeStatCatalog.PartEffects(model.Current,planned,affected).Select(g=>new NativeStatGroup(g.Id,g.Title,g.Definitions.ToArray()){InitiallyCollapsed=true,Children=g.Children});
-                        NativeStatsPanel details=null;details=new NativeStatsPanel(model.Current,SharedUnitSettings.Current,groups,collapsed,d=>OpenDialog(d.Label,d.InfoExplanation(details.Current,details.Proposed),new[]{new DialogAction("Close",CloseDialog)}),CartSurface,planned,cartStatDifferences.TryGetValue(car.instanceId,out bool only)&&only){name="cartStats"};
-                        details.AddToClassList("cart-detailed-stats");details.Q<Button>("statsDifferencesOnly").name="cartDifferencesOnly";
-                        details.DifferencesOnlyChanged=value=>cartStatDifferences[car.instanceId]=value;details.GroupOpened=_=>ExcludeTabTraversal();cartPreview.Add(details);
-                        if(affected.Length>0){NativeStatsPanel specific=null;specific=new NativeStatsPanel(model.Current,SharedUnitSettings.Current,NativeStatCatalog.PartSpecific(model.Current,planned,affected),collapsed,d=>OpenDialog(d.Label,d.InfoExplanation(specific.Current,specific.Proposed),new[]{new DialogAction("Close",CloseDialog)}),CartSurface,planned,details.DifferencesOnly){name="cartSpecificStats"};specific.Q<Button>("statsDifferencesOnly").AddToClassList("hidden");specific.DifferencesOnlyChanged=value=>{if(details.DifferencesOnly!=value)details.SetDifferencesOnly(value);};details.DifferencesOnlyChanged=value=>{cartStatDifferences[car.instanceId]=value;if(specific.DifferencesOnly!=value)specific.SetDifferencesOnly(value);};cartPreview.Insert(1,specific);}
-                    }else cartPreview.Add(new Label(model.PlanError??"Preview unavailable."){enableRichText=false});
-                }else cartPreview.Add(new Label("Engine preview unavailable."));
+            cartWarnings.SetEnabled(false);
             }
-            ExcludeTabTraversal();cartScroll.schedule.Execute(()=>cartScroll.scrollOffset=offset);cartPreviewScroll.schedule.Execute(()=>cartPreviewScroll.scrollOffset=previewOffset);
+            using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewUi))
+            {
+                cartCurrentWarnings=Array.Empty<SetupWarning>();
+                cartPlannedWarnings=null;
+                cartWarningUnavailable=car==null?"No selected car":"Calculating cart preview…";
+                SetWarningButton(cartWarnings,cartCurrentWarnings);
+                cartWarnings.tooltip=cartWarningUnavailable;
+                if (car!=null)
+                {
+                    cartWarnings.Q<Label>().text="Warnings · …";
+                    cartPreview.Add(new Label(cartWarningUnavailable) { name="cartPreviewPending" });
+                    pendingCartInspection=new CartInspectionRequest(input,quote,previewOffset,Time.frameCount);
+                }
+            }
+            ExcludeTabTraversal();
+            cartScroll.schedule.Execute(()=>cartScroll.scrollOffset=offset);
         }
+
+        CartDisplayQuote PriceNativeCart(OwnedCar car, CartQueryInput input, IReadOnlyList<PartCartLine> lines)
+        {
+            CartQueryTotalResult total;
+            using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.Total))
+                total=lines.Count==0?null:game.QueryCartTotal(car.instanceId,input);
+            using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.FeeAndRowPrices))
+            {
+                CartQueryFeeResult fallbackFee=null;
+                long deliveryFee=0;
+                if(total?.Success==true)
+                {
+                    foreach(var purchase in total.PurchaseRows)deliveryFee+=purchase.Fee;
+                }
+                else if(lines.Count!=0)
+                {
+                    fallbackFee=game.QueryCartFee(car.instanceId,input);
+                    if(fallbackFee?.Success==true)deliveryFee=fallbackFee.DeliveryFee;
+                }
+                var prices=game.NativeCartRowPrices(lines,total,fallbackFee,out var rowError);
+                return new CartDisplayQuote(total?.Success!=false,total?.Total??0,total?.ErrorMessage,rowError,deliveryFee,prices);
+            }
+        }
+
+        sealed class CartDisplayQuote
+        {
+            internal readonly bool PreviewPlan;
+            internal readonly int Total;
+            internal readonly string TotalError,RowError;
+            internal readonly long DeliveryFee;
+            internal readonly int?[] Prices;
+
+            internal CartDisplayQuote(bool previewPlan,int total,string totalError,string rowError,long deliveryFee,int?[] prices)
+            {
+                PreviewPlan=previewPlan;
+                Total=total;
+                TotalError=totalError;
+                RowError=rowError;
+                DeliveryFee=deliveryFee;
+                Prices=prices;
+            }
+
+            internal bool Matches(CartDisplayQuote other) => PreviewPlan==other.PreviewPlan&&Total==other.Total&&
+                TotalError==other.TotalError&&RowError==other.RowError&&DeliveryFee==other.DeliveryFee&&
+                Prices.SequenceEqual(other.Prices);
+        }
+
+        sealed class CartInspectionRequest
+        {
+            internal readonly CartQueryInput Input;
+            internal readonly CartDisplayQuote Quote;
+            internal readonly Vector2 ScrollOffset;
+            internal readonly int IssuedFrame;
+
+            internal CartInspectionRequest(CartQueryInput input, CartDisplayQuote quote, Vector2 scrollOffset, int issuedFrame)
+            {
+                Input=input;
+                Quote=quote;
+                ScrollOffset=scrollOffset;
+                IssuedFrame=issuedFrame;
+            }
+        }
+
+        void CancelPendingCartInspection()
+        {
+            if(pendingCartInspection==null)return;
+            pendingCartInspection=null;
+            cartPageKey=null;
+        }
+
+        // Called only after the complete cart and owner fence was compared in
+        // this frame. Retain no profile, catalog reader or mutable cart row.
+        void PublishPendingCartInspection(OwnedCar car, UnitPreferences units)
+        {
+            var request=pendingCartInspection;
+            if(request==null||request.IssuedFrame==Time.frameCount||ModalOpen)return;
+            if(request.Input.Count!=0)
+            {
+                // Quotes reach beyond the physical build inputs, including ordered
+                // stock aliases and the whole-owner sale validator.
+                var currentQuote=PriceNativeCart(car,request.Input,game.CartLines);
+                if(!request.Quote.Matches(currentQuote))
+                {
+                    cartPageKey=null;
+                    RefreshNativeCart("Parts",currentQuote);
+                    return;
+                }
+            }
+            var key=cartPageKey;
+            pendingCartInspection=null;
+            using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewUi))
+            {
+                cartPreview.Clear();
+                cartWarnings.SetEnabled(true);
+            }
+            RenderCartInspection(car,request,units);
+            ExcludeTabTraversal();
+            cartPreviewScroll.schedule.Execute(()=>
+            {
+                if(cartPageOpen&&ReferenceEquals(cartPageKey,key))cartPreviewScroll.scrollOffset=request.ScrollOffset;
+            });
+        }
+
+        void RenderCartInspection(OwnedCar car, CartInspectionRequest request, UnitPreferences units)
+        {
+            CartPreviewBuildCount++;
+            string carId = car.instanceId;
+            var input=request.Input;
+            if (string.IsNullOrEmpty(car.engineAssemblyId))
+            {
+                using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewUi))
+                {
+                cartCurrentWarnings = CurrentOwnedWarnings(car);
+                cartPlannedWarnings = input.Count == 0 ? cartCurrentWarnings : null;
+                cartWarningUnavailable = input.Count == 0 ? null : "Planned inspection unavailable · " +
+                    (request.Quote.TotalError ?? "Check the installation plan.");
+                SetWarningButton(cartWarnings, cartCurrentWarnings);
+                cartPreview.Add(new Label("Engine preview unavailable."));
+                }
+                return;
+            }
+            var empty = CartQueryInput.Capture(Array.Empty<PartCartLine>());
+            var target = new[] { carId };
+            var comparison = new CartQueryOutputRequest(target, includeCurrent: true, includeProposed: true,
+                includeHealthyCurrent: true,
+                stats: new InspectionStatRequest(InspectionStatViews.PartSummary | InspectionStatViews.PartSpecific | InspectionStatViews.PartEffects),
+                inferStatCategories: true, reuseCurrentForEmptyPlan: true);
+            CartQueryPhysicalResult plan,actual;
+            using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PhysicalQuery))
+            {
+                plan=request.Quote.PreviewPlan?game.QueryCartPhysical(carId,input,comparison):null;
+                actual=plan?.Success==true?plan:game.QueryCartPhysical(carId,empty,new CartQueryOutputRequest(target,includeCurrent:true));
+            }
+            using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewUi))
+            {
+            var current = actual.Current?.SingleOrDefault()?.Inspection;
+            var proposed = plan?.Proposed?.SingleOrDefault()?.Inspection;
+            cartCurrentWarnings = CartWarnings(current) ?? Array.Empty<SetupWarning>();
+            cartPlannedWarnings = CartWarnings(proposed);
+            var problem = request.Quote.TotalError ?? plan?.ErrorMessage ?? actual.ErrorMessage;
+            cartWarningUnavailable = proposed == null ? "Planned inspection unavailable · " + (problem ?? "Check the installation plan.") : null;
+            SetWarningButton(cartWarnings, cartPlannedWarnings ?? cartCurrentWarnings);
+            var combined = NativeWarningOverview.Combine(cartCurrentWarnings, cartPlannedWarnings, cartPlannedWarnings != null);
+            cartWarnings.Q<Label>().text = "Warnings · " + combined.Length;
+            cartWarnings.tooltip = combined.Length == 0 ? "No warnings reported" : string.Join(" · ", combined.GroupBy(w => w.State).Select(g => g.Count() + " " + g.Key.ToLowerInvariant()));
+            if (current == null || proposed == null)
+            {
+                cartPreview.Add(new Label(problem ?? (current == null ? "Engine preview unavailable." : "Preview unavailable.")) { enableRichText = false });
+                return;
+            }
+
+            var healthy = plan.HealthyCurrent?.SingleOrDefault()?.Inspection;
+            var dyno = new List<NativeDynoSeries> {
+                new NativeDynoSeries("Current", "Current", current, NativeDynoStyle.Primary),
+                new NativeDynoSeries("Plan", "Planned", proposed, NativeDynoStyle.Alternative)
+            };
+            if (healthy != null) dyno.Add(new NativeDynoSeries("NoWear", "No wear", healthy, NativeDynoStyle.Reference));
+            cartPreview.Add(new NativeDynoPanel(dyno, units.torque, "cartDyno"));
+            var sections = plan.Stats.Single().Sections;
+            if (!cartStatGroups.TryGetValue(carId, out var collapsed))
+                cartStatGroups[carId] = collapsed = new Dictionary<string, bool>();
+            void Info(InspectionStatRow row) => OpenDialog(row.Label, row.Information, new[] { new DialogAction("Close", CloseDialog) });
+            var quick = new NativeStatsPanel(sections.Single(section => section.View == InspectionStatViews.PartSummary),
+                true, units, new Dictionary<string, bool>(), Info, CartSurface) { name = "cartQuickStats" };
+            quick.AddToClassList("part-quick-stats");
+            quick.Q<Button>("statsDifferencesOnly").name = "cartQuickDifferences";
+            var details = new NativeStatsPanel(sections.Single(section => section.View == InspectionStatViews.PartEffects),
+                true, units, collapsed, Info, CartSurface, cartStatDifferences.TryGetValue(carId, out var only) && only) { name = "cartStats" };
+            details.AddToClassList("cart-detailed-stats");
+            details.Q<Button>("statsDifferencesOnly").name = "cartDifferencesOnly";
+            details.GroupOpened = _ => ExcludeTabTraversal();
+            var partChanges = sections.SingleOrDefault(section => section.View == InspectionStatViews.PartSpecific);
+            NativeStatsPanel specific = null;
+            if (partChanges != null)
+            {
+                specific = new NativeStatsPanel(partChanges, true, units, collapsed, Info, CartSurface, details.DifferencesOnly) { name = "cartSpecificStats" };
+                specific.Q<Button>("statsDifferencesOnly").AddToClassList("hidden");
+                cartPreview.Add(specific);
+            }
+            details.DifferencesOnlyChanged = value =>
+            {
+                cartStatDifferences[carId] = value;
+                if (specific != null && specific.DifferencesOnly != value) specific.SetDifferencesOnly(value);
+            };
+            cartPreview.Add(quick);
+            cartPreview.Add(details);
+            }
+        }
+
+        static SetupWarning[] CartWarnings(CartInspectionSnapshot inspection) => inspection?.Warnings?.Select(w =>
+            new SetupWarning(w.Title, w.Explanation, w.Suggestion, w.Critical)).ToArray();
     }
 }

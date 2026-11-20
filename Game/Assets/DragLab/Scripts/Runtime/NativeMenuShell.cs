@@ -150,7 +150,7 @@ namespace DragLab.Runtime
             SyncSettingsEntry(route);
             bool show = Supports(route) && InterfaceComparison.IsReplacement(route);
             root.EnableInClassList("hidden", !show);
-            if (!show) { CancelPartBrowserPreparation();ReleasePartCards(); return; }
+            if (!show) { CancelPendingCartInspection();CancelPartBrowserPreparation();ReleasePartCards(); return; }
             FramePacingProbe.Phase="menu/"+route;
             using(FramePacingProbe.Measure(12)){
             int width = panel.targetTexture == null ? Screen.width : panel.targetTexture.width;
@@ -169,7 +169,7 @@ namespace DragLab.Runtime
             RefreshDealership(route);
             RefreshTuning(route);
             }
-            using(FramePacingProbe.Measure(11))
+            using(FramePacingProbe.Measure(FramePacingProbe.NativeCartSlot))
             RefreshNativeCart(route);
             using(FramePacingProbe.Measure(10))
             RefreshParts(route);

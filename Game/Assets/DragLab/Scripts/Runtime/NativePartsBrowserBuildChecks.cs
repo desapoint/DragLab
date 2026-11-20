@@ -210,10 +210,16 @@ namespace DragLab.Runtime
                 expected.RequiresMatchingSet==actual.RequiresMatchingSet&&expected.Price==actual.Price&&
                 expected.StockUnits==actual.StockUnits&&expected.RequiresExpress==actual.RequiresExpress,
                 "Entry scalar and status parity / "+label);
-            Check(check,ReferenceEquals(expected.Definition,actual.Definition)&&ReferenceEquals(expected.Part,actual.Part)&&
-                ReferenceEquals(expected.Unit,actual.Unit),"Entry preserves live source identities / "+label);
+            Check(check,TypedOutput(expected.Definition)==TypedOutput(actual.Definition)&&
+                TypedOutput(expected.Part)==TypedOutput(actual.Part)&&TypedOutput(expected.Unit)==TypedOutput(actual.Unit),
+                "Entry preserves exact definition and owned DTO facts / "+label);
+            Check(check,expected.Part==null||!ReferenceEquals(expected.Part,actual.Part),
+                "Bounded browser row does not retain its source owned-part object / "+label);
+            Check(check,expected.Unit==null||!ReferenceEquals(expected.Unit,actual.Unit),
+                "Bounded browser row does not retain its source loose-unit object / "+label);
             Check(check,TypedOutput(expected.FittedBrands)==TypedOutput(actual.FittedBrands)&&
-                TypedOutput(expected.Change)==TypedOutput(actual.Change)&&TypedOutput(expected.Proposed)==TypedOutput(actual.Proposed),
+                TypedOutput(expected.Change)==TypedOutput(actual.Change)&&
+                TypedOutput(expected.Proposed==null?null:CartInspectionSnapshot.Capture(expected.Proposed))==TypedOutput(actual.TypedProposed??(actual.Proposed==null?null:CartInspectionSnapshot.Capture(actual.Proposed))),
                 "Entry brands, exact seven deltas and full inspection/curve/warning payload parity / "+label);
         }
 
@@ -221,12 +227,21 @@ namespace DragLab.Runtime
         {
             Check(check,expected.Entries.Count==actual.Entries.Count,"Entry count parity / "+page);
             for(int i=0;i<expected.Entries.Count;i++)CompareEntry(expected.Entries[i],actual.Entries[i],check,page+" index="+i);
-            Check(check,TypedOutput(expected.Current)==TypedOutput(actual.Current)&&
-                TypedOutput(expected.Reference)==TypedOutput(actual.Reference)&&TypedOutput(expected.Plan)==TypedOutput(actual.Plan)&&
+            Check(check,TypedOutput(expected.Current==null?null:CartInspectionSnapshot.Capture(expected.Current))==TypedOutput(actual.TypedCurrent??(actual.Current==null?null:CartInspectionSnapshot.Capture(actual.Current)))&&
+                TypedOutput(expected.Reference==null?null:CartInspectionSnapshot.Capture(expected.Reference))==TypedOutput(actual.TypedBrowser?.Reference??(actual.Reference==null?null:CartInspectionSnapshot.Capture(actual.Reference)))&&
+                TypedOutput(expected.Plan==null?null:CartInspectionSnapshot.Capture(expected.Plan))==TypedOutput(actual.TypedPlan??(actual.Plan==null?null:CartInspectionSnapshot.Capture(actual.Plan)))&&
                 expected.PlanError==actual.PlanError,"Current/reference/plan inspection and warning parity / "+page);
+            Check(check,actual.TypedBrowser!=null&&actual.Current==null&&actual.Reference==null&&actual.Plan==null,
+                "Bounded live model publishes typed projections without retaining legacy inspection graphs / "+page);
+            var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+            Check(check,typeof(NativePartBrowser).GetField("actual",flags)?.GetValue(actual)==null&&
+                typeof(NativePartBrowser).GetField("reference",flags)?.GetValue(actual)==null&&
+                typeof(NativePartBrowser).GetField("actualCar",flags)?.GetValue(actual)==null&&
+                typeof(NativePartBrowser).GetField("referenceCar",flags)?.GetValue(actual)==null,
+                "Completed bounded model releases live profile/car references / "+page);
         }
 
-        static void EvaluateAndCompare(NativePartBrowser expected,NativePartBrowser actual,string id,
+        static void EvaluateAndCompare(PlayerProfile owner,NativePartBrowser expected,NativePartBrowser actual,string id,
             Action<bool,string> check,string label)
         {
             var left=expected.Entries.FirstOrDefault(e=>e.Id==id);
@@ -234,11 +249,46 @@ namespace DragLab.Runtime
             Check(check,left!=null&&right!=null,"Comparison fixture entry exists / "+label);
             expected.Evaluate(left);
             var encodersBefore=Encoders();
-            actual.Evaluate(right);
+            actual.Evaluate(owner,right);
             var encodersAfter=Encoders();
             Check(check,encodersBefore.Same(encodersAfter),"Converted browser entry evaluation uses no legacy JSON encoder / "+label+
                 " / before="+encodersBefore+" after="+encodersAfter);
             CompareEntry(left,right,check,label);
+        }
+
+        static void CompareNewUnitDraftIsolation(PlayerProfile profile,NativePartBrowser expected,
+            NativePartBrowser actual,string id,Action<bool,string> check,string label)
+        {
+            var legacyOffer=expected.Entries.Single(entry=>entry.Id==id);
+            var typedOffer=actual.Entries.Single(entry=>entry.Id==id);
+            var roles=InventoryUnits.Roles(profile,profile.SelectedCar,typedOffer.Definition);
+            Check(check,roles.Length>0,"New unit preview fixture has a supported role / "+label);
+            var positions=InventoryUnits.Positions(profile,profile.SelectedCar,typedOffer.Definition.id,roles[0]);
+            Check(check,positions.Length>=2,"New unit preview fixture has multiple physical positions / "+label);
+            string ownerBefore=TypedOutput(profile),entryBefore=TypedOutput(typedOffer);
+            var legacyFirst=expected.PreviewNewUnit(legacyOffer,roles[0],new[]{positions[0]});
+            var legacySecond=expected.PreviewNewUnit(legacyOffer,roles[0],new[]{positions[positions.Length-1]});
+            long jsonBefore=RuntimeDataEncodingProbe.CurrentThreadJsonCallCount;
+            var typedFirst=actual.PreviewNewUnit(profile,typedOffer,roles[0],new[]{positions[0]});
+            var typedSecond=actual.PreviewNewUnit(profile,typedOffer,roles[0],new[]{positions[positions.Length-1]});
+            long jsonAfter=RuntimeDataEncodingProbe.CurrentThreadJsonCallCount;
+            Check(check,TypedOutput(legacyFirst.Proposed==null?null:CartInspectionSnapshot.Capture(legacyFirst.Proposed))==TypedOutput(typedFirst.TypedProposed)&&
+                legacyFirst.Compatibility==typedFirst.Compatibility&&legacyFirst.Reason==typedFirst.Reason&&
+                legacyFirst.RequiresMatchingSet==typedFirst.RequiresMatchingSet&&legacyFirst.Position==typedFirst.Position&&
+                TypedOutput(legacyFirst.Change)==TypedOutput(typedFirst.Change),
+                "Single-position typed New unit preview matches independent legacy output / "+label);
+            Check(check,TypedOutput(legacySecond.Proposed==null?null:CartInspectionSnapshot.Capture(legacySecond.Proposed))==TypedOutput(typedSecond.TypedProposed)&&
+                legacySecond.Compatibility==typedSecond.Compatibility&&legacySecond.Reason==typedSecond.Reason&&
+                legacySecond.RequiresMatchingSet==typedSecond.RequiresMatchingSet&&legacySecond.Position==typedSecond.Position&&
+                TypedOutput(legacySecond.Change)==TypedOutput(typedSecond.Change),
+                "Reopened New unit preview with another position matches independent legacy output / "+label);
+            var display=typedOffer.CopyForPresentation(typedSecond);
+            Check(check,!ReferenceEquals(display,typedOffer)&&TypedOutput(display.TypedProposed)==TypedOutput(typedSecond.TypedProposed)&&
+                TypedOutput(display.Change)==TypedOutput(typedSecond.Change)&&entryBefore==TypedOutput(typedOffer),
+                "Detail-only preview copy isolates repeated draft stats from the canonical cached row / "+label);
+            Check(check,entryBefore==TypedOutput(typedOffer)&&ownerBefore==TypedOutput(profile),
+                "Repeated New unit previews leave the cached offer row and source owner unchanged / "+label);
+            Check(check,jsonBefore==jsonAfter,"Typed New unit preview performs no legacy JSON work / "+label);
         }
 
         static NativePartBrowser SynchronousReference(PlayerProfile profile,string page,PartCartLine[] lines,
@@ -301,13 +351,13 @@ namespace DragLab.Runtime
             }
             var before=Encoders();
             entry.Ready=false;entry.Proposed=null;entry.Change=new double?[7];
-            model.Evaluate(entry);
+            model.Evaluate(profile,entry);
             Check(check,before.Same(Encoders()),"Independent unit oracle comparison retains the converted zero-encoder path / "+label);
-            Check(check,!entry.RequiresMatchingSet&&entry.Proposed!=null&&!string.IsNullOrEmpty(entry.Position),
+            Check(check,!entry.RequiresMatchingSet&&entry.TypedProposed!=null&&!string.IsNullOrEmpty(entry.Position),
                 "Independent unit oracle exercises a fitted physical position / "+label);
             InventoryUnits.Install(copy,copy.SelectedCar.instanceId,unit.element.id,entry.Position);
             var expected=NativePartBrowser.Inspect(InspectionBuild.Capture(copy,copy.SelectedCar));
-            string expectedOutput=TypedOutput(expected),actualOutput=TypedOutput(entry.Proposed);
+            string expectedOutput=TypedOutput(CartInspectionSnapshot.Capture(expected)),actualOutput=TypedOutput(entry.TypedProposed);
             if(expectedOutput!=actualOutput)
             {
                 int first=0;while(first<expectedOutput.Length&&first<actualOutput.Length&&expectedOutput[first]==actualOutput[first])first++;
@@ -331,15 +381,15 @@ namespace DragLab.Runtime
                 else outgoing=prior.condition.elements.FirstOrDefault(e=>e.id==entry.Position)?.health??outgoing;
             }
             var changes=new double?[7];
-            changes[0]=expected.peakHp-model.Reference.peakHp;
-            changes[1]=expected.peakTorque-model.Reference.peakTorque;
-            changes[2]=expected.vehicleMassKg-model.Reference.vehicleMassKg;
+            changes[0]=expected.peakHp-model.TypedBrowser.Reference.PeakHp;
+            changes[1]=expected.peakTorque-model.TypedBrowser.Reference.PeakTorque;
+            changes[2]=expected.vehicleMassKg-model.TypedBrowser.Reference.VehicleMassKg;
             if(PartSemantics.Wears(category))changes[3]=(incoming-outgoing)*100;
             if(PartSemantics.TorqueRated(category)&&priorDefinition!=null)
                 changes[4]=entry.Definition.torqueLimitNm-priorDefinition.torqueLimitNm;
             if(PartSemantics.EngineStrengthRated(category)&&priorDefinition!=null)
                 changes[5]=entry.Definition.rpmLimit-priorDefinition.rpmLimit;
-            changes[6]=expected.radiatorWattsPerC-model.Reference.radiatorWattsPerC;
+            changes[6]=expected.radiatorWattsPerC-model.TypedBrowser.Reference.RadiatorWattsPerC;
             Check(check,TypedOutput(changes)==TypedOutput(entry.Change),
                 "All seven changes equal the full-fixture authoritative unit oracle / "+label);
             Check(check,TypedOutput(profile)==originalState,
@@ -635,25 +685,29 @@ namespace DragLab.Runtime
                 CompareModels(expected,builder.Model,check,page);
                 if(page=="Shop")
                 {
-                    EvaluateAndCompare(expected,builder.Model,"used:"+fixture.usedUnitId,check,"used engine member comparison / Shop");
-                    EvaluateAndCompare(expected,builder.Model,"used:"+fixture.usedTireId,check,"used tire comparison / Shop");
+                    EvaluateAndCompare(profile,expected,builder.Model,"used:"+fixture.usedUnitId,check,"used engine member comparison / Shop");
+                    EvaluateAndCompare(profile,expected,builder.Model,"used:"+fixture.usedTireId,check,"used tire comparison / Shop");
                     CompareUnitWithFullFixtureOracle(profile,builder.Model,"used:"+fixture.usedUnitId,check,"dealer engine member");
                     CompareUnitWithFullFixtureOracle(profile,builder.Model,"used:"+fixture.usedTireId,check,"dealer retained-condition tire");
                     var newPiston=expected.Entries.First(e=>e.Source=="New"&&e.Definition.category==PartCategory.Pistons);
-                    EvaluateAndCompare(expected,builder.Model,newPiston.Id,check,"new fitted-spec comparison / Shop");
+                    EvaluateAndCompare(profile,expected,builder.Model,newPiston.Id,check,"new fitted-spec comparison / Shop");
+                    var fittedPistonId=profile.componentsPart(PartCategory.Pistons).definitionId;
+                    var fittedPiston=expected.Entries.First(e=>e.Source=="New"&&e.Definition.id==fittedPistonId);
+                    CompareNewUnitDraftIsolation(profile,expected,builder.Model,fittedPiston.Id,check,
+                        "reopened individual piston detail preview / Shop");
                 }
                 else if(page=="Inventory")
                 {
-                    EvaluateAndCompare(expected,builder.Model,fixture.pistonUnitId,check,"owned engine member comparison / Inventory");
-                    EvaluateAndCompare(expected,builder.Model,fixture.tireUnitId,check,"owned used tire comparison / Inventory");
-                    EvaluateAndCompare(expected,builder.Model,fixture.ownedPartId,check,"owned part sale comparison / Inventory");
+                    EvaluateAndCompare(profile,expected,builder.Model,fixture.pistonUnitId,check,"owned engine member comparison / Inventory");
+                    EvaluateAndCompare(profile,expected,builder.Model,fixture.tireUnitId,check,"owned used tire comparison / Inventory");
+                    EvaluateAndCompare(profile,expected,builder.Model,fixture.ownedPartId,check,"owned part sale comparison / Inventory");
                     CompareUnitWithFullFixtureOracle(profile,builder.Model,fixture.pistonUnitId,check,"owned engine member");
                     CompareUnitWithFullFixtureOracle(profile,builder.Model,fixture.tireUnitId,check,"owned retained-condition tire");
                 }
                 else
                 {
                     var fitted=expected.Entries.First(e=>e.Source=="Installed"&&e.Definition.category==PartCategory.Pistons);
-                    EvaluateAndCompare(expected,builder.Model,fitted.Id,check,"installed physical part comparison / Installed");
+                    EvaluateAndCompare(profile,expected,builder.Model,fitted.Id,check,"installed physical part comparison / Installed");
                 }
                 check(true,"Bounded build timing / "+BuildTiming(builder,page,steps,elapsed)+
                     " entries="+builder.Model.Entries.Count+" max-visible-entries-per-call="+largestStep);
@@ -689,7 +743,7 @@ namespace DragLab.Runtime
                 "unsettled run blocks unit preview / Inventory",out _,out _,out _);
             CompareModels(unsettledReference,unsettledBuild.Model,check,"Inventory with unsettled run");
             string runBlockedProfile=TypedOutput(profile);
-            EvaluateAndCompare(unsettledReference,unsettledBuild.Model,fixture.pistonUnitId,check,
+            EvaluateAndCompare(profile,unsettledReference,unsettledBuild.Model,fixture.pistonUnitId,check,
                 "unsettled run blocks unit preview / Inventory");
             var blockedUnit=unsettledBuild.Model.Entries.First(e=>e.Id==fixture.pistonUnitId);
             Check(check,blockedUnit.Proposed==null&&blockedUnit.Reason.Contains("Close the active run")&&
@@ -756,19 +810,23 @@ namespace DragLab.Runtime
             }
             finally{profile.inventory.cart=priorHold;profile.inventory.usingCartReservation=priorUsingReservation;}
 
-            // Legacy nonempty-cart parity stays explicit and outside any bounded claim.
             var legacyLines=new[]{new PartCartLine{definitionId=catalog.Id(profile.SelectedCar.vehicleId,PartCategory.HeadIntake,1),install=true}};
             var legacy=SynchronousReference(profile,"Shop",legacyLines,true,new NativePartPreviewCache());
-            Check(check,legacy.Entries.Count>0,"Nonempty-cart legacy synchronous path remains available and labeled separately");
+            var livePlan=CompleteBuild(profile,"Shop",legacyLines,true,check,"nonempty cart planned reference / Shop",out _,out _,out _);
+            Check(check,livePlan.Model.TypedPlan!=null&&livePlan.Model.PlanError==null,"Bounded live browser publishes a valid nonempty planned reference");
+            CompareModels(legacy,livePlan.Model,check,"Shop nonempty cart planned reference");
+            var missingOffer=new[]{new PartCartLine{definitionId="missing-offer",install=true}};
+            var invalidLegacy=SynchronousReference(profile,"Shop",missingOffer,true,new NativePartPreviewCache());
+            var invalidPlan=CompleteBuild(profile,"Shop",missingOffer,true,check,"invalid cart planned reference / Shop",out _,out _,out _);
+            Check(check,invalidPlan.Model.TypedPlan==null&&invalidPlan.Model.TypedBrowser.Reference==null&&invalidPlan.Model.PlanError==invalidLegacy.PlanError,
+                "Bounded live browser reports an invalid plan and keeps its proposed reference unavailable");
 
             var availableTire=profile.looseEngineElements.First(u=>u.element.id==fixture.tireUnitId);
             var availablePiston=profile.looseEngineElements.First(u=>u.element.id==fixture.pistonUnitId);
             Check(check,availableTire.tire!=null&&availableTire.tireUnit&&availablePiston.element!=null,
                 "Fixture has real used tire condition and fitted-spec engine member unit");
 
-            // The multi-position new-unit dialog is intentionally still legacy.
-            // Exercise it separately so its JSON count cannot be mistaken for a
-            // converted empty-cart build or fitted loose-unit evaluation.
+            // Keep the legacy multi-position path as an independent fixture oracle.
             var pistonDefinition=catalog.Find(availablePiston.definitionId);
             var availablePositions=InventoryUnits.Positions(profile,profile.SelectedCar,pistonDefinition.id,availablePiston.element.role);
             if(availablePositions.Length>1)
@@ -778,7 +836,7 @@ namespace DragLab.Runtime
                 int before=NativePartBrowser.LegacyCartPreviewCount;
                 var preview=legacyModel.PreviewNewUnit(offer,availablePiston.element.role,availablePositions.Take(2));
                 Check(check,preview.Proposed!=null&&NativePartBrowser.LegacyCartPreviewCount==before+1,
-                    "Multi-position PreviewNewUnit remains explicitly measured legacy behavior outside the converted-path encoder gate");
+                    "Independent multi-position reference executes its legacy behavior outside the live encoder gate");
             }
             else check(true,"Multi-position PreviewNewUnit legacy case unavailable for this authored vehicle; converted-path encoder checks remain independent");
         }

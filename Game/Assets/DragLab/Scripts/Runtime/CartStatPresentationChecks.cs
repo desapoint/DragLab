@@ -420,6 +420,24 @@ namespace DragLab.Runtime
             trace.Assert(noStatsOps.Count(value=>value==CartQueryCheckOperation.PhysicalCalculation)==2&&
                 noStatsOps.Count(value=>value==CartQueryCheckOperation.PhysicalProbe)==0,"no-stats path performs only ordinary requested Current/Proposed calculations");
 
+            var emptyRows = CartQueryInput.Capture(Array.Empty<PartCartLine>());
+            var emptyComparison = new CartQueryOutputRequest(new[] { carId }, includeCurrent: true, includeProposed: true,
+                includeHealthyCurrent: true, includeHealthyProposed: true,
+                stats: new InspectionStatRequest(InspectionStatViews.PartSummary | InspectionStatViews.PartSpecific | InspectionStatViews.PartEffects),
+                inferStatCategories: true, reuseCurrentForEmptyPlan: true);
+            CartQueryResult emptyPlan = null;
+            var emptyOperations = L1DRecordCandidateOperations(() => emptyPlan = L1DQueryInvoke(owner, carId, emptyRows,
+                L1DQueryEmptyReservations(), CartQueryPurpose.PhysicalOnly, emptyComparison, ValuationPolicy.Defaults(),
+                new CartQueryClockInput(CartPreviewCharacterizationFixtures.FixedNowTicks), false, false, queryTrace, "empty-live-cart-comparison"));
+            var emptyPhysical = emptyPlan?.PhysicalResult;
+            trace.Assert(emptyPhysical?.Success == true && ReferenceEquals(emptyPhysical.Current[0], emptyPhysical.Proposed[0]) &&
+                ReferenceEquals(emptyPhysical.HealthyCurrent[0], emptyPhysical.HealthyProposed[0]) &&
+                emptyOperations.Count(value => value == CartQueryCheckOperation.PhysicalCalculation) == 2,
+                "Empty live cart shares its owned fitted and no-wear results with the proposed side");
+            trace.Assert(emptyPhysical?.Stats?.Single().HasProposed == true && emptyPhysical.Stats.Single().Sections.Length == 2 &&
+                emptyPhysical.Stats.Single().Sections.SelectMany(section => section.Groups).SelectMany(FlattenRows).All(row => !row.Differs),
+                "Empty live cart retains a paired stat presentation with no affected parts or differences");
+
             foreach(string[] targets in new[]{Array.Empty<string>(),null})
             {
                 var targetOutput=new CartQueryOutputRequest(targets,includeCurrent:true,stats:new InspectionStatRequest(InspectionStatViews.Full));

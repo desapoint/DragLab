@@ -142,7 +142,7 @@ namespace DragLab.Runtime
                 var expectedSection=queryModel.Model.Entries.Where(e=>NativePartBrowser.Section(e.Definition.category)==section).ToList();
                 var expected=expectedSection.Where(e=>query.Matches(e,profile.cash)).ToList();expected.Sort(query.Compare);
                 var work=new NativePartQueryBuild(queryModel.Model,query,section,profile.cash,1);steps=0;
-                while(!work.Complete&&steps++<100000)work.Advance(512,2);
+                while(!work.Complete&&steps++<100000)work.Advance(profile,512,2);
                 Check(check,work.Complete&&work.SectionCount==expectedSection.Count,
                     "Bounded query preserves the original section denominator / "+section);
                 Check(check,work.Result.Select(e=>e.Id).SequenceEqual(expected.Select(e=>e.Id)),
@@ -151,10 +151,26 @@ namespace DragLab.Runtime
             int evaluations=queryModel.Model.EvaluationCount;
             var emptyQuery=new NativePartQuery{Search="no-such-product-typed-query",Sort=NativePartBrowser.MetricNames[0]};
             var emptyWork=new NativePartQueryBuild(queryModel.Model,emptyQuery,NativePartSection.Engine,profile.cash,2);steps=0;
-            while(!emptyWork.Complete&&steps++<100000)emptyWork.Advance(512,2);
+            while(!emptyWork.Complete&&steps++<100000)emptyWork.Advance(profile,512,2);
             Check(check,emptyWork.Complete&&emptyWork.Result.Count==0&&emptyWork.SectionCount>0&&
                 queryModel.Model.EvaluationCount==evaluations,
                 "An empty change-dependent query completes with its section denominator and no candidate evaluation");
+
+            var head = queryModel.Model.Entries.First(e => e.Definition.category == PartCategory.HeadIntake &&
+                e.Source == "New" && e.Compatibility == "Compatible" && !e.Ready);
+            var effectQuery = new NativePartQuery { Search = head.Definition.id, InStockOnly = false,
+                Sort = NativePartBrowser.MetricNames[0] };
+            effectQuery.Categories.Add(PartCategory.HeadIntake);
+            var effectWork = new NativePartQueryBuild(queryModel.Model, effectQuery, NativePartSection.Engine, profile.cash, 3);
+            steps = 0;
+            while (!effectWork.Complete && steps++ < 100000) effectWork.Advance(profile, 1, 2);
+            Check(check, effectWork.Complete && effectWork.Result.Contains(head) && head.Ready && head.Change[0].HasValue &&
+                head.TypedProposed == null && head.TypedStats == null && queryModel.Model.EvaluationCount > evaluations,
+                "Change-dependent sort evaluates matching offers with the fenced owner after the browser detaches");
+            var sortChanges = (double?[])head.Change.Clone();
+            queryModel.Model.Evaluate(profile, head);
+            Check(check, head.TypedProposed != null && head.TypedStats != null && head.Change.SequenceEqual(sortChanges),
+                "Opening a sorted offer prepares its full detail and preserves all measured sort values");
         }
     }
 #endif

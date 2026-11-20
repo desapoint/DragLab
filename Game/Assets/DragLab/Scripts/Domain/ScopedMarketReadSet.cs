@@ -14,11 +14,12 @@ namespace DragLab.Domain.Mechanics
         readonly Dictionary<NewPartStock, int> stockOverlay = new Dictionary<NewPartStock, int>(ReferenceComparer<NewPartStock>.Instance);
         readonly Dictionary<ReservedPartSupply, int> holdOverlay = new Dictionary<ReservedPartSupply, int>(ReferenceComparer<ReservedPartSupply>.Instance);
         readonly Dictionary<NewPartStock, int> stockGroups = new Dictionary<NewPartStock, int>(ReferenceComparer<NewPartStock>.Instance);
+        readonly List<NewPartStock> stockGroupRows = new List<NewPartStock>();
         readonly Dictionary<ReservedPartSupply, int> holdGroups = new Dictionary<ReservedPartSupply, int>(ReferenceComparer<ReservedPartSupply>.Instance);
         readonly HashSet<ScopedSupplyLedger> ledgers = new HashSet<ScopedSupplyLedger>();
         MechanicalCatalog.LookupScope catalog;
         ICartCatalogRead sharedCatalog;
-        int nextStockGroup, nextHoldGroup;
+        int nextHoldGroup;
         bool disposed;
         bool? usingCartReservationOverride;
         bool browserReservationCleared;
@@ -70,11 +71,11 @@ namespace DragLab.Domain.Mechanics
             Check();
             var p = owner;
             if (browserReservationCleared || !CartReservations.Active(p)) return 0;
-            var stock = ResolveStock(request);
+            var row = ResolveStockRow(request);
+            RegisterStockReferenceGroup(row);
             var supply = p.inventory.cart.supply;
-            int sum = 0;
             return supply.Where(hold => (!currentOnly || hold.generation == p.inventory.market.generation) &&
-                    (hold.definitionId == request.id || stock.Snapshot.Found && StockContains(stock.Snapshot.IdentityGroup, hold.definitionId)))
+                    (hold.definitionId == request.id || row != null && row.definitions.Contains(hold.definitionId)))
                 .Sum(hold => CurrentHold(hold));
         }
 
@@ -131,19 +132,18 @@ namespace DragLab.Domain.Mechanics
             return ledger;
         }
 
-        CatalogValue CatalogProduct(string id, out bool found, out int position, out int identityGroup)
+        PartProductValue CatalogProduct(string id)
         {
-            Check();
-            var definition = FindDefinition(id, out found, out position, out identityGroup);
-            return new CatalogValue(found, position, identityGroup, found ? PartProductValue.Capture(definition) : null);
+            var definition = FindDefinitionValue(id);
+            return definition == null ? null : PartProductValue.Capture(definition);
         }
 
-        PartDefinition FindDefinition(string id,out bool found,out int position,out int identityGroup)
+        PartDefinition FindDefinitionValue(string id)
         {
             Check();
-            if(sharedCatalog!=null){var product=sharedCatalog.FindProduct(id);found=product.Found;position=product.Position;identityGroup=product.IdentityGroup;return product.Definition;}
-            if(catalog==null)catalog=owner.catalog.OpenLookupScope();
-            return catalog.FindDefinition(id,out found,out position,out identityGroup);
+            if (sharedCatalog != null) return sharedCatalog.FindDefinition(id);
+            if (catalog == null) catalog = owner.catalog.OpenLookupScope();
+            return catalog.FindDefinitionValue(id);
         }
 
         bool ProductEquivalent(PartProductValue left, PartProductValue right) => Equivalent(left, right);
@@ -156,8 +156,7 @@ namespace DragLab.Domain.Mechanics
         NewPartStock StockReferenceForGroup(int group)
         {
             Check();
-            foreach (var pair in stockGroups) if (pair.Value == group) return pair.Key;
-            return null;
+            return group >= 0 && group < stockGroupRows.Count ? stockGroupRows[group] : null;
         }
 
         int CurrentStock(int group)
@@ -179,7 +178,9 @@ namespace DragLab.Domain.Mechanics
         {
             if (stock == null) return -1;
             if (stockGroups.TryGetValue(stock, out var group)) return group;
-            stockGroups[stock] = group = nextStockGroup++;
+            group = stockGroupRows.Count;
+            stockGroupRows.Add(stock);
+            stockGroups.Add(stock, group);
             return group;
         }
 
@@ -229,14 +230,20 @@ namespace DragLab.Domain.Mechanics
             var positions = new List<int>();
             for (int i = 0; rows!=null && i < rows.Count; i++)
                 if (ReferenceEquals(rows[i], row)) { positions.Add(i); if (ordinal < 0) ordinal = i; }
-            if (!stockGroups.TryGetValue(row, out var group)) stockGroups[row] = group = nextStockGroup++;
+            int group = RegisterStockReferenceGroup(row);
             return new StockResolution(true, ordinal, group, CurrentStock(group), row.initialUnits, row.deliveryPercent, positions);
         }
 
         ResolvedStock ResolveStock(PartDefinition request)
         {
+            var row = ResolveStockRow(request);
+            return new ResolvedStock(row, SnapshotStock(row));
+        }
+
+        NewPartStock ResolveStockRow(PartDefinition request)
+        {
             Check();var market=owner.inventory.market;EnsureColdStockIndex(market);
-            if(TryIndexedStock(market,request.id,out var stock))return new ResolvedStock(stock,SnapshotStock(stock));
+            if(TryIndexedStock(market,request.id,out var stock))return stock;
             var product=PartProductValue.Capture(request);
             if(market.parts==null)throw new ArgumentNullException("source");
             for(int rowIndex=0;rowIndex<market.parts.Count;rowIndex++)
@@ -245,11 +252,11 @@ namespace DragLab.Domain.Mechanics
                 if(row.definitions==null)throw new ArgumentNullException("source");
                 foreach(string id in row.definitions)
                 {
-                    var existing=CatalogProduct(id,out var found,out _,out _);
-                    if(found&&Equivalent(product,existing.Value)){CacheStockAlias(market,request.id,row);return new ResolvedStock(row,SnapshotStock(row));}
+                    var existing=CatalogProduct(id);
+                    if(existing!=null&&Equivalent(product,existing)){CacheStockAlias(market,request.id,row);return row;}
                 }
             }
-            return new ResolvedStock(null,StockResolution.Missing);
+            return null;
         }
         readonly struct ResolvedStock{internal readonly NewPartStock Source;internal readonly StockResolution Snapshot;internal ResolvedStock(NewPartStock source,StockResolution snapshot){Source=source;Snapshot=snapshot;}}
 
@@ -294,18 +301,10 @@ namespace DragLab.Domain.Mechanics
             ledgers.Clear();
             stockIndex = null;
             stockAliases = null;
-            stockOverlay.Clear(); holdOverlay.Clear(); stockGroups.Clear(); holdGroups.Clear();
+            stockOverlay.Clear(); holdOverlay.Clear(); stockGroups.Clear(); stockGroupRows.Clear(); holdGroups.Clear();
             catalog?.Dispose(); catalog=null; sharedCatalog=null; usingCartReservationOverride=null; owner = null; disposed = true;
         }
 
-        internal readonly struct CatalogValue
-        {
-            internal readonly bool Found;
-            internal readonly int Position, IdentityGroup;
-            internal readonly PartProductValue Value;
-            internal CatalogValue(bool found, int position, int group, PartProductValue value)
-            { Found = found; Position = position; IdentityGroup = group; Value = value; }
-        }
     internal sealed class ScopedSupplyLedger
     {
         ScopedMarketReadSet parent;
@@ -327,7 +326,7 @@ namespace DragLab.Domain.Mechanics
                 remaining[group] = initialUnits;
                 if (reserved)
                 {
-                    var definition = scope.FindDefinition(stock.definitions[0],out _,out _,out _);
+                    var definition = scope.FindDefinitionValue(stock.definitions[0]);
                     var heldNow = Held(definition, true);
                     remaining[group] = Math.Max(0, initialUnits - heldNow) + (includeReserved ? Held(definition) : 0);
                 }
@@ -382,13 +381,13 @@ namespace DragLab.Domain.Mechanics
                 foreach (var row in owner.inventory.market.parts)
                     foreach (string id in row.definitions)
                     {
-                        var definition = parent.CatalogProduct(id, out var found, out _, out _);
-                        if (found)
+                        var productValue = parent.CatalogProduct(id);
+                        if (productValue != null)
                         {
-                            int key=ScopedMarketReadSet.ProductHash(definition.Value);
+                            int key=ScopedMarketReadSet.ProductHash(productValue);
                             if(!products.TryGetValue(key,out var bucket))products[key]=bucket=new List<ProductStock>();
-                            bool equal=false;foreach(var known in bucket)if(parent.ProductEquivalent(known.Product,definition.Value)){equal=true;break;}
-                            if(!equal)bucket.Add(new ProductStock(row,definition.Value));
+                            bool equal=false;foreach(var known in bucket)if(parent.ProductEquivalent(known.Product,productValue)){equal=true;break;}
+                            if(!equal)bucket.Add(new ProductStock(row,productValue));
                         }
                     }
             }

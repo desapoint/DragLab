@@ -36,6 +36,8 @@ namespace DragLab.Domain
             public double shiftLightRpm, limitRpm, twoStepRpm;
             public double oilLitres, coolantLitres, oilCondition;
             public bool drivable;
+            internal double buildSafeRpm, buildSafeTorqueNm;
+            internal string[] buildErrors;
         }
 
         public readonly List<CurveSample> curve = new List<CurveSample>();
@@ -86,6 +88,9 @@ namespace DragLab.Domain
             p.car.tirePressurePsi=tune.tirePressurePsi; p.car.finalDrive=tune.finalDrive; p.car.launchRpm=tune.launchRpm; p.car.shiftRpm=tune.shiftRpm;
             p.car.payloadPositionM=tune.payloadPositionM; p.car.payloadHeightM=tune.payloadHeightM; p.car.partShiftLight=tune.partShiftLight;
             p.car.shiftLightRpm=tune.partShiftLight?tune.ShiftLightRpm(spec):0; p.car.drivable=source.build.Drivable;
+            p.car.buildSafeRpm = source.build.safeRpm;
+            p.car.buildSafeTorqueNm = source.build.safeTorqueNm;
+            p.car.buildErrors = source.build.errors.ToArray();
             p.car.hasTurbo=new InductionProfile(spec,tune).turboCount>0;
             var control=new EngineBehaviorProfile(spec,tune);
             p.car.limiter=control.limiter;p.car.limitRpm=control.limitRpm;p.car.twoStep=control.twoStep;

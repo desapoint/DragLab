@@ -37,7 +37,7 @@ namespace DragLab.Runtime
         {
             if(offer.Source!="New")return offer;var draft=PurchaseDraft(offer);if(!draft.Individual)return offer;
             string key=draft.Role+"/"+string.Join("/",draft.Positions);
-            if(draft.PreviewModel!=partsBrowser||draft.PreviewKey!=key){draft.Preview=partsBrowser.PreviewNewUnit(offer,draft.Role,draft.Positions);draft.PreviewKey=key;draft.PreviewModel=partsBrowser;}
+            if(draft.PreviewModel!=partsBrowser||draft.PreviewKey!=key){draft.Preview=partsBrowser.PreviewNewUnit(game.Profile,offer,draft.Role,draft.Positions);draft.PreviewKey=key;draft.PreviewModel=partsBrowser;}
             return draft.Preview;
         }
         void RefreshPurchasePrice(NativePartEntry offer)
@@ -54,7 +54,7 @@ namespace DragLab.Runtime
         void OpenPartPurchase(NativePartEntry offer,PartCartLine editing=null,PartActionOrigin origin=null)
         {
             var d=offer.Definition;var car=game.Profile.SelectedCar;bool fresh=offer.Source=="New";
-            var draft=fresh?PurchaseDraft(offer):null;if(editing!=null)PartCart.RecordRuntimeJsonCall();string expected=editing==null?null:JsonUtility.ToJson(editing),carId=car.instanceId;
+            var draft=fresh?PurchaseDraft(offer):null;CartRowsSnapshot expected=editing==null?null:CartRowsSnapshot.Capture(game.CartLines);string carId=car.instanceId;
             var roles=fresh?InventoryUnits.Roles(game.Profile,car,d):offer.Unit!=null?new[]{offer.Unit.element.role}:new string[0];
             int setSize=InventoryUnits.Count(game.Profile,car,d);
             bool individual=editing!=null?editing.action==CartAction.NewUnits||editing.action==CartAction.BuyUsed&&offer.Unit!=null:fresh?draft.Individual:offer.Unit!=null,install=editing?.install??(fresh&&draft.Install);

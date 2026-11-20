@@ -24,6 +24,7 @@ namespace DragLab.Domain.Mechanics
     {
         internal readonly string profileJson, catalogJson, linesJson;
         internal readonly string policyJson;
+        internal readonly CartRowsSnapshot Rows;
         internal readonly ValuationQuote[] sales;
         public readonly string id, carId;
         public readonly long revision, issued, expires;
@@ -32,7 +33,9 @@ namespace DragLab.Domain.Mechanics
         {
             id=MechanicsOwnership.NewId("cart");carId=car;revision=p.revision;issued=now;expires=checked(now+TimeSpan.FromSeconds(seconds).Ticks);total=amount;
             PartCart.RecordRuntimeJsonCall();profileJson=JsonUtility.ToJson(p);catalogJson=PartCart.CatalogSnapshot(p.catalog,car,p);
-            PartCart.RecordRuntimeJsonCall();linesJson=JsonUtility.ToJson(new PartCart.Lines { entries=lines.Select(l=>l.Copy()).ToList() });
+            var capturedLines=lines.Select(l=>l.Copy()).ToList();
+            Rows=CartRowsSnapshot.Capture(capturedLines);
+            PartCart.RecordRuntimeJsonCall();linesJson=JsonUtility.ToJson(new PartCart.Lines { entries=capturedLines });
             PartCart.RecordRuntimeJsonCall();policyJson=JsonUtility.ToJson(policy);sales=capturedSales;
         }
     }

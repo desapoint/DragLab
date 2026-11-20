@@ -458,7 +458,7 @@ namespace DragLab.Runtime
             string path = Path.Combine(Application.dataPath, "DragLab", "Scripts", "Domain", "OrderedCartQueryProjection.cs");
             string source = File.ReadAllText(path, new UTF8Encoding(false));
             int guard = source.IndexOf("var requestError = ValidateRequest(input, reservations, purpose, output, validateBlocks,", StringComparison.Ordinal);
-            int scope = source.IndexOf("using (var scope = new CartQueryOperationScope(owner))", StringComparison.Ordinal);
+            int scope = source.IndexOf("using (var scope = new CartQueryOperationScope(", StringComparison.Ordinal);
             bool order = guard >= 0 && scope > guard;
             trace.Assert(order, "source preflight places all request guards before any query operation scope / guard=" + guard + ";scope=" + scope);
             trace.Add("PREFLIGHT_SOURCE_ORDER|guard=" + guard.ToString(CultureInfo.InvariantCulture) +
@@ -1015,6 +1015,66 @@ namespace DragLab.Runtime
             var definition = FindOffer(source, car, PartCategory.HeadIntake, false);
             trace.Assert(definition != null, "mode-isolation fixtures use an actual authored stocked set");
             if (definition == null) return;
+            L1DQueryDifferentialCase(trace, source, carId, "combined-total-fee-mixed-stock-aggregate",
+                new[] { new PartCartLine { action = CartAction.NewSet, definitionId = definition.id, quantity = 2 } },
+                CartQueryPurpose.Combined, CartQueryOutputRequest.None, inspectResult: result =>
+                {
+                    var total = result.TotalResult; var fee = result.FeeResult;
+                    var purchases = total?.PurchaseRows ?? Array.Empty<CartQueryPurchaseRow>();
+                    long purchaseFee = purchases.Sum(row => (long)row.Fee);
+                    trace.Assert(total?.Success == true && fee?.Success == true && fee.HasDeliveryFee &&
+                        purchases.Length == 2 && purchases.Any(row => row.LocalUnits > 0) &&
+                        purchases.Any(row => row.ExpressUnits > 0) && purchaseFee == fee.DeliveryFee,
+                        "actual authored mixed local/express Total purchase fees equal the independent FeeOnly result");
+                }, prepareFixture: fixture =>
+                {
+                    foreach (var owner in new[] { fixture.Live, fixture.Frozen })
+                    {
+                        var fixtureCar = owner.cars.Single(value => value.instanceId == carId);
+                        var fixtureDefinition = owner.catalog.Find(definition.id);
+                        PartsMarket.Stock(owner, fixtureDefinition).units =
+                            InventoryUnits.Count(owner, fixtureCar, fixtureDefinition);
+                    }
+                });
+            bool EligibleAlias(PartDefinition candidate) => candidate != null && candidate.price >= 0 &&
+                candidate.reputationRequired <= source.reputation;
+            var aliasStock = source.inventory.market.parts.FirstOrDefault(stock => stock != null &&
+                stock.definitions != null && stock.definitions.Count > 1 && stock.definitions
+                    .Select(id => source.catalog.Find(id)).Count(EligibleAlias) >= 2);
+            var aliasDefinitions = aliasStock?.definitions.Select(id => source.catalog.Find(id))
+                .Where(EligibleAlias).Take(2).ToArray();
+            trace.Assert(aliasStock != null && aliasDefinitions?.Length == 2,
+                "two actual authored aliases share one ordered stock row for the fee aggregation fixture");
+            if (aliasStock != null && aliasDefinitions?.Length == 2)
+            {
+                string firstAlias = aliasDefinitions[0].id, secondAlias = aliasDefinitions[1].id;
+                L1DQueryDifferentialCase(trace, source, carId, "combined-total-fee-two-ordered-alias-rows",
+                    new[]
+                    {
+                        new PartCartLine { action = CartAction.NewSet, definitionId = firstAlias, quantity = 1 },
+                        new PartCartLine { action = CartAction.NewSet, definitionId = secondAlias, quantity = 1 }
+                    }, CartQueryPurpose.Combined, CartQueryOutputRequest.None, inspectResult: result =>
+                    {
+                        var total = result.TotalResult; var fee = result.FeeResult;
+                        var purchases = total?.PurchaseRows ?? Array.Empty<CartQueryPurchaseRow>();
+                        long purchaseFee = purchases.Sum(row => (long)row.Fee);
+                        trace.Assert(total?.Success == true && fee?.Success == true && fee.HasDeliveryFee &&
+                            purchases.Length == 2 && purchases[0].RowIndex == 0 && purchases[0].DefinitionId == firstAlias &&
+                            purchases[1].RowIndex == 1 && purchases[1].DefinitionId == secondAlias &&
+                            purchases[0].MarketSourceOrdinal >= 0 && purchases[0].MarketSourceOrdinal == purchases[1].MarketSourceOrdinal &&
+                            purchases[0].LocalUnits == purchases[0].RequiredUnits && purchases[1].ExpressUnits == purchases[1].RequiredUnits &&
+                            purchaseFee == fee.DeliveryFee,
+                            "ordered alias rows allocate the first locally and the second by express, with Total fees matching FeeOnly");
+                    }, prepareFixture: fixture =>
+                    {
+                        foreach (var owner in new[] { fixture.Live, fixture.Frozen })
+                        {
+                            var stock = owner.inventory.market.parts.First(row => row.definitions.Contains(firstAlias));
+                            var fixtureCar = owner.cars.Single(value => value.instanceId == carId);
+                            stock.units = InventoryUnits.Count(owner, fixtureCar, owner.catalog.Find(firstAlias));
+                        }
+                    });
+            }
             var output = new CartQueryOutputRequest(new[] { carId }, includeCurrent: true, includeProposed: true);
             var newSet = new PartCartLine { action = CartAction.NewSet, definitionId = definition.id, quantity = 1 };
             var sale = new PartCartLine { action = CartAction.SellPart, assetId = "l1d-missing-sale-asset", quantity = 1 };
@@ -1992,9 +2052,39 @@ namespace DragLab.Runtime
             trace.Add("SALE_VALIDATION_LAZINESS|invalidCash=-1|noSaleTotalExpected=success|saleTotalExpected=TotalRow/0");
         }
 
+        static void L1DCompactMarketFreshnessChecks(Trace trace, PlayerProfile owner)
+        {
+            var market = owner.inventory.market;
+            var stock = market.parts.FirstOrDefault(row => row != null && row.definitions.Count > 0);
+            trace.Assert(stock != null, "compact market freshness uses a stocked product with an alias");
+            if (stock == null) return;
+            var full = new CartQueryProvenanceFence(true);
+            var compact = new CartQueryProvenanceFence(false);
+            full.PinMarket(owner);
+            compact.PinMarket(owner);
+            void Check(bool expected, string label) =>
+                trace.Assert(full.IsCurrent == expected && compact.IsCurrent == expected,
+                    "full and compact market proofs agree / " + label);
+            Check(true, "original stock");
+            int units = stock.units;
+            stock.units++;
+            Check(false, "quantity changed");
+            stock.units = units;
+            var aliases = stock.definitions;
+            string first = aliases[0];
+            aliases[0] = first + ":stale";
+            Check(false, "alias changed");
+            aliases[0] = first;
+            stock.definitions = new List<string>(aliases);
+            Check(false, "alias list replaced with equal contents");
+            stock.definitions = aliases;
+            Check(true, "original stock restored");
+        }
+
         static void L1DQueryFreshRecalculationChecks(Trace trace)
         {
             CartPreviewCharacterizationFixtures.CreateNormalized(out var owner, out var carId, 20261113u);
+            L1DCompactMarketFreshnessChecks(trace, owner);
             owner.catalog = C0NewIndependentCatalog(owner.catalog, C0CatalogShape.Warm);
             var car = owner.cars.Find(value => value != null && value.instanceId == carId);
             var offer = car == null ? null : FindOffer(owner, car, PartCategory.HeadIntake, false);
@@ -2134,6 +2224,296 @@ namespace DragLab.Runtime
             }
             trace.Add("VALIDATION_PROOF|ordinaryPublicHit=" + publicProof + "|dealerPublicRetryHit=" + retryProof +
                 "|typedRetryBypass=" + (VehicleListings.ValidationProofHitsForChecks - hitsBefore == 0));
+            L1DQueryTypedListingProofChecks(trace);
+            L1DQueryTypedListingProofBenchmark(trace);
+        }
+
+        static CartQueryReferenceCall L1DTypedListingTrustedCall(PlayerProfile owner, PlayerProfile scopeOwner = null,
+            bool trustProof = true)
+        {
+            using (var scope = new CartQueryOperationScope(scopeOwner ?? owner, true, trustProof))
+            {
+                var reader = scope.GetCatalog();
+                scope.ResolveCatalog();
+                return CartQueryReferenceInvoke(() => MechanicsOwnership.ValidateForQuoteTyped(owner, reader, reader,
+                    L1DQueryEmptyReservations(), scope));
+            }
+        }
+
+        static CartQueryReferenceCall L1DTypedListingFullCall(PlayerProfile owner)
+        {
+            using (var explicitReader = CartApplyCatalogReaders.Scoped(owner.catalog))
+            using (var profileReader = CartApplyCatalogReaders.Scoped(owner.catalog))
+                return CartQueryReferenceInvoke(() => MechanicsOwnership.ValidateForQuoteTyped(owner, explicitReader,
+                    profileReader, L1DQueryEmptyReservations()));
+        }
+
+        static bool L1DTypedListingCallClean(CartQueryReferenceCall call)
+            => call != null && call.Error == null && call.JsonCalls == 0 && call.Identities != null &&
+                call.Identities.Closed && call.Identities.Count == 0 && !call.Identities.Overflowed;
+
+        static void L1DQueryTypedListingProofChecks(Trace trace)
+        {
+            CartPreviewCharacterizationFixtures.CreateNormalized(out var owner, out _, 20261201u);
+            bool warm = L1DQueryWarmProofCatalog(owner.catalog);
+            trace.Assert(warm && !VehicleListings.DirectProofMatchesForChecks(owner, owner.catalog),
+                "typed proof fixture starts with a warm ready catalogue and no validation certificate");
+            if (!warm) return;
+
+            long typedHits = VehicleListings.TypedValidationProofHitsForChecks;
+            long typedRuns = VehicleListings.TypedValidationCoreRunsForChecks;
+            var unprimed = L1DTypedListingTrustedCall(owner);
+            trace.Assert(L1DTypedListingCallClean(unprimed) && Equals(unprimed.Value, null) &&
+                VehicleListings.TypedValidationProofHitsForChecks == typedHits &&
+                VehicleListings.TypedValidationCoreRunsForChecks == typedRuns + 1 &&
+                !VehicleListings.DirectProofMatchesForChecks(owner, owner.catalog),
+                "trusted deferred typed validation without a public certificate runs the full typed core and stores no proof");
+
+            typedHits = VehicleListings.TypedValidationProofHitsForChecks;
+            typedRuns = VehicleListings.TypedValidationCoreRunsForChecks;
+            var arbitrary = L1DTypedListingFullCall(owner);
+            trace.Assert(L1DTypedListingCallClean(arbitrary) && Equals(arbitrary.Value, null) &&
+                VehicleListings.TypedValidationProofHitsForChecks == typedHits &&
+                VehicleListings.TypedValidationCoreRunsForChecks == typedRuns + 1,
+                "arbitrary typed readers stay uncached even after an unprimed trusted call");
+
+            long publicRuns = VehicleListings.ValidationCoreRunsForChecks;
+            var publicSeed = VehicleListings.Validate(owner, owner.catalog);
+            trace.Assert(publicSeed == null && VehicleListings.ValidationCoreRunsForChecks == publicRuns + 1 &&
+                VehicleListings.DirectProofMatchesForChecks(owner, owner.catalog),
+                "public validation creates the independent successful certificate used by trusted typed promotion");
+            typedHits = VehicleListings.TypedValidationProofHitsForChecks;
+            typedRuns = VehicleListings.TypedValidationCoreRunsForChecks;
+            var promotion = L1DTypedListingTrustedCall(owner);
+            bool promoted = L1DTypedListingCallClean(promotion) && Equals(promotion.Value, null) &&
+                VehicleListings.TypedValidationProofHitsForChecks == typedHits &&
+                VehicleListings.TypedValidationCoreRunsForChecks == typedRuns + 1;
+            var trustedHit = L1DTypedListingTrustedCall(owner);
+            bool hit = L1DTypedListingCallClean(trustedHit) && Equals(trustedHit.Value, null) &&
+                VehicleListings.TypedValidationProofHitsForChecks == typedHits + 1 &&
+                VehicleListings.TypedValidationCoreRunsForChecks == typedRuns + 1;
+            trace.Assert(promoted && hit,
+                "trusted exact deferred readers promote only after typed success, then reuse the exact typed proof");
+
+            long publicHits = VehicleListings.ValidationProofHitsForChecks;
+            publicRuns = VehicleListings.ValidationCoreRunsForChecks;
+            string publicAgain = MechanicsOwnership.ValidateForQuote(owner, owner.catalog);
+            trace.Assert(publicAgain == null && VehicleListings.ValidationProofHitsForChecks == publicHits + 1 &&
+                VehicleListings.ValidationCoreRunsForChecks == publicRuns,
+                "typed proof promotion preserves the independent public validation eligibility bit");
+
+            var foreignOwner = CartPreviewLiteralTestClone.Copy(owner);
+            typedHits = VehicleListings.TypedValidationProofHitsForChecks;
+            typedRuns = VehicleListings.TypedValidationCoreRunsForChecks;
+            var wrongOwnerScope = L1DTypedListingTrustedCall(owner, foreignOwner);
+            trace.Assert(L1DTypedListingCallClean(wrongOwnerScope) && Equals(wrongOwnerScope.Value, null) &&
+                VehicleListings.TypedValidationProofHitsForChecks == typedHits &&
+                VehicleListings.TypedValidationCoreRunsForChecks == typedRuns + 1,
+                "a deferred reader scoped to another profile cannot hit the existing typed proof");
+
+            var wrongCatalogOwner = CartPreviewLiteralTestClone.Copy(owner);
+            wrongCatalogOwner.catalog = C0NewIndependentCatalog(owner.catalog, C0CatalogShape.Warm);
+            bool wrongCatalogWarm = L1DQueryWarmProofCatalog(wrongCatalogOwner.catalog);
+            if (wrongCatalogWarm)
+            {
+                using (var foreignScope = new CartQueryOperationScope(wrongCatalogOwner, true, true))
+                {
+                    var foreignReader = foreignScope.GetCatalog();
+                    foreignScope.ResolveCatalog();
+                    typedHits = VehicleListings.TypedValidationProofHitsForChecks;
+                    typedRuns = VehicleListings.TypedValidationCoreRunsForChecks;
+                    var catalogMismatch = CartQueryReferenceInvoke(() => MechanicsOwnership.ValidateForQuoteTyped(owner,
+                        foreignReader, foreignReader, L1DQueryEmptyReservations(), foreignScope));
+                    trace.Assert(L1DTypedListingCallClean(catalogMismatch) &&
+                        VehicleListings.TypedValidationProofHitsForChecks == typedHits &&
+                        VehicleListings.TypedValidationCoreRunsForChecks == typedRuns + 1,
+                        "deferred reader from a different catalogue falls back to the exact typed core");
+                }
+            }
+
+            L1DTypedListingProofMutationCase(trace, "typed-proof-invalid-listing-price", owner,
+                profile => profile.vehicleStock.listings[0].price = 0,
+                profile => profile.vehicleStock.listings[0].price = Math.Max(1, profile.vehicleStock.listings[0].cataloguePrice));
+            L1DTypedListingProofMutationCase(trace, "typed-proof-invalid-listing-condition", owner,
+                profile => profile.vehicleStock.listings[0].parts[0].condition.health = float.NaN,
+                profile => profile.vehicleStock.listings[0].parts[0].condition.health = 1);
+            string originalOwnedPartId = owner.parts[0].instanceId;
+            L1DTypedListingProofMutationCase(trace, "typed-proof-owned-part-identity-collides-with-listing", owner,
+                profile => profile.parts[0].instanceId = profile.vehicleStock.listings[0].parts[0].instanceId,
+                profile => profile.parts[0].instanceId = originalOwnedPartId);
+
+            var definitionOwner = CartPreviewLiteralTestClone.Copy(owner);
+            definitionOwner.catalog = C0NewIndependentCatalog(owner.catalog, C0CatalogShape.Warm);
+            trace.Assert(L1DQueryWarmProofCatalog(definitionOwner.catalog) &&
+                VehicleListings.Validate(definitionOwner, definitionOwner.catalog) == null,
+                "authored edit test seeds a successful certificate on its independent catalogue");
+            _ = L1DTypedListingTrustedCall(definitionOwner);
+            typedHits = VehicleListings.TypedValidationProofHitsForChecks;
+            _ = L1DTypedListingTrustedCall(definitionOwner);
+            trace.Assert(VehicleListings.TypedValidationProofHitsForChecks == typedHits + 1,
+                "authored edit test observes a typed proof hit before mutating the catalogue");
+            var authored = definitionOwner.catalog.parts.First(value => value != null && value.price >= 0);
+            int authoredPrice = authored.price;
+            authored.price = checked(authored.price + 1);
+            var refs = C0ProfileReferences(definitionOwner);
+            string definitionBefore = SourceSnapshot(definitionOwner);
+            typedHits = VehicleListings.TypedValidationProofHitsForChecks;
+            typedRuns = VehicleListings.TypedValidationCoreRunsForChecks;
+            var definitionEdit = L1DTypedListingTrustedCall(definitionOwner);
+            bool definitionMiss = L1DTypedListingCallClean(definitionEdit) && Equals(definitionEdit.Value, null) &&
+                VehicleListings.TypedValidationProofHitsForChecks == typedHits &&
+                VehicleListings.TypedValidationCoreRunsForChecks == typedRuns + 1 &&
+                definitionBefore == SourceSnapshot(definitionOwner) && authored.price == authoredPrice + 1 &&
+                C0SameReferences(refs, C0ProfileReferences(definitionOwner));
+            authored.price = authoredPrice;
+            trace.Assert(L1DQueryWarmProofCatalog(definitionOwner.catalog) &&
+                VehicleListings.Validate(definitionOwner, definitionOwner.catalog) == null,
+                "index rebuild test refreshes the certificate after repairing the catalogue");
+            _ = L1DTypedListingTrustedCall(definitionOwner);
+            typedHits = VehicleListings.TypedValidationProofHitsForChecks;
+            _ = L1DTypedListingTrustedCall(definitionOwner);
+            trace.Assert(VehicleListings.TypedValidationProofHitsForChecks == typedHits + 1,
+                "index rebuild test observes a typed proof hit before rebuilding");
+            definitionOwner.catalog.RebuildIndexes();
+            var rebuiltReferences = C0ProfileReferences(definitionOwner);
+            string rebuiltSource = SourceSnapshot(definitionOwner);
+            typedHits = VehicleListings.TypedValidationProofHitsForChecks;
+            typedRuns = VehicleListings.TypedValidationCoreRunsForChecks;
+            var rebuiltIndex = L1DTypedListingTrustedCall(definitionOwner);
+            trace.Assert(definitionMiss && L1DTypedListingCallClean(rebuiltIndex) && Equals(rebuiltIndex.Value, null) &&
+                VehicleListings.TypedValidationProofHitsForChecks == typedHits &&
+                VehicleListings.TypedValidationCoreRunsForChecks == typedRuns + 1 &&
+                rebuiltSource == SourceSnapshot(definitionOwner) && C0SameReferences(rebuiltReferences, C0ProfileReferences(definitionOwner)),
+                "same-revision authored definition edits and catalogue index rebuilds invalidate typed reuse without profile mutation");
+
+            CartPreviewCharacterizationFixtures.CreateNormalized(out var coldOwner, out _, 20261202u);
+            coldOwner.catalog = C0NewIndependentCatalog(coldOwner.catalog, C0CatalogShape.ColdIndex);
+            bool readyBeforeColdCall = MarketCatalogLayout.TryCaptureReadyContentToken(coldOwner.catalog, out _);
+            typedHits = VehicleListings.TypedValidationProofHitsForChecks;
+            typedRuns = VehicleListings.TypedValidationCoreRunsForChecks;
+            var coldOne = L1DTypedListingTrustedCall(coldOwner);
+            var coldTwo = L1DTypedListingTrustedCall(coldOwner);
+            trace.Assert(!readyBeforeColdCall && L1DTypedListingCallClean(coldOne) &&
+                L1DTypedListingCallClean(coldTwo) && Equals(coldOne.Value, null) && Equals(coldTwo.Value, null) &&
+                VehicleListings.TypedValidationProofHitsForChecks == typedHits &&
+                VehicleListings.TypedValidationCoreRunsForChecks == typedRuns + 2,
+                "cold catalogue readiness gate safely leaves both trusted calls on the exact typed core");
+
+            trace.Add("TYPED_VALIDATION_PROOF|unprimedTrustedStores=false|publicEligibilityIndependent=true|foreignOwnerAndCatalogUncached=true|sameRevisionListingPartConditionInvalidation=checked|catalogContentAndIndexInvalidation=checked|coldReadyGateFallback=checked|jsonAndIdentitySideEffects=zero");
+        }
+
+        static void L1DTypedListingProofMutationCase(Trace trace, string label, PlayerProfile baseline,
+            Action<PlayerProfile> invalidate, Action<PlayerProfile> repair)
+        {
+            var owner = CartPreviewLiteralTestClone.Copy(baseline);
+            bool ready = L1DQueryWarmProofCatalog(owner.catalog);
+            trace.Assert(ready, label + " / catalogue is ready before proof seeding");
+            if (!ready) return;
+            string publicSeed = VehicleListings.Validate(owner, owner.catalog);
+            var promotion = L1DTypedListingTrustedCall(owner);
+            var hit = L1DTypedListingTrustedCall(owner);
+            trace.Assert(publicSeed == null && Equals(promotion.Value, null) && Equals(hit.Value, null),
+                label + " / public success is promoted and then hit before mutation");
+            invalidate(owner);
+            long revision = owner.revision;
+            string before = SourceSnapshot(owner);
+            string catalogBefore = CatalogSnapshot(owner);
+            object[] refs = C0ProfileReferences(owner);
+            var random = UnityEngine.Random.state;
+            long hits = VehicleListings.TypedValidationProofHitsForChecks;
+            long runs = VehicleListings.TypedValidationCoreRunsForChecks;
+            var uncached = L1DTypedListingFullCall(owner);
+            var trusted = L1DTypedListingTrustedCall(owner);
+            bool invalidExact = L1DTypedListingCallClean(uncached) && L1DTypedListingCallClean(trusted) &&
+                uncached.Value is string && Equals(uncached.Value, trusted.Value) &&
+                VehicleListings.TypedValidationProofHitsForChecks == hits &&
+                VehicleListings.TypedValidationCoreRunsForChecks == runs + 2 && owner.revision == revision &&
+                before == SourceSnapshot(owner) && catalogBefore == CatalogSnapshot(owner) &&
+                C0SameReferences(refs, C0ProfileReferences(owner)) && random.Equals(UnityEngine.Random.state);
+            repair(owner);
+            var repairedFull = L1DTypedListingFullCall(owner);
+            var repairedTrusted = L1DTypedListingTrustedCall(owner);
+            bool repairExact = L1DTypedListingCallClean(repairedFull) && L1DTypedListingCallClean(repairedTrusted) &&
+                Equals(repairedFull.Value, null) && Equals(repairedTrusted.Value, null) &&
+                VehicleListings.TypedValidationProofHitsForChecks == hits &&
+                VehicleListings.TypedValidationCoreRunsForChecks == runs + 4;
+            string repairedPublic = VehicleListings.Validate(owner, owner.catalog);
+            var repairedPromotion = L1DTypedListingTrustedCall(owner);
+            var repairedHit = L1DTypedListingTrustedCall(owner);
+            trace.Assert(invalidExact && repairExact && repairedPublic == null &&
+                Equals(repairedPromotion.Value, null) && Equals(repairedHit.Value, null) &&
+                VehicleListings.TypedValidationProofHitsForChecks == hits + 1 &&
+                VehicleListings.TypedValidationCoreRunsForChecks == runs + 5,
+                label + " / invalid same-revision source returns the same uncached typed error, does not promote, and repair revalidates before a later hit");
+        }
+
+        static void L1DQueryTypedListingProofBenchmark(Trace trace)
+        {
+            CartPreviewCharacterizationFixtures.CreateNormalized(out var owner, out var carId, 20261203u);
+            var car = owner.cars.Single(value => value.instanceId == carId);
+            var offer = FindOffer(owner, car, PartCategory.HeadIntake, false);
+            string assetId = offer == null ? null : PartOperations.Buy(owner, owner.catalog, carId, offer.id, false);
+            trace.Assert(offer != null && !string.IsNullOrEmpty(assetId),
+                "typed proof benchmark uses an actual normalized cart-sale asset");
+            if (offer == null || string.IsNullOrEmpty(assetId)) return;
+            bool ready = L1DQueryWarmProofCatalog(owner.catalog);
+            trace.Assert(ready, "typed proof benchmark catalog token is ready before samples");
+            if (!ready) return;
+            var rows = new[] { new PartCartLine { action = CartAction.SellPart, assetId = assetId, quantity = 1 } };
+            var input = CartQueryInput.Capture(rows);
+            var policy = ValuationPolicy.Defaults();
+            var clock = new CartQueryClockInput(CartPreviewCharacterizationFixtures.FixedNowTicks);
+            long jsonBefore = RuntimeDataEncodingProbe.CurrentThreadJsonCallCount;
+            double publicSeedMs;
+            var watch = new System.Diagnostics.Stopwatch();
+            watch.Start(); string publicSeed = VehicleListings.Validate(owner, owner.catalog); watch.Stop();
+            publicSeedMs = watch.Elapsed.TotalMilliseconds;
+            long typedHits = VehicleListings.TypedValidationProofHitsForChecks;
+            long typedRuns = VehicleListings.TypedValidationCoreRunsForChecks;
+            watch.Restart(); var promotion = L1DTypedListingTrustedCall(owner); watch.Stop();
+            double promotionMs = watch.Elapsed.TotalMilliseconds;
+            var query = OrderedCartQueryProjection.Evaluate(owner, carId, input, L1DQueryEmptyReservations(),
+                CartQueryPurpose.TotalOnly, CartQueryOutputRequest.None, policy, clock, true, false,
+                trustTypedVehicleListingsProof: true);
+            trace.Assert(publicSeed == null && promotion.Value == null && query.TotalResult?.Success == true &&
+                VehicleListings.TypedValidationProofHitsForChecks == typedHits + 1 &&
+                VehicleListings.TypedValidationCoreRunsForChecks == typedRuns + 1,
+                "actual cart-sale query reaches the promoted trusted typed listing proof");
+
+            var trustedSamples = new double[9];
+            var fullSamples = new double[9];
+            for (int i = 0; i < trustedSamples.Length; i++)
+            {
+                watch.Restart(); var call = L1DTypedListingTrustedCall(owner); watch.Stop();
+                trustedSamples[i] = watch.Elapsed.TotalMilliseconds;
+                trace.Assert(L1DTypedListingCallClean(call) && Equals(call.Value, null),
+                    "trusted typed validation benchmark sample remains successful / " + i);
+                watch.Restart(); call = L1DTypedListingTrustedCall(owner, trustProof: false); watch.Stop();
+                fullSamples[i] = watch.Elapsed.TotalMilliseconds;
+                trace.Assert(L1DTypedListingCallClean(call) && Equals(call.Value, null),
+                    "forced full typed validation benchmark sample remains successful / " + i);
+            }
+            Func<double[], double> median = values => values.OrderBy(value => value).ElementAt(values.Length / 2);
+            var coldOwner = CartPreviewLiteralTestClone.Copy(owner);
+            var coldListing = coldOwner.vehicleStock.listings[0];
+            coldListing.price = Math.Max(1, coldListing.price + 1);
+            VehicleListings.Validate(coldOwner, coldOwner.catalog);
+            // Change a listed value after the public seed so this first trusted attempt measures
+            // the exact typed-core miss path before a matching public certificate can be reused.
+            coldListing.price = Math.Max(1, coldListing.price + 1);
+            watch.Restart(); var coldMiss = L1DTypedListingTrustedCall(coldOwner); watch.Stop();
+            double coldTypedMissMs = watch.Elapsed.TotalMilliseconds;
+            trace.Assert(L1DTypedListingCallClean(coldMiss) && Equals(coldMiss.Value, null),
+                "cold typed miss is timed separately from warmed proof hits");
+            trace.Assert(RuntimeDataEncodingProbe.CurrentThreadJsonCallCount == jsonBefore,
+                "typed proof and benchmark samples make no runtime JSON calls");
+            trace.Add("TYPED_VALIDATION_BENCH|fixture=actual-cart-sale|samples=9|publicSeedMs=" + publicSeedMs.ToString("F4", CultureInfo.InvariantCulture) +
+                "|typedPromotionCoreMs=" + promotionMs.ToString("F4", CultureInfo.InvariantCulture) +
+                "|trustedHitMedianMs=" + median(trustedSamples).ToString("F4", CultureInfo.InvariantCulture) +
+                "|forcedFullTypedMedianMs=" + median(fullSamples).ToString("F4", CultureInfo.InvariantCulture) +
+                "|staleCertificateTypedMissMs=" + coldTypedMissMs.ToString("F4", CultureInfo.InvariantCulture) +
+                "|trustedHitSamples=" + string.Join(",", trustedSamples.Select(value => value.ToString("F4", CultureInfo.InvariantCulture))) +
+                "|forcedFullSamples=" + string.Join(",", fullSamples.Select(value => value.ToString("F4", CultureInfo.InvariantCulture))));
         }
 
         static bool L1DQueryWarmProofCatalog(MechanicalCatalog catalog)

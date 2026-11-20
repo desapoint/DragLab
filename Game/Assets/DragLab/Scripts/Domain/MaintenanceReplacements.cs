@@ -23,12 +23,39 @@ namespace DragLab.Domain.Mechanics
         public List<PartCartLine> lines;
         public int cost,deliveryFee,localUnits,expressUnits;
         public readonly Dictionary<string,SupplyQuote> supply=new Dictionary<string,SupplyQuote>();
+        internal CartQueryTotalResult QueryTotal;
     }
     // Selection is read-only. Checkout uses the same matched sets, exact units and stock ledger as Build.
     public static class MaintenanceReplacements
     {
         // Work on copies: a conflict must not partly modify an existing shopping basket.
         public static ReplacementCartPlan AddToCart(PlayerProfile p,string carId,ReplacementPlan plan,IEnumerable<PartCartLine> existing,ValuationPolicy policy=null)
+        {
+            var rows=MergeRows(plan,existing);
+            var result=new ReplacementCartPlan{lines=rows,cost=PartCart.Total(p,carId,rows,policy,includeOwnerReservation:true)};
+            var car=p.cars.Find(c=>c.instanceId==carId);var ledger=new PartsMarket.Ledger(p,p.inventory.cart?.carId==carId);
+            foreach(var row in rows.Where(l=>l.action==CartAction.NewSet||l.action==CartAction.NewUnits)){
+                var d=p.catalog.Find(row.definitionId);int count=InventoryUnits.Count(p,car,d);bool unit=row.action==CartAction.NewUnits;
+                var q=ledger.Take(d,unit?1:count,unit?InventoryPricing.NewUnit(d,count):d.price,row.quantity);
+                result.deliveryFee=checked(result.deliveryFee+q.fee);result.localUnits+=q.localUnits;result.expressUnits+=q.expressUnits;
+                result.supply[row.action+"/"+row.definitionId+"/"+row.role]=q;
+            }
+            return result;
+        }
+        // Live native previews use the ordered typed total as their single price and supply authority.
+        internal static ReplacementCartPlan AddToCart(ReplacementPlan plan,IEnumerable<PartCartLine> existing,CartQueryTotalResult total)
+        {
+            if(total==null||!total.Success||!total.HasTotal)throw new InvalidOperationException(total?.ErrorMessage??"Cart total is unavailable.");
+            var rows=MergeRows(plan,existing);
+            var purchases=total.PurchaseRows;
+            var result=new ReplacementCartPlan{lines=rows,cost=total.Total,QueryTotal=total};
+            foreach(var group in purchases.GroupBy(q=>q.Action+"/"+q.DefinitionId+"/"+q.Role)){
+                var quote=new SupplyQuote{cost=group.Sum(q=>q.Cost),fee=group.Sum(q=>q.Fee),localUnits=group.Sum(q=>q.LocalUnits),expressUnits=group.Sum(q=>q.ExpressUnits)};
+                result.supply[group.Key]=quote;result.deliveryFee=checked(result.deliveryFee+quote.fee);result.localUnits=checked(result.localUnits+quote.localUnits);result.expressUnits=checked(result.expressUnits+quote.expressUnits);
+            }
+            return result;
+        }
+        internal static List<PartCartLine> MergeRows(ReplacementPlan plan,IEnumerable<PartCartLine> existing)
         {
             var rows=existing.Select(l=>l.Copy()).ToList();
             foreach(var replacement in plan.lines){
@@ -43,15 +70,7 @@ namespace DragLab.Domain.Mechanics
                 if(replacement.action==CartAction.NewUnits){line.positions=(line.install?line.positions:Enumerable.Empty<string>()).Union(replacement.positions).ToList();line.quantity=Math.Max(line.quantity,line.positions.Count);}
                 line.install=true;
             }
-            var result=new ReplacementCartPlan{lines=rows,cost=PartCart.Total(p,carId,rows,policy,includeOwnerReservation:true)};
-            var car=p.cars.Find(c=>c.instanceId==carId);var ledger=new PartsMarket.Ledger(p,p.inventory.cart?.carId==carId);
-            foreach(var row in rows.Where(l=>l.action==CartAction.NewSet||l.action==CartAction.NewUnits)){
-                var d=p.catalog.Find(row.definitionId);int count=InventoryUnits.Count(p,car,d);bool unit=row.action==CartAction.NewUnits;
-                var q=ledger.Take(d,unit?1:count,unit?InventoryPricing.NewUnit(d,count):d.price,row.quantity);
-                result.deliveryFee=checked(result.deliveryFee+q.fee);result.localUnits+=q.localUnits;result.expressUnits+=q.expressUnits;
-                result.supply[row.action+"/"+row.definitionId+"/"+row.role]=q;
-            }
-            return result;
+            return rows;
         }
         static bool Broken(ComponentCondition c)=>c.failed||c.health<=0;
         static bool Select(bool broken,double health,bool brokenOnly,double threshold)=>broken||!brokenOnly&&health<threshold/100;

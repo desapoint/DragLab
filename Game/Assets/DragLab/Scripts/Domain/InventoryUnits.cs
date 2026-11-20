@@ -20,7 +20,7 @@ namespace DragLab.Domain.Mechanics
         }
         internal static VehicleSpec Spec(ICartApplyState state,PartMoveCarState car,PartDefinition d)
         {
-            if(car==null||!state.Catalog.Fits(state.Catalog.Spec(car.VehicleId),d))return PartsMarket.Reference(state,d);
+            if(car==null||!state.Catalog.FitsModel(car.VehicleId,d))return PartsMarket.Reference(state,d);
             var map=state.CarDefinitions(car);map[d.category]=d.id;return state.Catalog.Resolve(car.VehicleId,map,car.Tune).spec;
         }
         public static PartInstance Template(PlayerProfile p,OwnedCar car,PartDefinition d)
@@ -34,7 +34,7 @@ namespace DragLab.Domain.Mechanics
         }
         internal static PartInstance Template(ICartApplyState state,PartMoveCarState car,PartDefinition d)
         {
-            if((car==null||!state.Catalog.Fits(state.Catalog.Spec(car.VehicleId),d))&&!PartsMarket.FitsAny(state,d))
+            if((car==null||!state.Catalog.FitsModel(car.VehicleId,d))&&!PartsMarket.FitsAny(state,d))
                 return new PartInstance{instanceId="unavailable-template",definitionId=d.id};
             var spec=Spec(state,car,d);
             var pack=new PartInstance{instanceId="offer-template",definitionId=d.id};
@@ -110,7 +110,7 @@ namespace DragLab.Domain.Mechanics
         internal static string[] Positions(ICartApplyState state,PartMoveCarState car,string definition,string role)
         {
             var d=state.Catalog.FindDefinition(definition);
-            if(d==null||!state.Catalog.Fits(state.Catalog.Spec(car.VehicleId),d))return new string[0];
+            if(d==null||!state.Catalog.FitsModel(car.VehicleId,d))return new string[0];
             var pack=car.Bindings.Select(binding=>binding==null?null:state.FindPart(state.IdentityFromOwnedField(binding.partInstanceId)))
                 .FirstOrDefault(i=>d.category==PartCategory.Tires||d.category==PartCategory.Wheels?i!=null&&i.slot==d.category.ToString():i!=null&&i.definitionId==definition);
             if(pack==null)return new string[0];
@@ -160,7 +160,7 @@ namespace DragLab.Domain.Mechanics
                 .FirstOrDefault(item=>unit.tireUnit?item!=null&&item.slot==PartCategory.Tires.ToString():item!=null&&item.definitionId==unit.definitionId)
                 ??throw new InvalidOperationException("Individual replacement needs the same installed specification; use a complete kit to change specification.");
             var incoming=state.Catalog.FindDefinition(unit.definitionId);
-            if(incoming==null||!state.Catalog.Fits(state.Catalog.Spec(car.VehicleId),incoming))throw new InvalidOperationException("Individual part does not fit this car.");
+            if(incoming==null||!state.Catalog.FitsModel(car.VehicleId,incoming))throw new InvalidOperationException("Individual part does not fit this car.");
             if(unit.tire==null)
             {
                 EngineElementService.Replace(state,carId,pack,position,unit,unitIdentity,rowIndex,quantityOrdinal,memberPolicy,useProjectedPosition);

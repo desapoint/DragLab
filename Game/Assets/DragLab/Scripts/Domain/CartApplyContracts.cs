@@ -62,6 +62,7 @@ namespace DragLab.Domain.Mechanics
     internal interface ICartCatalogRead : IDisposable
     {
         string[] Models();
+        bool FitsModel(string model, PartDefinition definition);
         CartApplyCatalogProduct FindProduct(string id);
         PartDefinition FindDefinition(string id);
         Dictionary<PartCategory, string> Recipe(string model);
@@ -292,20 +293,24 @@ namespace DragLab.Domain.Mechanics
         readonly string[] targetCarIds;
         internal readonly bool IncludeCurrent, IncludeProposed, RunUnassistedProbe;
         internal readonly bool IncludeHealthyCurrent, IncludeHealthyProposed;
+        internal readonly bool InferStatCategories;
+        internal readonly bool ReuseCurrentForEmptyPlan;
         internal readonly InspectionStatRequest Stats;
         internal static readonly CartQueryOutputRequest None = new CartQueryOutputRequest(null, false, false, false);
         internal string[] TargetCarIds => targetCarIds == null ? null : (string[])targetCarIds.Clone();
-        internal bool IsCanonicalNone => targetCarIds == null && !IncludeCurrent && !IncludeProposed && !RunUnassistedProbe && !IncludeHealthyCurrent && !IncludeHealthyProposed && Stats == null;
+        internal bool IsCanonicalNone => targetCarIds == null && !IncludeCurrent && !IncludeProposed && !RunUnassistedProbe && !IncludeHealthyCurrent && !IncludeHealthyProposed && Stats == null && !InferStatCategories && !ReuseCurrentForEmptyPlan;
 
         internal CartQueryOutputRequest(string[] targetCarIds, bool includeCurrent = false,
             bool includeProposed = false, bool runUnassistedProbe = false,
             bool includeHealthyCurrent = false, bool includeHealthyProposed = false,
-            InspectionStatRequest stats = null)
+            InspectionStatRequest stats = null, bool inferStatCategories = false, bool reuseCurrentForEmptyPlan = false)
         {
             this.targetCarIds = targetCarIds == null ? null : (string[])targetCarIds.Clone();
             IncludeCurrent = includeCurrent; IncludeProposed = includeProposed; RunUnassistedProbe = runUnassistedProbe;
             IncludeHealthyCurrent = includeHealthyCurrent; IncludeHealthyProposed = includeHealthyProposed;
             Stats = stats;
+            InferStatCategories = inferStatCategories;
+            ReuseCurrentForEmptyPlan = reuseCurrentForEmptyPlan;
         }
     }
 

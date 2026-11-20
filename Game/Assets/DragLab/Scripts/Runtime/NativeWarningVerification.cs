@@ -67,7 +67,10 @@ namespace DragLab.Runtime
             Check(shell.OwnedDetailsOpen&&p.SelectedCar==car,"Dialog Close returns to the same car details");yield return Click(input,"ownedBack");
             Check(before==JsonUtility.ToJson(p)&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Car warning browsing never repairs, edits resources or saves player state");
             yield return Click(input,"navBuild");yield return WaitParts();game.ClearNativeCart();game.StageNativePurchase(piston.definitionId,null,1,true);yield return Click(input,"partsCart");
-            int preview=shell.CartPreviewBuildCount;var current=shell.Root.Q<NativeStatsPanel>("cartStats").Current.Inspection;var planned=shell.Root.Q<NativeStatsPanel>("cartStats").Proposed.Inspection;
+            yield return WaitPurchaseState(()=>shell.Root.Q<NativeStatsPanel>("cartStats")!=null,"The cart publishes its comparison before warning inspection");
+            int preview=shell.CartPreviewBuildCount;
+            var current=NativePartBrowser.Inspect(InspectionBuild.Capture(p,car));
+            var planned=NativePartBrowser.Inspect(InspectionBuild.Capture(p,car,cart:game.CartLines));
             var expected=NativeWarningOverview.Combine(current.warnings,planned.warnings,true);Check(expected.Any(w=>w.State=="Resolved"&&w.Display.title=="Individual Pistons fault"),"Real complete-set cart preview resolves the damaged piston fault");
             yield return Click(input,"cartWarnings");Check(shell.Root.Q("warningsGroup:Resolved")!=null&&WarningText().Contains("Individual Pistons fault"),"Cart exposes resolved faults together with any remaining warnings");
             Check(shell.Root.Q<Button>("cartWarnings").Q<Label>().text=="Warnings · "+expected.Length,"Cart button counts all combined issues, including resolved ones");yield return Capture("cart-warning-dialog");yield return Click(input,"modalClose");

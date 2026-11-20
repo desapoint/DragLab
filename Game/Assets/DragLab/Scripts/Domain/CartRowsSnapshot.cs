@@ -33,6 +33,14 @@ namespace DragLab.Domain
             return true;
         }
 
+        internal bool MatchesRows(IReadOnlyList<PartCartLine> live)
+        {
+            if (live == null || live.Count != rows.Length) return false;
+            for (int i = 0; i < rows.Length; i++)
+                if (!rows[i].MatchesRow(live[i])) return false;
+            return true;
+        }
+
         internal bool CartSignatureEquals(CartRowsSnapshot other)
         {
             if (ReferenceEquals(other, null) || rows.Length != other.rows.Length) return false;
@@ -111,6 +119,18 @@ namespace DragLab.Domain
                    string.Equals(DestinationId, other.DestinationId, StringComparison.Ordinal) &&
                    Destination == other.Destination && PositionsWasNull == other.PositionsWasNull &&
                    SamePositions(other, false);
+        }
+
+        internal bool MatchesRow(PartCartLine live)
+        {
+            if (live == null) return IsNullRow;
+            if (IsNullRow || DefinitionId != live.definitionId || Quantity != live.quantity || Install != live.install ||
+                PreparedBlock != live.preparedBlock || PreparationOwner != live.preparationOwner || Action != live.action ||
+                AssetId != live.assetId || Role != live.role || DestinationId != live.destinationId || Destination != live.destination ||
+                PositionsWasNull != (live.positions == null) || positions.Length != (live.positions?.Count ?? 0)) return false;
+            for (int i = 0; i < positions.Length; i++)
+                if (positions[i] != live.positions[i]) return false;
+            return true;
         }
 
         internal bool CartSignatureEquals(CartRowValue other)

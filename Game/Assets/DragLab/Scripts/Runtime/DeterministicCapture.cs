@@ -62,8 +62,18 @@ namespace DragLab.Runtime
 
     public sealed partial class PrototypeGame
     {
-        internal bool CaptureInspectionPending => inspectionTask!=null&&!inspectionTask.IsCompleted;
-        internal void CompleteCaptureInspection(){if(Build!=null&&!string.IsNullOrEmpty(Build.engineAssemblyId)&&savedStats!=null&&(screen=="Parts"||screen=="Tuning"||screen=="Stats"))RefreshInspection();}
+        internal bool CaptureInspectionPending => screen == "Parts"
+            ? !InterfaceComparison.IsReplacement("Parts") && (previewCart
+                ? cartInspectionTask != null && !cartInspectionTask.IsCompleted
+                : inspectionTask != null && !inspectionTask.IsCompleted)
+            : inspectionTask != null && !inspectionTask.IsCompleted;
+        internal void CompleteCaptureInspection()
+        {
+            if (screen == "Parts" && InterfaceComparison.IsReplacement("Parts")) return;
+            if (Build != null && !string.IsNullOrEmpty(Build.engineAssemblyId) &&
+                (screen == "Parts" || screen == "Tuning" || screen == "Stats") &&
+                (savedStats != null || DesktopCartCurrent != null)) RefreshInspection();
+        }
         internal Action BeginCaptureRace(string name)
         {
             if(race==null||!new[]{"race-gauges-driving","race-road-72kmh","race-road-126kmh","race-trapezoid-finish-approach","race-gauges-results"}.Contains(name))return null;
@@ -90,6 +100,6 @@ namespace DragLab.Runtime
     {
         internal bool CaptureTasksPending => (ownedRatings!=null&&!ownedRatings.IsCompleted)||(dealerRatings!=null&&!dealerRatings.IsCompleted)
             ||carInspections.Values.Any(c=>c?.Driving!=null&&!c.Driving.IsCompleted)
-            ||game.ScreenName=="Parts"&&!ModalOpen&&(PartBrowserPreparationPending||partsDetailId==null&&PartComparisonPending);
+            ||game.ScreenName=="Parts"&&!ModalOpen&&PartBrowserVisible&&(PartBrowserPreparationPending||partsDetailId==null&&PartComparisonPending);
     }
 }

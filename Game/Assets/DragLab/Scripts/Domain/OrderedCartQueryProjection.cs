@@ -47,14 +47,15 @@ namespace DragLab.Domain.Mechanics
 
         internal static CartQueryResult Evaluate(PlayerProfile owner, string carId, CartQueryInput input,
             ReservedBuildContext reservations, CartQueryPurpose purpose, CartQueryOutputRequest output,
-            ValuationPolicy policy, CartQueryClockInput clock, bool validateBlocks, bool includeOwnerReservation)
+            ValuationPolicy policy, CartQueryClockInput clock, bool validateBlocks, bool includeOwnerReservation,
+            bool includeReadProvenance = true, bool trustTypedVehicleListingsProof = false)
         {
             var requestError = ValidateRequest(input, reservations, purpose, output, validateBlocks,
                 includeOwnerReservation);
             if (requestError != null)
                 return new CartQueryResult(purpose, new CartQueryRequestError(requestError));
 
-            using (var scope = new CartQueryOperationScope(owner))
+            using (var scope = new CartQueryOperationScope(owner, includeReadProvenance, trustTypedVehicleListingsProof))
             {
                 switch (purpose)
                 {
@@ -94,7 +95,7 @@ namespace DragLab.Domain.Mechanics
             try
             {
                 var owner = scope.Owner;
-                var fence = new CartQueryProvenanceFence();
+                var fence = scope.CreateFence();
                 fence.PinReference("owner", "profile", () => scope.Owner);
                 var car = owner.cars.Find(value => value.instanceId == carId);
                 EngineRebuilds.RequireAvailable(car);
@@ -171,7 +172,7 @@ namespace DragLab.Domain.Mechanics
                             {
                                 CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.TotalSaleValidation);
                                 salePrices = Valuations.CreateQuerySalePriceView(owner, policy, "wholesale",
-                                    effectiveNowTicks, catalog, catalog, reservations);
+                                    effectiveNowTicks, catalog, catalog, reservations, scope);
                             }
                             int rounded = salePrices.DisplayLooseTotal(
                                 line.Action == CartAction.SellUnit ? ValuationKind.LooseElement : ValuationKind.LoosePart,
@@ -200,7 +201,7 @@ namespace DragLab.Domain.Mechanics
                         }
 
                         if (definition == null || definition.price < 0 ||
-                            line.Install && !catalog.Fits(catalog.Spec(car.vehicleId), definition) ||
+                            line.Install && !catalog.FitsModel(car.vehicleId, definition) ||
                             owner.reputation < definition.reputationRequired)
                             throw new InvalidOperationException("Unavailable/incompatible cart offer or reputation.");
                         fence.PinValue("owner", "reputation", () => owner.reputation);
@@ -382,7 +383,7 @@ namespace DragLab.Domain.Mechanics
             try
             {
                 var owner = scope.Owner;
-                var fence = new CartQueryProvenanceFence();
+                var fence = scope.CreateFence();
                 fence.PinReference("owner", "profile", () => scope.Owner);
                 var car = owner.cars.Find(value => value.instanceId == carId);
                 if (car != null)
@@ -485,7 +486,7 @@ namespace DragLab.Domain.Mechanics
             try
             {
                 var owner = scope.Owner;
-                var fence = new CartQueryProvenanceFence();
+                var fence = scope.CreateFence();
                 fence.PinReference("owner", "profile", () => scope.Owner);
                 var requestedCar = owner.cars.Find(value => value.instanceId == carId);
                 if (requestedCar == null)
@@ -501,8 +502,8 @@ namespace DragLab.Domain.Mechanics
 
                 // Physical preview follows its own reservation path: exact-cart ownership first,
                 // then active matching state. The state holds the temporary flag privately.
-                CartReservations.SameCart(owner, carId, input);
-                bool matches = CartReservations.Matches(owner, carId, input);
+                bool sameCart = CartReservations.SameCart(owner, carId, input);
+                bool matches = CartReservations.Active(owner) && sameCart;
                 fence.PinReservations(owner, carId, matches, false);
                 state.SetUsingCartReservation(matches);
 
@@ -575,7 +576,17 @@ namespace DragLab.Domain.Mechanics
                 CartHealthyInspectionPreview[] healthyProposed = null;
                 CarInspection[] proposedInspections = captureStats && targetCarIds != null
                     && output.IncludeProposed ? new CarInspection[targetCarIds.Length] : null;
-                if ((output.IncludeProposed || output.IncludeHealthyProposed) && targetCarIds != null)
+                // Empty preview rows have no physical effect. Share the owned current
+                // results when available, while preserving the requested output slots.
+                bool reuseCurrent = output.ReuseCurrentForEmptyPlan && input.Count == 0 && desktop == null && output.IncludeProposed &&
+                    current != null && (!output.IncludeHealthyProposed || healthyCurrent != null);
+                if (reuseCurrent)
+                {
+                    proposed = current;
+                    proposedInspections = currentInspections;
+                    if (output.IncludeHealthyProposed) healthyProposed = healthyCurrent;
+                }
+                else if ((output.IncludeProposed || output.IncludeHealthyProposed) && targetCarIds != null)
                 {
                     stage = CartQueryErrorStage.PhysicalResolve;
                     proposed = output.IncludeProposed ? new CartPhysicalPreview[targetCarIds.Length] : null;
@@ -604,9 +615,24 @@ namespace DragLab.Domain.Mechanics
                     stage = CartQueryErrorStage.PhysicalResolve;
                     stats = new InspectionStatPresentation[targetCarIds.Length];
                     for (int targetIndex = 0; targetIndex < targetCarIds.Length; targetIndex++)
-                        stats[targetIndex] = InspectionStatPresentation.Capture(targetCarIds[targetIndex],
-                            currentInspections[targetIndex],
-                            proposedInspections == null ? null : proposedInspections[targetIndex], output.Stats);
+                    {
+                        var before = currentInspections[targetIndex];
+                        var after = proposedInspections?[targetIndex];
+                        var request = output.Stats;
+                        if (output.InferStatCategories && after != null)
+                        {
+                            var affected = ReferenceEquals(before, after) ? Array.Empty<PartCategory>() : Enum.GetValues(typeof(PartCategory)).Cast<PartCategory>().Where(category =>
+                            {
+                                var slot = category.ToString();
+                                return !ReservedBuildValues.SamePartValues(
+                                    before.source.components.FirstOrDefault(part => part.slot == slot),
+                                    after.source.components.FirstOrDefault(part => part.slot == slot));
+                            }).ToArray();
+                            var views = affected.Length == 0 ? request.Views & ~InspectionStatViews.PartSpecific : request.Views;
+                            request = new InspectionStatRequest(views, affected);
+                        }
+                        stats[targetIndex] = InspectionStatPresentation.Capture(targetCarIds[targetIndex], before, after, request);
+                    }
                 }
 
                 scope.PinCatalog(fence);
@@ -871,6 +897,8 @@ namespace DragLab.Domain.Mechanics
 
     internal sealed class CartQueryOperationScope : IDisposable
     {
+        readonly bool includeReadProvenance;
+        readonly bool trustTypedVehicleListingsProof;
         PlayerProfile owner;
         MechanicalCatalog catalogSource;
         ICartCatalogRead catalog;
@@ -894,13 +922,18 @@ namespace DragLab.Domain.Mechanics
 #endif
         }
 
-        internal CartQueryOperationScope(PlayerProfile owner)
+        internal CartQueryOperationScope(PlayerProfile owner, bool includeReadProvenance = true,
+            bool trustTypedVehicleListingsProof = false)
         {
 #if UNITY_EDITOR
             System.Threading.Interlocked.Increment(ref scopesOpenedForChecks);
 #endif
             this.owner = owner;
+            this.includeReadProvenance = includeReadProvenance;
+            this.trustTypedVehicleListingsProof = trustTypedVehicleListingsProof;
         }
+
+        internal CartQueryProvenanceFence CreateFence() => new CartQueryProvenanceFence(includeReadProvenance);
 
         internal PlayerProfile Owner
         {
@@ -922,6 +955,21 @@ namespace DragLab.Domain.Mechanics
 #endif
             if (deferredCatalog == null) deferredCatalog = new CartQueryDeferredCatalogRead(this);
             return deferredCatalog;
+        }
+        // A proof can be used only by this live query operation and only when both
+        // typed validation readers are this scope's exact deferred reader.
+        internal bool TryGetTrustedVehicleListingsSource(PlayerProfile candidate,
+            ICartCatalogRead explicitReader, ICartCatalogRead profileReader, out MechanicalCatalog source)
+        {
+            source = null;
+            if (disposed || !trustTypedVehicleListingsProof || owner == null || !ReferenceEquals(candidate, owner) || deferredCatalog == null ||
+                !ReferenceEquals(explicitReader, deferredCatalog) || !ReferenceEquals(profileReader, deferredCatalog))
+                return false;
+            var captured = catalogSource;
+            if (captured == null || !ReferenceEquals(owner.catalog,captured) ||
+                !ReferenceEquals(candidate.catalog,captured)) return false;
+            source = captured;
+            return true;
         }
 
         internal ICartCatalogRead ResolveCatalog()
@@ -973,6 +1021,7 @@ namespace DragLab.Domain.Mechanics
         internal CartQueryDeferredCatalogRead(CartQueryOperationScope value) { scope = value; }
         ICartCatalogRead Reader => scope == null ? throw new ObjectDisposedException(nameof(CartQueryDeferredCatalogRead)) : scope.ResolveCatalog();
         public string[] Models() => Reader.Models();
+        public bool FitsModel(string model, PartDefinition definition) => Reader.FitsModel(model, definition);
         public CartApplyCatalogProduct FindProduct(string id) => Reader.FindProduct(id);
         public PartDefinition FindDefinition(string id) => Reader.FindDefinition(id);
         public Dictionary<PartCategory, string> Recipe(string model) => Reader.Recipe(model);
@@ -988,20 +1037,25 @@ namespace DragLab.Domain.Mechanics
     // must stay on one uninterrupted owning-thread turn; this is not a writer epoch.
     internal sealed class CartQueryProvenanceFence
     {
-        readonly List<CartQueryReadProvenance> dependencies = new List<CartQueryReadProvenance>();
+        readonly List<CartQueryReadProvenance> dependencies;
         readonly List<Func<bool>> checks = new List<Func<bool>>();
+
+        internal CartQueryProvenanceFence(bool includeReadProvenance)
+        {
+            if (includeReadProvenance) dependencies = new List<CartQueryReadProvenance>();
+        }
 
         internal void PinValue<T>(string kind, string key, Func<T> current, int ordinal = -1)
         {
             var expected = current();
-            dependencies.Add(new CartQueryReadProvenance(kind, key, Fingerprint(expected), ordinal));
+            dependencies?.Add(new CartQueryReadProvenance(kind, key, Fingerprint(expected), ordinal));
             checks.Add(() => EqualityComparer<T>.Default.Equals(expected, current()));
         }
 
         internal void PinReference<T>(string kind, string key, Func<T> current, int ordinal = -1) where T : class
         {
             var expected = current();
-            dependencies.Add(new CartQueryReadProvenance(kind, key,
+            dependencies?.Add(new CartQueryReadProvenance(kind, key,
                 expected == null ? "null" : "reference", ordinal));
             checks.Add(() => ReferenceEquals(expected, current()));
         }
@@ -1011,7 +1065,7 @@ namespace DragLab.Domain.Mechanics
             if (catalog == null) return;
             if (MarketCatalogLayout.TryCaptureReadyContentToken(catalog, out var token))
             {
-                dependencies.Add(new CartQueryReadProvenance("catalog", "ready-content-token", "ready"));
+                dependencies?.Add(new CartQueryReadProvenance("catalog", "ready-content-token", "ready"));
                 checks.Add(() => MarketCatalogLayout.TryCaptureReadyContentToken(catalog, out var current) &&
                     token.SameContent(current));
             }
@@ -1032,6 +1086,34 @@ namespace DragLab.Domain.Mechanics
             var stockRows = market.parts;
             PinReference("market", "parts", () => owner.inventory.market.parts);
             PinValue("market", "parts-count", () => owner.inventory.market.parts.Count);
+            if (dependencies == null)
+            {
+                // Keep the same exact freshness comparison without creating
+                // one closure and diagnostic record per stock or alias field.
+                var stocks = new (NewPartStock Row, int Units, int Initial, int Delivery, List<string> Aliases, string[] Ids)[stockRows.Count];
+                for (int row = 0; row < stocks.Length; row++)
+                {
+                    var stock = stockRows[row];
+                    stocks[row] = (stock, stock.units, stock.initialUnits, stock.deliveryPercent,
+                        stock.definitions, stock.definitions.ToArray());
+                }
+                checks.Add(() =>
+                {
+                    for (int row = 0; row < stocks.Length; row++)
+                    {
+                        var expected = stocks[row];
+                        var current = stockRows[row];
+                        if (!ReferenceEquals(expected.Row, current) || expected.Units != current.units ||
+                            expected.Initial != current.initialUnits || expected.Delivery != current.deliveryPercent ||
+                            !ReferenceEquals(expected.Aliases, current.definitions) || expected.Ids.Length != current.definitions.Count)
+                            return false;
+                        for (int alias = 0; alias < expected.Ids.Length; alias++)
+                            if (expected.Ids[alias] != current.definitions[alias]) return false;
+                    }
+                    return true;
+                });
+                return;
+            }
             for (int row = 0; row < stockRows.Count; row++)
             {
                 int sourceOrdinal = row;
@@ -1116,7 +1198,7 @@ namespace DragLab.Domain.Mechanics
             }
         }
 
-        internal CartQueryReadProvenance[] Provenance => dependencies.ToArray();
+        internal CartQueryReadProvenance[] Provenance => dependencies?.ToArray();
 
         internal bool IsCurrent
         {

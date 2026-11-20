@@ -215,9 +215,10 @@ namespace DragLab.Domain.Mechanics
 
         internal static CartQuerySalePriceView CreateQuerySalePriceView(PlayerProfile profile,
             ValuationPolicy policy,string buyerId,long nowUtcTicks,ICartCatalogRead explicitCatalog,
-            ICartCatalogRead profileCatalog,ReservedBuildContext reservations)
+            ICartCatalogRead profileCatalog,ReservedBuildContext reservations,
+            CartQueryOperationScope trustedScope = null)
             =>new CartQuerySalePriceView(profile,policy,buyerId,nowUtcTicks,explicitCatalog,
-                profileCatalog,reservations);
+                profileCatalog,reservations,trustedScope);
         static int DisplayLooseTotal(PlayerProfile profile,MechanicalCatalog catalog,ValuationPolicy policy,ValuationKind kind,string assetId,string buyerId,long nowUtcTicks)
         {
             if(catalog==null)throw new InvalidOperationException("Invalid valuation request.");
@@ -408,16 +409,17 @@ namespace DragLab.Domain.Mechanics
         readonly long nowUtcTicks;
         readonly ICartCatalogRead explicitCatalog,profileCatalog;
         readonly ReservedBuildContext reservations;
+        readonly CartQueryOperationScope trustedScope;
         bool validated;
         long revision;
 
         internal CartQuerySalePriceView(PlayerProfile profile,ValuationPolicy policy,string buyerId,
             long nowUtcTicks,ICartCatalogRead explicitCatalog,ICartCatalogRead profileCatalog,
-            ReservedBuildContext reservations)
+            ReservedBuildContext reservations,CartQueryOperationScope trustedScope)
         {
             this.profile=profile;this.policy=policy;this.buyerId=buyerId;this.nowUtcTicks=nowUtcTicks;
             this.explicitCatalog=explicitCatalog;this.profileCatalog=profileCatalog;
-            this.reservations=reservations;
+            this.reservations=reservations;this.trustedScope=trustedScope;
         }
 
         internal int DisplayLooseTotal(ValuationKind kind,string assetId)
@@ -434,7 +436,7 @@ namespace DragLab.Domain.Mechanics
             if (validated) return;
             policy.Validate();
             string invalid = MechanicsOwnership.ValidateForQuoteTyped(profile, explicitCatalog,
-                profileCatalog, reservations);
+                profileCatalog, reservations, trustedScope);
             if (invalid != null) throw new InvalidOperationException(invalid);
             revision = profile.revision;
             validated = true;

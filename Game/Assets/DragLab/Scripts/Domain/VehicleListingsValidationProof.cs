@@ -14,6 +14,7 @@ namespace DragLab.Domain.Mechanics
         sealed class Bucket { internal Certificate current; }
         sealed class Certificate
         {
+            int typedEligible;
             internal readonly MechanicalCatalog catalog;
             internal readonly MarketCatalogLayout.ReadyContentToken authored;
             internal readonly bool firstPurchasePending;
@@ -29,6 +30,9 @@ namespace DragLab.Domain.Mechanics
                 purchases=stock.purchases;completedRuns=stock.completedRuns;knowledgeRevision=stock.knowledgeRevision;
                 listings=offers;ownedPartIds=partIds;
             }
+
+            internal bool TypedEligible=>Volatile.Read(ref typedEligible)!=0;
+            internal void MarkTypedEligible()=>Volatile.Write(ref typedEligible,1);
 
             internal bool Matches(PlayerProfile profile,MechanicalCatalog current)
             {
@@ -54,12 +58,16 @@ namespace DragLab.Domain.Mechanics
 
         static readonly ConditionalWeakTable<PlayerProfile,Bucket> buckets=new ConditionalWeakTable<PlayerProfile,Bucket>();
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
-        static long proofHits,coreRuns;
+        static long proofHits,coreRuns,typedProofHits,typedCoreRuns;
         internal static long ProofHitsForChecks=>Interlocked.Read(ref proofHits);
         internal static long CoreRunsForChecks=>Interlocked.Read(ref coreRuns);
+        internal static long TypedProofHitsForChecks=>Interlocked.Read(ref typedProofHits);
+        internal static long TypedCoreRunsForChecks=>Interlocked.Read(ref typedCoreRuns);
 #else
         internal static long ProofHitsForChecks=>0;
         internal static long CoreRunsForChecks=>0;
+        internal static long TypedProofHitsForChecks=>0;
+        internal static long TypedCoreRunsForChecks=>0;
 #endif
         internal static void RecordCoreRun()
         {
@@ -69,20 +77,43 @@ namespace DragLab.Domain.Mechanics
         }
 
         internal static bool TryValidate(PlayerProfile profile,MechanicalCatalog catalog,out string result)
+            =>TryValidateExact(profile,catalog,false,out result);
+
+        internal static bool TryValidateTyped(PlayerProfile profile,MechanicalCatalog catalog)
+            =>TryValidateExact(profile,catalog,true,out _);
+
+        static bool TryValidateExact(PlayerProfile profile,MechanicalCatalog catalog,bool typed,out string result)
         {
             result=null;
             if(profile==null||!buckets.TryGetValue(profile,out var bucket))return false;
             var certificate=Volatile.Read(ref bucket.current);
-            if(certificate==null)return false;
-            if(certificate.Matches(profile,catalog))
+            if(certificate==null||typed&&!certificate.TypedEligible)return false;
+            if(!certificate.Matches(profile,catalog))
             {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
-                Interlocked.Increment(ref proofHits);
-#endif
-                return true;
+                Interlocked.CompareExchange(ref bucket.current,null,certificate);
+                return false;
             }
-            Interlocked.CompareExchange(ref bucket.current,null,certificate);
-            return false;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            if(typed)Interlocked.Increment(ref typedProofHits);else Interlocked.Increment(ref proofHits);
+#endif
+            return true;
+        }
+
+        internal static void RecordTypedCoreRun()
+        {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            Interlocked.Increment(ref typedCoreRuns);
+#endif
+        }
+
+        internal static void StoreValidTyped(PlayerProfile profile,MechanicalCatalog catalog)
+        {
+            // After typed validation succeeds, mark only an already captured exact
+            // certificate. Every subsequent hit compares the current source again.
+            if(profile==null||catalog==null||!buckets.TryGetValue(profile,out var bucket))return;
+            var certificate=Volatile.Read(ref bucket.current);
+            if(certificate!=null&&!certificate.TypedEligible&&certificate.Matches(profile,catalog))
+                certificate.MarkTypedEligible();
         }
 
         internal static void StoreValid(PlayerProfile profile,MechanicalCatalog catalog)
@@ -104,7 +135,7 @@ namespace DragLab.Domain.Mechanics
             catch(Exception)
             {
                 // This optimization is optional; failures to capture it cannot alter
-                // the already successful legacy validation result.
+                // the already successful public validation result.
             }
         }
 

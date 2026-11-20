@@ -1,20 +1,66 @@
 using System;
 using System.Linq;
 using System.Collections.Generic;
+using DragLab.Domain;
 using DragLab.Domain.Mechanics;
+using DragLab.Infrastructure;
 
 namespace DragLab.Runtime
 {
     public sealed partial class PrototypeGame
     {
+        static readonly ReservedBuildContext EmptyCartReservations = ReservedBuildContext.FromImportedResults(null);
+
+        internal static ReservedBuildContext CartReservationsForQuery(PlayerProfile owner)
+            => ProfileStore.TryGetReservedBuildContext(owner, out var reservations) ? reservations : EmptyCartReservations;
+
+        internal static CartQueryClockInput CartQueryClock()
+            => new CartQueryClockInput(0, () => RuntimeEntropy.UtcNow.Ticks);
+
+        CartQueryResult EvaluateCartQuery(string carId, CartQueryInput input, CartQueryPurpose purpose,
+            CartQueryOutputRequest output, bool validateBlocks, bool includeOwnerReservation)
+        {
+            var result = OrderedCartQueryProjection.Evaluate(profile, carId, input, CartReservationsForQuery(profile),
+                purpose, output, PricingPolicy, CartQueryClock(), validateBlocks, includeOwnerReservation,
+                includeReadProvenance: false, trustTypedVehicleListingsProof: true);
+            if (result.RequestError != null) throw new InvalidOperationException(result.RequestError.ErrorMessage);
+            return result;
+        }
+
+        internal CartQueryTotalResult QueryCartTotal(string carId, CartQueryInput input, bool includeOwnerReservation = false)
+            => EvaluateCartQuery(carId, input, CartQueryPurpose.TotalOnly, CartQueryOutputRequest.None, true,
+                includeOwnerReservation).TotalResult;
+
+        internal CartQueryPhysicalResult QueryCartPhysical(string carId, CartQueryInput input, CartQueryOutputRequest output)
+            => EvaluateCartQuery(carId, input, CartQueryPurpose.PhysicalOnly, output, false, false).PhysicalResult;
+
+        internal CartQueryFeeResult QueryCartFee(string carId, CartQueryInput input)
+            => EvaluateCartQuery(carId, input, CartQueryPurpose.FeeOnly, CartQueryOutputRequest.None, false, false).FeeResult;
+
+        internal LooseSalePriceBatch CaptureNativeSalePrices(LooseSalePriceRequest[] requests, bool stopOnFirstPriceError = false)
+            => Valuations.CaptureLooseSalePrices(profile, PricingPolicy, "wholesale", RuntimeEntropy.UtcNow.Ticks,
+                CartReservationsForQuery(profile), requests, stopOnFirstPriceError);
+
         internal void PrepareNativeCart(){if(Build!=null)EnsureCartOwner();}
         internal void RemoveNativeCartLine(PartCartLine line){if(BlockForManualRefill())return;if(line.preparedBlock&&line.preparationOwner!=null)cart.RemoveAll(l=>l.preparationOwner==line.preparationOwner);else cart.Remove(line);CartChanged();}
         internal void ClearNativeCart(){if(BlockForManualRefill())return;cart.Clear();CartChanged();}
         internal void SetNativeCartInstall(PartCartLine line,bool install){SetCartInstallation(line,install);}
-        internal int NativeCartTotal()=>cart.Count==0?0:PartCart.Total(profile,Build.instanceId,cart,PricingPolicy);
+        internal int NativeCartTotal()
+        {
+            if (cart.Count == 0) return 0;
+            var result = QueryCartTotal(Build.instanceId, CartQueryInput.Capture(cart));
+            if (!result.Success) throw new InvalidOperationException(result.ErrorMessage);
+            return result.Total;
+        }
         internal int NativeUsedPrice(DealerStock stock)=>InventoryPricing.BuyUsed(stock,PricingPolicy);
         internal Func<string,bool,int> NativeSalePrices()=>Valuations.LoosePriceView(profile,PricingPolicy,"wholesale",DragLab.Domain.RuntimeEntropy.UtcNow.Ticks);
-        internal int NativeSalePrice(string id,bool unit)=>NativeSalePrices()(id,unit);
+        internal int NativeSalePrice(string id, bool unit)
+        {
+            var batch = CaptureNativeSalePrices(new[] { new LooseSalePriceRequest(id, unit) });
+            if (batch.Error != null) throw new InvalidOperationException(batch.Error.Message);
+            var row = batch[0];
+            return row.Price ?? throw new InvalidOperationException(row.Error?.Message ?? "Sale price unavailable.");
+        }
         internal bool NativeBlockPreparationPending(PartDefinition definition)=>definition?.category==PartCategory.CylinderBlock&&(!MechanicsOwnership.Definitions(profile,Build).TryGetValue(PartCategory.CylinderBlock,out var installed)||installed!=definition.id);
         internal bool InstallNativeUnit(string id,string position,long revision)=>CommitParts(revision,p=>InventoryUnits.Install(p,p.SelectedCar.instanceId,id,position));
         internal PartCartQuote QuoteNativeCart()=>PartCart.Quote(profile,Build.instanceId,cart,DragLab.Domain.RuntimeEntropy.UtcNow.Ticks,Costs.quoteSeconds,PricingPolicy);
@@ -56,21 +102,58 @@ namespace DragLab.Runtime
             if(unit)unitOffers[definition]=role;else unitOffers.Remove(definition);
             notice="";CartChanged();return true;
         }
-        internal int NativeCartLinePrice(PartCartLine line)
+        internal int?[] NativeCartRowPrices(IReadOnlyList<PartCartLine> lines, CartQueryTotalResult total,
+            CartQueryFeeResult fee, out string error)
         {
-            var d=profile.catalog.Find(line.definitionId);
-            if(line.action==CartAction.SellPart||line.action==CartAction.SellUnit)return -NativeSalePrice(line.assetId,line.action==CartAction.SellUnit);
-            if(line.action==CartAction.Move)return 0;
-            if(line.action==CartAction.BuyUsed){var stock=profile.inventory.dealer.Find(s=>s.Id==line.assetId);if(stock==null)throw new InvalidOperationException("Used stock unavailable.");return NativeUsedPrice(stock);}
-            if(d==null)throw new InvalidOperationException("Offer unavailable.");
-            var ledger=new PartsMarket.Ledger(profile,CartReservations.Matches(profile,Build.instanceId,cart));foreach(var row in cart){if(row.action!=CartAction.NewSet&&row.action!=CartAction.NewUnits)continue;var definition=profile.catalog.Find(row.definitionId);int count=InventoryUnits.Count(profile,Build,definition);bool unit=row.action==CartAction.NewUnits;var q=ledger.Take(definition,unit?1:count,unit?InventoryPricing.NewUnit(definition,count):definition.price,row.quantity);if(row==line)return q.cost;}throw new InvalidOperationException("Cart line changed.");
+            var prices = new int?[lines.Count];
+            error = null;
+            if (total?.Success == true)
+            {
+                foreach (var row in total.PurchaseRows ?? Array.Empty<CartQueryPurchaseRow>())
+                    prices[row.RowIndex] = checked((prices[row.RowIndex] ?? 0) + row.Cost);
+                foreach (var row in total.SaleRows ?? Array.Empty<CartQuerySaleRow>()) prices[row.RowIndex] = -row.RoundedPrice;
+            }
+            else if (fee?.Success == true)
+            {
+                foreach (var row in fee.Rows ?? Array.Empty<CartQueryFeeRow>())
+                    prices[row.RowIndex] = checked(row.BasePrice * row.Quantity + row.Fee);
+            }
+
+            for (int i = 0; i < lines.Count; i++)
+            {
+                var line = lines[i];
+                if (prices[i].HasValue) continue;
+                try
+                {
+                    switch (line.action)
+                    {
+                        case CartAction.Move:
+                            prices[i] = 0;
+                            break;
+                        case CartAction.BuyUsed:
+                            var stock = profile.inventory.dealer.Find(s => s.Id == line.assetId);
+                            if (stock == null) throw new InvalidOperationException("Used stock unavailable.");
+                            prices[i] = NativeUsedPrice(stock);
+                            break;
+                        case CartAction.SellPart:
+                        case CartAction.SellUnit:
+                            prices[i] = -NativeSalePrice(line.assetId, line.action == CartAction.SellUnit);
+                            break;
+                        default:
+                            error ??= fee?.ErrorMessage ?? "Offer unavailable.";
+                            break;
+                    }
+                }
+                catch (Exception failure) { error ??= failure.Message; }
+            }
+            return prices;
         }
-        internal bool EditNativeCartPurchase(PartCartLine current,string expected,string carId,bool individual,string role,int quantity,bool install,IEnumerable<string> targets)
+        internal bool EditNativeCartPurchase(PartCartLine current,CartRowsSnapshot expected,string carId,bool individual,string role,int quantity,bool install,IEnumerable<string> targets)
         {
             if(BlockForManualRefill())return false;
             if(Build==null||Build.instanceId!=carId){notice="Selected car changed; review the cart again.";return false;}
             PrepareNativeCart();
-            if(!cart.Contains(current)||UnityEngine.JsonUtility.ToJson(current)!=expected){notice="Cart changed; review the row again.";return false;}
+            if(!cart.Contains(current)||expected?.MatchesRows(cart)!=true){notice="Cart changed; review the row again.";return false;}
             var d=profile.catalog.Find(current.definitionId);bool fresh=current.action==CartAction.NewSet||current.action==CartAction.NewUnits;
             if(d==null||install&&!profile.catalog.Fits(Selected.spec,d)||profile.reputation<d.reputationRequired||quantity<1||quantity>99||!fresh&&current.action!=CartAction.BuyUsed){notice="Offer or quantity unavailable.";return false;}
             var stock=fresh?null:profile.inventory.dealer.Find(s=>s.Id==current.assetId);
@@ -79,7 +162,19 @@ namespace DragLab.Runtime
             if(individual&&!InventoryUnits.Roles(profile,Build,d).Contains(role)){notice="Individual role unavailable.";return false;}
             if(cart.Any(l=>l!=current&&l.action==candidate.action&&l.definitionId==d.id&&l.role==candidate.role&&fresh)){notice="Another row already buys this offer and role. Edit that row or remove it first.";return false;}
             if(install&&NativeBlockPreparationPending(d)&&!current.preparedBlock){notice="Prepare a complete engine installation before installing this block.";return false;}
-            if(current.preparedBlock){var review=cart.Where(l=>l!=current&&(install||l.preparationOwner!=current.preparationOwner)).Select(l=>l.Copy()).ToList();review.Add(candidate);try{PartCart.Total(profile,carId,review,PricingPolicy);}catch(Exception e){notice=e.Message;return false;}if(!install){cart.RemoveAll(l=>l!=current&&l.preparationOwner==current.preparationOwner);current.preparedBlock=false;current.preparationOwner=null;}}
+            if (current.preparedBlock)
+            {
+                var review = cart.Where(l => l != current && (install || l.preparationOwner != current.preparationOwner)).ToList();
+                review.Add(candidate);
+                var total = QueryCartTotal(carId, CartQueryInput.Capture(review));
+                if (!total.Success) { notice = total.ErrorMessage; return false; }
+                if (!install)
+                {
+                    cart.RemoveAll(l => l != current && l.preparationOwner == current.preparationOwner);
+                    current.preparedBlock = false;
+                    current.preparationOwner = null;
+                }
+            }
             if(individual&&install&&!ValidateNativeUnitPlan(current,d,role,quantity,candidate.positions))return false;
             if(install&&!individual&&cart.Any(l=>l!=current&&(l.install||l.action==CartAction.Move&&l.destination==InventoryKind.Car&&l.destinationId==carId)&&profile.catalog.Find(l.definitionId)?.category==d.category)){notice="Another row installs in this slot. Store or remove it first.";return false;}
             current.action=candidate.action;current.role=candidate.role;current.quantity=candidate.quantity;current.install=candidate.install;current.positions=candidate.positions;

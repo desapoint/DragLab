@@ -95,8 +95,23 @@ namespace DragLab.Domain.Mechanics {
  return result;
  }
  internal static string ValidateForQuery(PlayerProfile p,ICartCatalogRead explicitCatalog)
-     =>ValidateCore(p,explicitCatalog,OrderedCartQueryProjection.ValidateConditionForQuery,
+ {
+     VehicleListingsValidationProof.RecordTypedCoreRun();
+     return ValidateCore(p,explicitCatalog,OrderedCartQueryProjection.ValidateConditionForQuery,
          VehicleInspection.ValidateForQuery);
+ }
+ internal static string ValidateForQuery(PlayerProfile p,ICartCatalogRead explicitCatalog,
+     ICartCatalogRead profileCatalog,CartQueryOperationScope trustedScope)
+ {
+     if(trustedScope==null||!trustedScope.TryGetTrustedVehicleListingsSource(p,explicitCatalog,profileCatalog,out var source))
+         return ValidateForQuery(p,explicitCatalog);
+     if(VehicleListingsValidationProof.TryValidateTyped(p,source))return null;
+     VehicleListingsValidationProof.RecordTypedCoreRun();
+     string result=ValidateCore(p,explicitCatalog,OrderedCartQueryProjection.ValidateConditionForQuery,
+         VehicleInspection.ValidateForQuery);
+     if(result==null)VehicleListingsValidationProof.StoreValidTyped(p,source);
+     return result;
+ }
  static string ValidateCore(PlayerProfile p,ICartCatalogRead explicitCatalog,
      Func<ComponentCondition,string> validateCondition=null,
      Func<VehicleOffer,string> validateDisclosure=null){var stock=p.vehicleStock;if(stock==null||stock.version!=1||stock.seed==0||stock.generation<0||stock.purchases<0||stock.completedRuns<0||stock.knowledgeRevision<0||stock.listings==null||stock.listings.Count>100)return "Invalid vehicle market.";if(p.firstPurchasePending&&(stock.listings.Count!=3||stock.listings.Any(o=>o==null||!o.firstStarter)))return "Initial market must contain the three fully disclosed starter choices.";var ids=new HashSet<string>();var components=new HashSet<string>(p.parts.Select(i=>i.instanceId));
@@ -105,8 +120,11 @@ namespace DragLab.Domain.Mechanics {
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
  internal static long ValidationProofHitsForChecks=>VehicleListingsValidationProof.ProofHitsForChecks;
  internal static long ValidationCoreRunsForChecks=>VehicleListingsValidationProof.CoreRunsForChecks;
+ internal static long TypedValidationProofHitsForChecks=>VehicleListingsValidationProof.TypedProofHitsForChecks;
+ internal static long TypedValidationCoreRunsForChecks=>VehicleListingsValidationProof.TypedCoreRunsForChecks;
  internal static bool DirectProofMatchesForChecks(PlayerProfile p,MechanicalCatalog c)=>VehicleListingsValidationProof.DirectMatchesForChecks(p,c);
  internal static string ValidateWithoutProofForChecks(PlayerProfile p,MechanicalCatalog c)=>ValidateCore(p,CartApplyCatalogReaders.Live(c));
+ internal static string ValidateForQueryWithoutProofForChecks(PlayerProfile p,ICartCatalogRead reader)=>ValidateCore(p,reader,OrderedCartQueryProjection.ValidateConditionForQuery,VehicleInspection.ValidateForQuery);
 #endif
  }
 }

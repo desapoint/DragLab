@@ -18,46 +18,50 @@ namespace DragLab.Runtime
         }
         void OpenInventoryMove(NativePartEntry entry,PartActionOrigin origin=null)
         {
-            if(origin!=null&&!TryValidatePartAction(origin,out _,out var initialReason)){RejectPartAction(initialReason);return;}
-            long revision=game.Profile.revision;PartCart.RecordRuntimeJsonCall();string signature=JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});
+            long revision=game.Profile.revision;var capturedRows=CartRowsSnapshot.Capture(game.CartLines);
             var original=game.CartLines.FirstOrDefault(l=>l.assetId==entry.AssetId);InventoryContainer destination=original?.action==CartAction.Move?SharedInventory.Containers(game.Profile).FirstOrDefault(c=>c.kind==original.destination&&c.id==original.destinationId):null;
             var error=new Label{name="inventoryMoveError",enableRichText=false};error.AddToClassList("car-critical");VisualElement preview=null;Action update=null;
             var targets=SharedInventory.Containers(game.Profile).Where(c=>c.kind==InventoryKind.Storage||entry.Unit==null&&(c.kind==InventoryKind.Car||c.kind==InventoryKind.Engine&&game.Profile.engines.Any(e=>e.instanceId==c.id&&string.IsNullOrEmpty(e.parentVehicleId)))).ToArray();
             PartCartLine Line()=>new PartCartLine{action=CartAction.Move,assetId=entry.AssetId,definitionId=entry.Definition.id,destination=destination.kind,destinationId=destination.id};
             bool Current(){if(origin==null)return true;if(TryValidatePartAction(origin,out _,out var reason))return true;error.text=reason;RejectPartAction(reason);return false;}
-            string CurrentCartSignature(){PartCart.RecordRuntimeJsonCall();return JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});}
+            bool CurrentCartSignature()=>capturedRows.RawEquals(CartRowsSnapshot.Capture(game.CartLines));
             bool NeedsPreparation()=>entry.Definition.category==PartCategory.CylinderBlock&&destination?.kind==InventoryKind.Car&&(!MechanicsOwnership.Definitions(game.Profile,game.Profile.cars.Find(c=>c.instanceId==destination.id)).TryGetValue(PartCategory.CylinderBlock,out var fitted)||fitted!=entry.Definition.id);
-            PlayerProfile Candidate()
+            CartQueryPhysicalResult Candidate()
             {
                 var lines=game.CartLines.Where(l=>l.assetId!=entry.AssetId).Select(l=>l.Copy()).ToList();lines.Add(Line());
-                PlayerProfile result=null;
+                var input=CartQueryInput.Capture(lines);
+                CartQueryPhysicalResult physicalResult=null;
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
                 var observation=NativeCartPreviewCandidateProbe.Begin(game.Profile,lines,entry.AssetId,entry.Definition.id);
                 var encodingScope=observation==null?default(RuntimeDataEncodingProbe.Scope):RuntimeDataEncodingProbe.Measure("parts/cart-candidate-characterization");
                 Exception failure=null;
                 try{
 #endif
-                    PartCart.Total(game.Profile,game.Profile.SelectedCar.instanceId,lines);
-                    result=PartCart.PreviewProfile(game.Profile,game.Profile.SelectedCar,lines);
-                    return result;
+                    var carId=game.Profile.SelectedCar.instanceId;
+                    var total=game.QueryCartTotal(carId,input,true);
+                    if(!total.Success)throw new InvalidOperationException(total.ErrorMessage);
+                    physicalResult=game.QueryCartPhysical(carId,input,new CartQueryOutputRequest(new[]{carId},includeCurrent:true,includeProposed:true));
+                    if(!physicalResult.Success)throw new InvalidOperationException(physicalResult.ErrorMessage);
+                    return physicalResult;
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
                 }catch(Exception error){failure=error;throw;}
-                finally{encodingScope.Dispose();NativeCartPreviewCandidateProbe.Complete(observation,game.Profile,result,failure);}
+                finally{encodingScope.Dispose();NativeCartPreviewCandidateProbe.CompleteTyped(observation,game.Profile,physicalResult,failure);}
 #endif
             }
             OpenDialog("Move part","Choose a destination. This move takes effect when you confirm checkout.",new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Add move",()=>{
                 if(!Current())return;
-                if(game.Profile.revision!=revision||signature!=CurrentCartSignature()){error.text="Inventory or cart changed. Reopen Move.";return;}
+                if(game.Profile.revision!=revision||!CurrentCartSignature()){error.text="Inventory or cart changed. Reopen Move.";return;}
                 try{if(NeedsPreparation()){if(destination.id!=game.Profile.SelectedCar.instanceId)throw new InvalidOperationException("Select this car before preparing its block installation.");OpenBlockPreparation(entry,editing:Line(),origin:origin);return;}Candidate();game.StageInventory(Line());CloseDialog();partsStateKey=null;cartPageKey=null;}catch(Exception e){error.text=e.Message;}
             },true)},populate:content=>{
                 content.Add(new Label(entry.Definition.name){enableRichText=false});content.Add(new Label("From: "+InventoryLocation(entry.Location)){enableRichText=false});
                 foreach(var target in targets){var captured=target;var b=new Button(()=>{if(!Current())return;destination=captured;update();}){name="inventoryMoveTarget:"+target.kind+":"+target.id,text=target.kind+" · "+(target.kind==InventoryKind.Storage?target.name:InventoryLocation(target.id).Substring(InventoryLocation(target.id).IndexOf('·')+2)),focusable=false,tabIndex=-1};b.AddToClassList("action-button");b.AddToClassList("inventory-target");content.Add(b);AddSurface(b,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(b.Q<RacingSurface>());}
                 preview=new VisualElement{name="inventoryMovePreview"};content.Add(preview);content.Add(error);
-                update=()=>{if(!Current())return;preview.Clear();error.text="";bool valid=false;
+                update=()=>{preview.Clear();error.text="";bool valid=false;
                     foreach(var b in content.Query<Button>().ToList().Where(b=>b.name.StartsWith("inventoryMoveTarget:")))b.EnableInClassList("selected",destination!=null&&b.name=="inventoryMoveTarget:"+destination.kind+":"+destination.id);
-                    if(destination!=null)try{if(NeedsPreparation()){if(destination.id!=game.Profile.SelectedCar.instanceId)throw new InvalidOperationException("Select this car before preparing its block installation.");valid=true;preview.Add(new Label("Review required components before adding the move."));root.Q<Button>("dialogAddmove").SetEnabled(true);return;}var copy=Candidate();valid=true;preview.Add(new Label("No charge · Replaced parts stay in storage"));
-                        var current=InspectOwned(game.Profile.SelectedCar)?.Stats;var proposed=string.IsNullOrEmpty(copy.SelectedCar.engineAssemblyId)?null:NativePartBrowser.Inspect(InspectionBuild.Capture(copy,copy.SelectedCar));
-                        if(current!=null&&proposed!=null){preview.Add(new NativeDynoPanel(new[]{new NativeDynoSeries("Current","Current",current,NativeDynoStyle.Primary),new NativeDynoSeries("Planned","Planned",proposed,NativeDynoStyle.Alternative)},SharedUnitSettings.Current.torque,"inventoryMoveDyno"));preview.Add(new Label("Warnings · "+proposed.warnings.Count));}
+                    if(destination!=null)try{if(NeedsPreparation()){if(destination.id!=game.Profile.SelectedCar.instanceId)throw new InvalidOperationException("Select this car before preparing its block installation.");valid=true;preview.Add(new Label("Review required components before adding the move."));root.Q<Button>("dialogAddmove").SetEnabled(true);return;}var result=Candidate();valid=true;preview.Add(new Label("No charge · Replaced parts stay in storage"));
+                        var current=result.Current.FirstOrDefault(x=>x.TargetCarId==game.Profile.SelectedCar.instanceId)?.Inspection;
+                        var proposed=result.Proposed.FirstOrDefault(x=>x.TargetCarId==game.Profile.SelectedCar.instanceId)?.Inspection;
+                        if(current!=null&&proposed!=null){preview.Add(new NativeDynoPanel(new[]{new NativeDynoSeries("Current","Current",current,NativeDynoStyle.Primary),new NativeDynoSeries("Planned","Planned",proposed,NativeDynoStyle.Alternative)},SharedUnitSettings.Current.torque,"inventoryMoveDyno"));preview.Add(new Label("Warnings · "+(proposed.Warnings?.Length??0)));}
                     }catch(Exception e){error.text=e.Message;}
                     root.Q<Button>("dialogAddmove").SetEnabled(valid);
                 };

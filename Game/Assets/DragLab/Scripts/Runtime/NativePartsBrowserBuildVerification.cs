@@ -487,8 +487,8 @@ namespace DragLab.Runtime
                 float scanStarted=Time.realtimeSinceStartup;
                 foreach(var entry in shopCandidates)
                 {
-                    inspected++;shell.PartBrowser.Evaluate(entry);
-                    if(entry.Compatibility=="Compatible"&&entry.Proposed!=null&&entry.Proposed.warnings.Count>0&&
+                    inspected++;shell.PartBrowser.Evaluate(game.Profile,entry);
+                    if(entry.Compatibility=="Compatible"&&entry.TypedProposed!=null&&entry.TypedProposed.Warnings.Length>0&&
                         !string.IsNullOrWhiteSpace(entry.Reason))
                     {candidate=entry;break;}
                 }
@@ -513,8 +513,8 @@ namespace DragLab.Runtime
                     entry.Definition.category==PartCategory.Gearbox||entry.Definition.category==PartCategory.Clutch?0:1)
                         .Take(48))
                     {
-                        inspected++;shell.PartBrowser.Evaluate(entry);
-                        if(entry.Compatibility=="Compatible"&&entry.Proposed!=null&&entry.Proposed.warnings.Count>0&&
+                        inspected++;shell.PartBrowser.Evaluate(game.Profile,entry);
+                        if(entry.Compatibility=="Compatible"&&entry.TypedProposed!=null&&entry.TypedProposed.Warnings.Length>0&&
                             !string.IsNullOrWhiteSpace(entry.Reason))
                         {candidate=entry;break;}
                     }
@@ -1362,7 +1362,10 @@ namespace DragLab.Runtime
                 entry.Source=="New"&&entry.Compatibility=="Compatible");
             Check(priceEntry!=null,"Current Shop model exposes a compatible authored definition for same-revision price freshness");
             if(priceEntry==null)yield break;
-            var priceDefinition=priceEntry.Definition;int authoredPriceA=priceDefinition.price;
+            var priceDefinition=game.Profile.catalog.Find(priceEntry.Definition.id);
+            Check(priceDefinition!=null&&!ReferenceEquals(priceDefinition,priceEntry.Definition),
+                "The authored-price test mutates the live definition while the visible card owns its detached copy");
+            int authoredPriceA=priceDefinition.price;
             int cashBeforePrice=game.Profile.cash;long revisionBeforePrice=game.Profile.revision;
             int priceGenerationA=shell.PartBrowserDataGeneration;string priceId=priceEntry.Id;
             int authoredPriceB=authoredPriceA<=int.MaxValue-100?authoredPriceA+100:authoredPriceA-100;

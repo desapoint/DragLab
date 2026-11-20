@@ -62,6 +62,27 @@ namespace DragLab.Runtime
         internal int StockUnits;internal bool RequiresExpress;
         internal double?[] Change=new double?[7];
         internal CarInspection Proposed;
+        internal CartInspectionSnapshot TypedProposed;
+        internal InspectionStatPresentation TypedStats;
+        internal CartQueryFailure TypedSecondaryFailure;
+        internal bool TypedDetailEvaluated;
+        internal NativePartEntry CopyForPresentation()
+        {
+            var copy=(NativePartEntry)MemberwiseClone();
+            copy.FittedBrands=FittedBrands==null?null:(string[])FittedBrands.Clone();
+            copy.Change=Change==null?null:(double?[])Change.Clone();
+            return copy;
+        }
+        internal NativePartEntry CopyForPresentation(NativePartEntry preview)
+        {
+            var copy=CopyForPresentation();
+            if(preview==null)return copy;
+            copy.Price=preview.Price;copy.Compatibility=preview.Compatibility;copy.Reason=preview.Reason;
+            copy.RequiresMatchingSet=preview.RequiresMatchingSet;copy.TypedProposed=preview.TypedProposed;
+            copy.TypedStats=preview.TypedStats;copy.TypedSecondaryFailure=preview.TypedSecondaryFailure;
+            copy.Change=preview.Change==null?null:(double?[])preview.Change.Clone();copy.Position=preview.Position;
+            return copy;
+        }
     }
     internal sealed class NativePartBrowser
     {
@@ -79,6 +100,8 @@ namespace DragLab.Runtime
         internal static readonly string[] MetricNames={"HP change","Torque change","Weight change","Condition change","Torque strength","RPM strength","Cooling change"};
         internal readonly List<NativePartEntry> Entries=new List<NativePartEntry>();
         internal CarInspection Current,Reference,Plan;
+        internal CartInspectionSnapshot TypedCurrent,TypedPlan,TypedHealthyCurrent;
+        internal OrderedCartQueryProjection.BrowserPreviewReference TypedBrowser;
         CarInspection healthyCurrent;
         bool healthyCurrentReady;
         internal CarInspection HealthyCurrent=>GetHealthyCurrent();
@@ -87,6 +110,8 @@ namespace DragLab.Runtime
             if(!healthyCurrentReady){healthyCurrentReady=true;healthyCurrent=typedBinding==null||actualCar==null||string.IsNullOrEmpty(actualCar.engineAssemblyId)?null:cache.TypedCurrent(typedBinding,true,()=>Inspect(InspectionBuild.Capture(actual,actualCar,healthy:true),cache));}
             return healthyCurrent;
         }
+        internal CartInspectionSnapshot GetTypedHealthyCurrent(PlayerProfile owner)
+        {if(TypedBrowser==null)return null;if(TypedHealthyCurrent==null)TypedHealthyCurrent=OrderedCartQueryProjection.BrowserCurrentNoWear(owner,TypedBrowser);return TypedHealthyCurrent;}
         internal string PlanError;
         readonly bool plannedReference;
         readonly NativePartPreviewCache cache;readonly string referenceKey;
@@ -109,10 +134,11 @@ namespace DragLab.Runtime
         internal double ShopStockBindingMilliseconds{get;private set;}
         internal bool UsedReadyStockBinding{get;private set;}
         internal double ConstructorSetupMilliseconds{get;private set;}
-        readonly PlayerProfile actual,reference;
-        readonly OwnedCar actualCar,referenceCar;
-        readonly Dictionary<PartCategory,string> referenceMap;
-        readonly VehicleSpec referenceSpec;
+        PlayerProfile actual,reference;
+        readonly PartCartLine[] draftLines;
+        OwnedCar actualCar,referenceCar;
+        Dictionary<PartCategory,string> referenceMap;
+        VehicleSpec referenceSpec;
         IEnumerator<int> stagedSteps;
         internal bool PreparationUnavailable{get;private set;}
         internal bool BuildFinished{get;private set;}
@@ -122,15 +148,30 @@ namespace DragLab.Runtime
         internal NativePartBrowser(PlayerProfile profile,IEnumerable<PartCartLine> lines,bool planned,string page,Func<DealerStock,int> usedPrice,Func<string,bool,int> salePrice,NativePartPreviewCache cache=null)
             :this(profile,lines,planned,page,usedPrice==null?(Func<DealerStock,int?>)null:stock=>(int?)usedPrice(stock),salePrice,cache,false,false,null,null){}
         internal NativePartBrowser(PlayerProfile profile,IEnumerable<PartCartLine> lines,bool planned,string page,Func<DealerStock,int?> usedPrice,Func<string,bool,int> salePrice,NativePartPreviewCache cache,bool deferBuild,bool requireReadyGroups,IReadOnlyList<MarketCatalogLayout.ReadyProductGroup> suppliedGroups,IReadOnlyDictionary<string,MarketCatalogLayout.ReadyProductGroup> suppliedGroupById,NativePartPreviewCache.TypedBinding typedBinding=null)
+            :this(profile,lines,planned,page,usedPrice,salePrice,cache,deferBuild,requireReadyGroups,suppliedGroups,suppliedGroupById,typedBinding,null){}
+        internal NativePartBrowser(PlayerProfile profile,IEnumerable<PartCartLine> lines,bool planned,string page,Func<DealerStock,int?> usedPrice,Func<string,bool,int> salePrice,NativePartPreviewCache cache,bool deferBuild,bool requireReadyGroups,IReadOnlyList<MarketCatalogLayout.ReadyProductGroup> suppliedGroups,IReadOnlyDictionary<string,MarketCatalogLayout.ReadyProductGroup> suppliedGroupById,NativePartPreviewCache.TypedBinding typedBinding,OrderedCartQueryProjection.BrowserPreviewReference typedBrowser)
         {
             long setupStart=System.Diagnostics.Stopwatch.GetTimestamp();
-            actual=profile;actualCar=profile.SelectedCar;plannedReference=planned;this.cache=cache;this.typedBinding=typedBinding;
-            if(actualCar==null){BuildFinished=true;ConstructorSetupMilliseconds=ElapsedMilliseconds(setupStart);return;}
+            actual=profile;actualCar=profile.SelectedCar;plannedReference=planned;this.cache=cache;this.typedBinding=typedBrowser==null?typedBinding:null;TypedBrowser=typedBrowser;
+            draftLines=(lines??Enumerable.Empty<PartCartLine>()).Select(NativePartsBaseReadInputs.CopyLineExact).ToArray();
+            if(actualCar==null){BuildFinished=true;if(TypedBrowser!=null)ReleaseTypedOwnerReferences();ConstructorSetupMilliseconds=ElapsedMilliseconds(setupStart);return;}
             long currentInspectionStart=System.Diagnostics.Stopwatch.GetTimestamp();if(!requireReadyGroups)cache?.Bind(profile,actualCar);
-            Current=string.IsNullOrEmpty(actualCar.engineAssemblyId)?null:typedBinding!=null?cache.TypedCurrent(typedBinding,false,()=>Inspect(InspectionBuild.Capture(profile,actualCar),cache)):requireReadyGroups||cache==null?Inspect(InspectionBuild.Capture(profile,actualCar)):cache.Inspection("current",()=>Inspect(InspectionBuild.Capture(profile,actualCar),cache));
+            TypedCurrent=typedBrowser?.Current;
+            Current=typedBrowser==null?(string.IsNullOrEmpty(actualCar.engineAssemblyId)?null:typedBinding!=null?cache.TypedCurrent(typedBinding,false,()=>Inspect(InspectionBuild.Capture(profile,actualCar),cache)):requireReadyGroups||cache==null?Inspect(InspectionBuild.Capture(profile,actualCar)):cache.Inspection("current",()=>Inspect(InspectionBuild.Capture(profile,actualCar),cache))):null;
             reference=profile;
             CurrentInspectionMilliseconds=ElapsedMilliseconds(currentInspectionStart);
-            var cart=lines.Select(l=>l.Copy()).ToArray();
+            if(typedBrowser!=null)
+            {
+                PlanError=typedBrowser.PlanError;TypedPlan=typedBrowser.Plan;
+                Reference=planned?null:Current;
+                referenceCar=actualCar;referenceMap=MechanicsOwnership.Definitions(profile,actualCar);
+                referenceSpec=actual.catalog.Resolve(actualCar.vehicleId,referenceMap,actualCar.tune).spec;
+                ConstructorSetupMilliseconds=ElapsedMilliseconds(setupStart);
+                stagedSteps=PopulateEntries(profile,page,usedPrice,salePrice,requireReadyGroups,suppliedGroups,suppliedGroupById).GetEnumerator();
+                if(!deferBuild)while(!AdvanceBuild(int.MaxValue,double.MaxValue)){}
+                return;
+            }
+            var cart=draftLines;
             string planKey="current";
             if(cart.Length>0){
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
@@ -151,9 +192,10 @@ namespace DragLab.Runtime
             if(BuildFinished||PreparationUnavailable)return true;
             if(itemCap<1)itemCap=1;long start=System.Diagnostics.Stopwatch.GetTimestamp();int done=0;LastAdvanceItems=0;
             while(done<itemCap&&(done==0||ElapsedMilliseconds(start)<softMilliseconds))
-            {long itemStart=System.Diagnostics.Stopwatch.GetTimestamp();if(!stagedSteps.MoveNext()){stagedSteps.Dispose();stagedSteps=null;BuildFinished=true;break;}double itemMs=ElapsedMilliseconds(itemStart);if(buildPhase==1){ShopPopulationMilliseconds+=itemMs;ShopProductEnumerationMilliseconds+=itemMs;}else if(buildPhase==2){ShopPopulationMilliseconds+=itemMs;ShopClassificationMilliseconds+=itemMs;}done++;LastAdvanceItems++;}
+            {long itemStart=System.Diagnostics.Stopwatch.GetTimestamp();if(!stagedSteps.MoveNext()){stagedSteps.Dispose();stagedSteps=null;BuildFinished=true;if(TypedBrowser!=null)ReleaseTypedOwnerReferences();break;}double itemMs=ElapsedMilliseconds(itemStart);if(buildPhase==1){ShopPopulationMilliseconds+=itemMs;ShopProductEnumerationMilliseconds+=itemMs;}else if(buildPhase==2){ShopPopulationMilliseconds+=itemMs;ShopClassificationMilliseconds+=itemMs;}done++;LastAdvanceItems++;}
             return BuildFinished||PreparationUnavailable;
         }
+        void ReleaseTypedOwnerReferences(){actual=null;reference=null;actualCar=null;referenceCar=null;referenceMap=null;referenceSpec=null;}
         internal void AbandonBuild(){stagedSteps?.Dispose();stagedSteps=null;BuildFinished=true;}
         IEnumerable<int> PopulateEntries(PlayerProfile profile,string page,Func<DealerStock,int?> usedPrice,Func<string,bool,int> salePrice,bool requireReadyGroups,IReadOnlyList<MarketCatalogLayout.ReadyProductGroup> suppliedGroups,IReadOnlyDictionary<string,MarketCatalogLayout.ReadyProductGroup> suppliedGroupById)
         {
@@ -195,7 +237,7 @@ namespace DragLab.Runtime
         }
         static int? SafePrice(Func<int> get,bool available){if(!available)return null;try{return get();}catch(Exception){return null;}}
         void Add(string id,string definition,string source,PartInstance part,LooseEngineElement unit,bool owned,string location,int? price)
-        {var d=actual.catalog.Find(definition);if(d!=null){var tireParts=TireFitments.HasOverrides(part)?Enumerable.Range(0,4).Select(i=>actual.catalog.Find(TireFitments.DefinitionId(part,i))).ToArray():WheelFitments.HasOverrides(part)?Enumerable.Range(0,4).Select(i=>actual.catalog.Find(WheelFitments.DefinitionId(part,i))).ToArray():new PartDefinition[0];Entries.Add(new NativePartEntry{Id=id,AssetId=part?.instanceId??unit?.element.id,Definition=d,FittedBrands=tireParts.Length>0?tireParts.Select(t=>t.brand).Distinct().ToArray():new[]{d.brand},DisplayName=tireParts.Length>0?tireParts.Select(t=>t.id).Distinct().Count()>1?d.category==PartCategory.Wheels?"Mixed wheels":"Mixed tires":tireParts[0].name:d.name,SearchExtra=string.Join(" ",tireParts.Select(t=>t.name+" "+t.brand)),Source=source,Part=part,Unit=unit,Owned=owned,Location=location,Price=price});}}
+        {var sourceDefinition=actual.catalog.Find(definition);if(sourceDefinition!=null){var d=MarketCatalogLayout.CopyAuthoredDefinition(sourceDefinition);var partFact=NativePartsBaseReadSet.CopyPartExact(part);var unitFact=NativePartsBaseReadSet.CopyUnitExact(unit);var tireParts=TireFitments.HasOverrides(partFact)?Enumerable.Range(0,4).Select(i=>MarketCatalogLayout.CopyAuthoredDefinition(actual.catalog.Find(TireFitments.DefinitionId(partFact,i)))).ToArray():WheelFitments.HasOverrides(partFact)?Enumerable.Range(0,4).Select(i=>MarketCatalogLayout.CopyAuthoredDefinition(actual.catalog.Find(WheelFitments.DefinitionId(partFact,i)))).ToArray():new PartDefinition[0];Entries.Add(new NativePartEntry{Id=id,AssetId=part?.instanceId??unit?.element.id,Definition=d,FittedBrands=tireParts.Length>0?tireParts.Select(t=>t.brand).Distinct().ToArray():new[]{d.brand},DisplayName=tireParts.Length>0?tireParts.Select(t=>t.id).Distinct().Count()>1?d.category==PartCategory.Wheels?"Mixed wheels":"Mixed tires":tireParts[0].name:d.name,SearchExtra=string.Join(" ",tireParts.Select(t=>t.name+" "+t.brand)),Source=source,Part=partFact,Unit=unitFact,Owned=owned,Location=location,Price=price});}}
         internal static NativePartSection Section(PartCategory c)
         {
             if(c==PartCategory.Induction||c==PartCategory.Exhaust)return NativePartSection.Induction;
@@ -210,9 +252,36 @@ namespace DragLab.Runtime
             return CarInspection.CalculatePrepared(b,prepared,false,cache==null?null:cache.SteadyOutput(prepared.induction));
         }
         internal string[] Positions(NativePartEntry e)=>e.Unit==null?new string[0]:InventoryUnits.Positions(reference,referenceCar,e.Definition.id,e.Unit.element.role);
+        internal string[] Positions(PlayerProfile owner,NativePartEntry e)=>e.Unit==null?new string[0]:InventoryUnits.Positions(owner,owner.SelectedCar,e.Definition.id,e.Unit.element.role);
         internal string PositionLabel(NativePartEntry e,string position)=>InventoryUnits.PositionLabel(reference,referenceCar,e.Definition.id,position);
-        internal NativePartEntry PreviewNewUnit(NativePartEntry offer,string role,IEnumerable<string> selection)
+        internal string PositionLabel(PlayerProfile owner,NativePartEntry e,string position)
         {
+            if(TypedBrowser==null)return InventoryUnits.PositionLabel(owner,owner.SelectedCar,e.Definition.id,position);
+            var displayed=Positions(owner,e);int index=Array.IndexOf(displayed,position);var typed=OrderedCartQueryProjection.BrowserPositions(owner,TypedBrowser,e.Definition.id,e.Unit?.element?.role);
+            return index>=0&&index<typed.Length?typed[index].Label:position;
+        }
+        internal NativePartEntry PreviewNewUnit(NativePartEntry offer,string role,IEnumerable<string> selection)=>PreviewNewUnit(actual,offer,role,selection);
+        internal NativePartEntry PreviewNewUnit(PlayerProfile owner,NativePartEntry offer,string role,IEnumerable<string> selection)
+        {
+            if(TypedBrowser!=null)
+            {
+                var positions=OrderedCartQueryProjection.BrowserPositions(owner,TypedBrowser,offer.Definition.id,role);
+                var currentPositions=InventoryUnits.Positions(owner,owner.SelectedCar,offer.Definition.id,role);
+                var requested=(selection??Enumerable.Empty<string>()).Distinct().ToArray();
+                var typed=requested.Select(value=>{int index=Array.IndexOf(currentPositions,value);return index>=0&&index<positions.Length?(BrowserPosition?)positions[index]:null;})
+                    .Where(value=>value.HasValue).Select(value=>value.Value).ToArray();
+                var result=OrderedCartQueryProjection.PreviewBrowserNewUnit(owner,CartQueryInput.Capture(draftLines),
+                    PrototypeGame.CartReservationsForQuery(owner),PrototypeGame.CartQueryClock(),plannedReference,offer.Definition.id,role,typed,true);
+                string reason=string.Join("\n",new[]{result.Reason,result.SecondaryFailure?.ErrorMessage}.Where(value=>!string.IsNullOrWhiteSpace(value)));
+                var typedEntry=new NativePartEntry{Id=offer.Id,Source="New",Definition=offer.Definition,Owned=offer.Owned,Price=result.Price,
+                    Compatibility=result.Compatibility,Reason=reason,Ready=true,RequiresMatchingSet=result.RequiresMatchingSet,
+                    TypedProposed=result.Proposed,TypedStats=result.Stats,TypedSecondaryFailure=result.SecondaryFailure,Change=result.Change};
+                if(result.Position.HasValue)
+                {
+                    int index=Array.IndexOf(positions,result.Position.Value);if(index>=0&&index<currentPositions.Length)typedEntry.Position=currentPositions[index];
+                }
+                return typedEntry;
+            }
             var e=new NativePartEntry{Id=offer.Id,Source="New",Definition=offer.Definition,Owned=offer.Owned,Price=PartsMarket.Quote(actual,offer.Definition,InventoryUnits.Count(actual,actualCar,offer.Definition),true).cost};
             var member=EngineElements.Create(e.Definition.category);
             member.id="native-offer-unit";member.definitionId=e.Definition.id;member.role=role;member.cylinder=-1;member.valve=-1;
@@ -230,14 +299,54 @@ namespace DragLab.Runtime
         }
         void Classify(NativePartEntry e)
         {
+            if(TypedBrowser!=null)
+            {
+                var classification=OrderedCartQueryProjection.ClassifyBrowserOffer(actual,TypedBrowser,e.Definition.id);
+                e.Compatibility=classification.Compatibility;e.Reason=classification.Reason;
+                if(!classification.RequiresEstimate)e.Ready=e.TypedDetailEvaluated=true;
+                return;
+            }
             if(plannedReference&&PlanError!=null){e.Ready=true;e.Compatibility="Unavailable";e.Reason=PlanError;return;}
             if(!actual.catalog.Fits(referenceSpec,e.Definition)){e.Ready=true;e.Compatibility="Incompatible";e.Reason="Mounting, bore, fuel type or controller interface does not fit this build.";return;}
             e.Compatibility="Compatible";
             if(e.Definition.category==PartCategory.Camshaft||e.Definition.category==PartCategory.Followers){var map=new Dictionary<PartCategory,string>(referenceMap){[e.Definition.category]=e.Definition.id};var result=actual.catalog.Resolve(referenceCar.vehicleId,map,referenceCar.tune);if(result.errors.Any(error=>error.Contains("cannot mate")))e.Compatibility="Requires supporting changes";}
             if(Reference==null){e.Ready=true;e.Reason="Attach an engine to compare performance.";}
         }
-        internal void Evaluate(NativePartEntry e)
+        internal void Evaluate(NativePartEntry e)=>Evaluate(actual,e);
+        internal void Evaluate(PlayerProfile owner,NativePartEntry e,bool includeDetails=true)
         {
+            if(TypedBrowser!=null)
+            {
+                if(owner==null)throw new InvalidOperationException("A live selected profile is required for this scoped browser read.");
+                if(e.Ready&&(!includeDetails||e.TypedDetailEvaluated))return;
+                var timer=System.Diagnostics.Stopwatch.StartNew();EvaluationCount++;
+                try
+                {
+                    BrowserPosition? position=null;
+                    if(e.Unit!=null&&e.Position!=null)
+                    {
+                        var positions=OrderedCartQueryProjection.BrowserPositions(owner,TypedBrowser,e.Definition.id,e.Unit.element.role);
+                        var displayPositions=Positions(owner,e);
+                        int index=Array.IndexOf(displayPositions,e.Position);
+                        if(index>=0&&index<positions.Length)position=positions[index];
+                    }
+                    var preview=OrderedCartQueryProjection.EvaluateBrowserOffer(owner,TypedBrowser,e.Definition.id,e.AssetId,e.Unit!=null,position,
+                        includeStats:includeDetails,includeInspection:includeDetails);
+                    e.Compatibility=preview.Compatibility;e.Reason=preview.Reason;e.RequiresMatchingSet=preview.RequiresMatchingSet;
+                    e.TypedProposed=preview.Proposed;e.TypedStats=preview.Stats;e.Ready=true;
+                    e.TypedSecondaryFailure=preview.SecondaryFailure;
+                    if(preview.SecondaryFailure!=null)e.Reason=string.Join("\n",new[]{e.Reason,preview.SecondaryFailure.ErrorMessage}.Where(value=>!string.IsNullOrWhiteSpace(value)));
+                    if(preview.Position.HasValue&&e.Unit!=null)
+                    {
+                        var displayPositions=Positions(owner,e);var positions=OrderedCartQueryProjection.BrowserPositions(owner,TypedBrowser,e.Definition.id,e.Unit.element.role);
+                        int index=Array.IndexOf(positions,preview.Position.Value);if(index>=0&&index<displayPositions.Length)e.Position=displayPositions[index];
+                    }
+                    var changes=preview.Change;for(int i=0;i<e.Change.Length;i++)e.Change[i]=changes[i];
+                }
+                catch(Exception error){e.Ready=true;e.Reason="Performance estimate unavailable: "+error.Message;}
+                finally{e.TypedDetailEvaluated=includeDetails;EvaluationMilliseconds+=timer.Elapsed.TotalMilliseconds;}
+                return;
+            }
             if(e.Ready)return;string key=typedBinding==null&&cache!=null?NativePartPreviewCache.Key(referenceKey,e):null;if(cache!=null&&(typedBinding!=null?cache.RestoreTyped(typedBinding,e):cache.Restore(key,e)))return;
             var clock=System.Diagnostics.Stopwatch.StartNew();EvaluationCount++;e.Ready=true;var d=e.Definition;
             if(plannedReference&&PlanError!=null){e.Compatibility="Unavailable";e.Reason=PlanError;return;}
@@ -284,7 +393,7 @@ namespace DragLab.Runtime
             }catch(Exception error){e.Reason="Performance estimate unavailable: "+error.Message;}
             finally{EvaluationMilliseconds+=clock.Elapsed.TotalMilliseconds;if(cache!=null){if(typedBinding!=null)cache.StoreTyped(typedBinding,e);else cache.Store(key,e);}}
         }
-        internal bool Restore(NativePartEntry e)=>e.Ready||cache!=null&&(typedBinding!=null?cache.RestoreTyped(typedBinding,e):cache.Restore(NativePartPreviewCache.Key(referenceKey,e),e));
+        internal bool Restore(NativePartEntry e)=>e.Ready||TypedBrowser==null&&cache!=null&&(typedBinding!=null?cache.RestoreTyped(typedBinding,e):cache.Restore(NativePartPreviewCache.Key(referenceKey,e),e));
         PlayerProfile UnitPreviewProfile(LooseEngineElement selectedUnit)
         {
             var source=referenceCar;var car=new OwnedCar{instanceId=source.instanceId,chassisId=source.chassisId,engineAssemblyId=source.engineAssemblyId,garageJobId=source.garageJobId,installed=source.installed==null?null:new InstalledBuild{version=source.installed.version,instanceId=source.installed.instanceId,vehicleDefinitionId=source.installed.vehicleDefinitionId,slots=source.installed.slots==null?null:source.installed.slots.Select(s=>s==null?null:new SlotBinding{slot=s.slot,partInstanceId=s.partInstanceId}).ToList()},fuel=source.fuel?.Copy(),fuelInitialized=source.fuelInitialized,fluids=source.fluids?.Copy(),serviceHardwareVersion=source.serviceHardwareVersion,thermalUtcTicks=source.thermalUtcTicks,engineRebuild=source.engineRebuild==null?null:new EngineRebuildJob{active=source.engineRebuild.active},massVersion=source.massVersion,vehicleId=source.vehicleId,tune=source.tune?.Copy()};

@@ -37,9 +37,10 @@ namespace DragLab.Runtime
                 game.ShowParts(PartCategory.HeadIntake);game.SelectPartsPage("Shop");yield return new WaitForSecondsRealtime(.2f);
                 yield return ClickPart(mouse,"cart-fit:"+head);yield return ClickPart(mouse,"cart-plus:"+head);
                 game.ShowParts(PartCategory.Cooling);yield return new WaitForSecondsRealtime(.2f);yield return ClickPart(mouse,"cart-fit:"+cooling);yield return WaitForInspection();
-                require(game.CartCount==3&&game.ProposedInspection!=null&&game.ProposedInspection.source.build.spec.fittedParts.Any(d=>d.id==head)&&game.ProposedInspection.source.build.spec.fittedParts.Any(d=>d.id==cooling),"Mouse cart changes aggregate installed hardware across categories and quantities");
+                var proposedCart=game.DesktopCartInspection;
+                require(game.CartCount==3&&proposedCart!=null&&proposedCart.components.Any(d=>d.definitionId==head)&&proposedCart.components.Any(d=>d.definitionId==cooling),"Mouse cart changes aggregate installed hardware across categories and quantities");
                 require(game.Profile.revision==revision&&game.Profile.cash==cash&&game.Profile.parts.Count==count&&File.ReadAllText(ProfileStore.FilePath,Encoding.UTF8)==bytes,"Adding, quantities and cumulative previews never save, spend or change the ledger");
-                double expectedPower=game.ProposedInspection.peakHp;yield return Capture("cumulative-cart-stats");
+                double expectedPower=proposedCart.peakHp;yield return Capture("cumulative-cart-stats");
                 yield return ClickPart(mouse,"cart-checkout");yield return WaitForInspection();
                 require(game.CartCount==0&&game.Profile.parts.Count==count+3&&game.Profile.cash<cash&&game.Profile.economyReceipts.Last().operation=="Parts cart"&&game.SavedInspection.peakHp==expectedPower,"Actual checkout durably buys all entries and matches cumulative dyno");
                 var retained=game.Profile.parts.Find(i=>i.instanceId==originalId);

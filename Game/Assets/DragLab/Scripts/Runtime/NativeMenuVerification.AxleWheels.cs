@@ -60,9 +60,17 @@ namespace DragLab.Runtime
         IEnumerator MixedTirePurchaseChecks(WindowsKeyboardProbe input,NativePartEntry offer)
         {
             bool wheel=offer.Definition.category==PartCategory.Wheels;string role=wheel?"wheel":"tire",slot=wheel?"Wheels":"Tires";
+            yield return WaitPartDetail(offer.Id);
+            bool detailReady=shell.PartBrowserDetailId==offer.Id&&shell.PartBrowserDetailCurrent&&shell.Root.Q("partDetailActions")!=null;
+            Check(detailReady,"Mixed compound purchase starts from the exact current offer detail: "+offer.Id+" / shown "+shell.PartBrowserDetailId+" / current "+shell.PartBrowserDetailCurrent+" / "+shell.PartBrowserPreparationFailureForChecks);
+            if(!detailReady)yield break;
             string before=JsonUtility.ToJson(game.Profile);byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);
             yield return Click(input,"partAdd");yield return PartDialogClick(input,"partPurchaseDestination:Install");yield return PartDialogClick(input,"partSelectRear");
-            Check(shell.Root.Q<FloatField>("partQuantity").value==2&&shell.Root.Q<Button>("purchasePosition:"+role+":2").ClassListContains("selected")&&shell.Root.Q<Button>("purchasePosition:"+role+":3").ClassListContains("selected")&&!shell.Root.Q<Button>("purchasePosition:"+role+":0").ClassListContains("selected"),"Rear shortcut selects exactly two rear tires for compatible mixed-compound installation");
+            var quantity=shell.Root.Q<FloatField>("partQuantity");var individual=shell.Root.Q<Button>("partPurchaseMode:Individual");var install=shell.Root.Q<Button>("partPurchaseDestination:Install");
+            var positionButtons=shell.Root.Query<Button>().ToList().Where(b=>b.name.StartsWith("purchasePosition:"+role+":",StringComparison.Ordinal)).ToArray();
+            var selectedPositions=positionButtons.Where(b=>b.ClassListContains("selected")).Select(b=>b.name.Substring("purchasePosition:".Length)).ToArray();
+            bool rearOnly=quantity!=null&&quantity.value==2&&individual!=null&&individual.ClassListContains("selected")&&install!=null&&install.ClassListContains("selected")&&selectedPositions.Length==2&&selectedPositions.Contains(role+":2")&&selectedPositions.Contains(role+":3");
+            Check(rearOnly,"Rear shortcut selects exactly two rear tires for compatible mixed-compound installation / offer "+offer.Id+" / detail "+shell.PartBrowserDetailId+" / role "+role+" / qty "+(quantity==null?"missing":quantity.value.ToString("0"))+" / individual "+(individual!=null&&individual.ClassListContains("selected"))+" / install "+(install!=null&&install.ClassListContains("selected"))+" / positions "+string.Join(",",selectedPositions)+" / visible position rows "+positionButtons.Length);
             yield return Capture(wheel?"purchase-mixed-rear-wheels":"purchase-mixed-rear-tires");yield return Click(input,"dialogAddtocart");
             Check(game.CartLines.Single().action==CartAction.NewUnits&&game.CartLines.Single().quantity==2&&game.CartLines.Single().install&&game.CartLines.Single().positions.SequenceEqual(new[]{role+":2",role+":3"}),"Native purchase stages the new compound at exact rear positions");
             var prepared=PartCart.Preview(game.Profile,game.Profile.SelectedCar,game.CartLines);var pack=game.Profile.parts.Find(p=>p.instanceId==game.Profile.SelectedCar.installed.slots.First(s=>s.slot==slot).partInstanceId);

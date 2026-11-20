@@ -76,8 +76,15 @@ namespace DragLab.Runtime
         sealed class UnitFact {internal LooseEngineElement source;internal EngineElement elementSource;internal string definition,storage;internal int price;internal bool tireUnit;internal EngineElement element;}
         sealed class DealerFact {internal DealerStock source;internal PartInstance partSource;internal bool isUnit;internal PartInstance part;internal UnitFact unit;internal int paid;}
         sealed class RebuildTargetFact {internal EngineRebuildTarget source;internal string partId,definitionId;internal bool replace;}
+        sealed class OwnerCarFact {internal OwnedCar source;internal string instanceId,chassisId,engineAssemblyId,garageJobId,vehicleId;internal InstalledBuild installed;internal Tune tune;internal FuelState fuel;internal FluidState fluids;internal Tune tuneSource;internal FuelState fuelSource;internal FluidState fluidsSource;internal InstalledBuild installedSource;internal EngineRebuildJob rebuild;internal RebuildTargetFact[] targets;internal EngineRebuildJob rebuildSource;internal List<EngineRebuildTarget> targetSources;internal bool fuelInitialized;internal int serviceHardwareVersion,massVersion;internal long thermalUtcTicks;}
+        sealed class OwnerEngineFact {internal EngineAssemblyInstance source;internal string instanceId,parentVehicleId,vehicleDefinitionId,storageId;internal List<SlotBinding> slotsSource;internal SlotBinding[] slots;internal Tune tune;internal FluidState fluids;internal Tune tuneSource;internal FluidState fluidsSource;}
+        sealed class OwnerJobFact {internal AssignedGarageJob source;internal string id,offerId,name,carId,engineId,snapshot,snapshotJson;internal string[] partIds;internal long started,ready;internal int reward;internal bool promoted,wasNull;internal string promotedPayload;}
         readonly PlayerProfile profile;readonly MechanicalCatalog catalog;readonly OwnedCar selectedCar;readonly NativePartsBaseReadInputs inputs;
         readonly List<OwnedCar> carsCollection;
+        readonly List<EngineAssemblyInstance> enginesCollection;readonly List<OwnerCarFact> allCars=new List<OwnerCarFact>();readonly List<OwnerEngineFact> allEngines=new List<OwnerEngineFact>();
+        readonly GarageBusinessState businessIdentity;readonly List<AssignedGarageJob> jobsCollection;readonly AssignedGarageJob[] targetJobs;readonly List<OwnerJobFact> jobFacts=new List<OwnerJobFact>();
+        readonly HashSet<string> targetPartIds=new HashSet<string>(StringComparer.Ordinal),targetUnitIds=new HashSet<string>(StringComparer.Ordinal);
+        readonly string[] targetCarIds,targetEngineIds;readonly bool captureDealer,captureStock;
         readonly string page,selectedId,selectedModel,engineAssemblyId,garageJobId,selectedOwnedVehicleId,selectedVehicleId;readonly bool planned,fuelInitialized;readonly long revision,storageCommit;
         readonly NativePartsOwnerContext owner;readonly UnitPreferences units;
         readonly PartCartLine[] lines;readonly NativePartsPriceFact[] prices;
@@ -86,6 +93,8 @@ namespace DragLab.Runtime
         readonly EngineRebuildJob rebuild;readonly RebuildTargetFact[] rebuildTargets;
         readonly EngineRebuildJob rebuildSource;readonly List<EngineRebuildTarget> rebuildTargetSources;
         readonly List<PartFact> relevantParts=new List<PartFact>();
+        readonly List<PartFact> allOwnerParts=new List<PartFact>();
+        readonly List<UnitFact> allOwnerUnits=new List<UnitFact>();
         readonly List<string> ownedIds=new List<string>(); readonly List<UnitFact> relevantUnits=new List<UnitFact>();
         readonly List<DealerFact> dealer=new List<DealerFact>();
         readonly List<PartFact> selectedInstalledParts=new List<PartFact>();
@@ -93,15 +102,19 @@ namespace DragLab.Runtime
         readonly List<PartInstance> ownedPartSources=new List<PartInstance>();readonly List<LooseEngineElement> ownedUnitSources=new List<LooseEngineElement>();
         readonly int cash,reputation;readonly int stockVersion,seed,generation,guarantee,marketCount;
         readonly InventoryState inventoryIdentity;readonly PartsStockState marketIdentity;readonly NewPartStock[] stockSources;
+        readonly bool captureStorage;
+        readonly List<InventoryContainer> storageCollection;
+        readonly (InventoryContainer Row, InventoryKind Kind, string Id, string Name)[] storageFacts;
         readonly List<PartInstance> partsCollection;readonly List<LooseEngineElement> looseCollection;
         readonly List<RunCheckpoint> runCheckpointsCollection;readonly bool runCheckpointsWasNull,hasNullRunCheckpoint,hasUnsettledRun;
         readonly List<DealerStock> dealerCollection;readonly List<NewPartStock> stockCollection;
         readonly MarketCatalogLayout.ReadyContentToken catalogToken;
         readonly VehicleStockState vehicleStockIdentity;readonly int vehicleStockVersion,vehicleSeed,vehicleGeneration,vehiclePurchases,vehicleRuns,vehicleKnowledge;
         readonly bool usingCartReservation;
+        readonly ReservedBuildContext reservedBuildContext;
         readonly NewPartStock[] stocks;readonly CartReservationState reservation;
         readonly CartReservationState reservationIdentity;readonly List<PartCartLine> reservationLinesIdentity;readonly List<ReservedPartSupply> reservationSupplyIdentity;
-        int partIndex,unitIndex,dealerIndex,ownedPartIndex,ownedUnitIndex,stockIndex;
+        int partIndex,unitIndex,dealerIndex,ownedPartIndex,ownedUnitIndex,stockIndex,ownerCarIndex,ownerEngineIndex,ownerJobIndex;
         readonly int totalItems;
         readonly int partCountAtStart,looseCountAtStart,dealerCountAtStart,marketCountAtStart;
         bool sourceShapeChanged,priceFactsMismatch;string priceFactsFailure;
@@ -132,7 +145,7 @@ namespace DragLab.Runtime
         internal static LooseEngineElement CopyUnitExact(LooseEngineElement unit)=>unit==null?null:new LooseEngineElement{definitionId=unit.definitionId,storageId=unit.storageId,unitPrice=unit.unitPrice,tireUnit=unit.tireUnit,tire=unit.tire?.Copy(),element=unit.element?.Copy()};
         internal static bool SameUnitExact(LooseEngineElement a,LooseEngineElement b)=>a==null?b==null:b!=null&&a.definitionId==b.definitionId&&a.storageId==b.storageId&&a.unitPrice==b.unitPrice&&a.tireUnit==b.tireUnit&&SameElement(a.element,b.element)&&SameTire(a.tire,b.tire);
         static bool SameTire(TireCondition a,TireCondition b)=>a==null?b==null:b!=null&&a.failed==b.failed&&F64(a.temperatureC,b.temperatureC)&&F64(a.slipEnergyJ,b.slipEnergyJ)&&F64(a.distanceM,b.distanceM)&&F64(a.lastContactWorkJ,b.lastContactWorkJ)&&F64(a.consumedLife,b.consumedLife)&&F64(a.runningSeconds,b.runningSeconds)&&a.failureReason==b.failureReason;
-        internal int CapturedItemCount=>partIndex+unitIndex+dealerIndex+ownedPartIndex+ownedUnitIndex+stockIndex;
+        internal int CapturedItemCount=>partIndex+unitIndex+dealerIndex+ownedPartIndex+ownedUnitIndex+stockIndex+ownerCarIndex+ownerEngineIndex;
         internal double CaptureMilliseconds{get;private set;}
         internal double LargestCaptureStepMilliseconds{get;private set;}
         internal double FinalCompareMilliseconds{get;private set;}
@@ -143,8 +156,8 @@ namespace DragLab.Runtime
         NativePartsBaseReadSet(NativePartsBaseReadInputs input)
         {
             inputs=input;profile=input.Profile;catalog=profile?.catalog;page=input.Page??"";planned=input.Planned;owner=input.Owner;
-            revision=profile?.revision??0;storageCommit=profile?.storageCommit??0;cash=page=="Shop"?(profile?.cash??0):0;reputation=page=="Shop"?(profile?.reputation??0):0;selectedOwnedVehicleId=profile?.selectedOwnedVehicleId;selectedVehicleId=profile?.selectedVehicleId;
-            carsCollection=profile?.cars;selectedCar=profile==null||carsCollection==null?null:profile.SelectedCar;selectedId=selectedCar?.instanceId;selectedModel=selectedCar?.vehicleId;
+            revision=profile?.revision??0;storageCommit=profile?.storageCommit??0;cash=page=="Shop"||input.Lines.Length>0?(profile?.cash??0):0;reputation=page=="Shop"||input.Lines.Length>0?(profile?.reputation??0):0;selectedOwnedVehicleId=profile?.selectedOwnedVehicleId;selectedVehicleId=profile?.selectedVehicleId;
+            carsCollection=profile?.cars;enginesCollection=profile?.engines;businessIdentity=profile?.business;jobsCollection=profile?.business?.jobs;targetJobs=jobsCollection?.ToArray()??Array.Empty<AssignedGarageJob>();selectedCar=profile==null||carsCollection==null?null:profile.SelectedCar;selectedId=selectedCar?.instanceId;selectedModel=selectedCar?.vehicleId;
             engineAssemblyId=selectedCar?.engineAssemblyId;garageJobId=selectedCar?.garageJobId;fuelInitialized=selectedCar!=null&&selectedCar.fuelInitialized;
             rebuildSource=selectedCar?.engineRebuild;rebuildTargetSources=rebuildSource?.targets;
             rebuild=selectedCar?.engineRebuild==null?null:new EngineRebuildJob{active=selectedCar.engineRebuild.active,id=selectedCar.engineRebuild.id,engineId=selectedCar.engineRebuild.engineId,startedUtcTicks=selectedCar.engineRebuild.startedUtcTicks,readyUtcTicks=selectedCar.engineRebuild.readyUtcTicks,paidPrice=selectedCar.engineRebuild.paidPrice};
@@ -154,16 +167,58 @@ namespace DragLab.Runtime
             MarketCatalogLayout.TryCaptureReadyContentToken(catalog,out catalogToken);
             vehicleStockIdentity=profile?.vehicleStock;if(vehicleStockIdentity!=null){vehicleStockVersion=vehicleStockIdentity.version;vehicleSeed=vehicleStockIdentity.seed;vehicleGeneration=vehicleStockIdentity.generation;vehiclePurchases=vehicleStockIdentity.purchases;vehicleRuns=vehicleStockIdentity.completedRuns;vehicleKnowledge=vehicleStockIdentity.knowledgeRevision;}
             usingCartReservation=profile?.inventory?.usingCartReservation??false;
+            reservedBuildContext=PrototypeGame.CartReservationsForQuery(profile);
             tuneSource=selectedCar?.tune;fuelSource=selectedCar?.fuel;fluidsSource=selectedCar?.fluids;installedSource=selectedCar?.installed;
             tune=selectedCar?.tune?.Copy();fuel=selectedCar?.fuel?.Copy();fluids=selectedCar?.fluids?.Copy();installed=CopyInstalled(selectedCar?.installed);
             units=input.Units==null?null:new UnitPreferences{version=input.Units.version,speed=input.Units.speed,pressure=input.Units.pressure,torque=input.Units.torque};
             lines=input.Lines.Select(NativePartsBaseReadInputs.CopyLineExact).ToArray();prices=input.Prices.Select(x=>x==null?null:new NativePartsPriceFact(x.Source,x.AssetKey,x.Price)).ToArray();
             var partRows=profile?.parts;var looseRows=profile?.looseEngineElements;var inventory=profile?.inventory;
             bool shop=page=="Shop", inventoryPage=page=="Inventory", installedPage=page=="Installed";
-            int pcount=partRows?.Count??0,ucount=looseRows?.Count??0,dcount=shop?(inventory?.dealer?.Count??0):0;
-            partCountAtStart=pcount;looseCountAtStart=ucount;dealerCountAtStart=dcount;marketCountAtStart=shop?(profile?.inventory?.market?.parts?.Count??0):0;
-            totalItems=(shop||inventoryPage?pcount+ucount:installedPage?pcount:0)+dcount+(shop?(profile?.inventory?.market?.parts?.Count??0):0);
-            if(profile?.inventory?.market!=null){var m=profile.inventory.market;stockVersion=m.version;seed=m.seed;generation=m.generation;guarantee=m.guaranteeAtRefresh;marketCount=shop?(m.parts?.Count??0):0;stocks=new NewPartStock[marketCount];stockSources=shop?new NewPartStock[marketCount]:null;}
+            captureStorage = inventoryPage || lines.Any(line => line?.action == CartAction.Move ||
+                line?.action == CartAction.SellPart || line?.action == CartAction.SellUnit);
+            if (captureStorage)
+            {
+                storageCollection = inventory?.storage;
+                storageFacts = storageCollection?.Select(row => (row, row?.kind ?? default, row?.id, row?.name)).ToArray();
+            }
+            var targetCars=new HashSet<string>(StringComparer.Ordinal);var targetEngines=new HashSet<string>(StringComparer.Ordinal);
+            if(!string.IsNullOrEmpty(selectedId))targetCars.Add(selectedId);
+            foreach(var job in targetJobs)if(job!=null){if(!string.IsNullOrEmpty(job.carId))targetCars.Add(job.carId);if(job.partIds!=null)foreach(var id in job.partIds)if(!string.IsNullOrEmpty(id))targetPartIds.Add(id);}
+            foreach(var line in lines)
+            {
+                if(line?.destination==InventoryKind.Car&&!string.IsNullOrEmpty(line.destinationId))targetCars.Add(line.destinationId);
+                if(!string.IsNullOrEmpty(line?.assetId))
+                {
+                    targetPartIds.Add(line.assetId);targetUnitIds.Add(line.assetId);
+                    var part=partRows?.FirstOrDefault(value=>value?.instanceId==line.assetId);
+                    if (part != null)
+                    {
+                        targetPartIds.Add(part.instanceId);
+                        if (!string.IsNullOrEmpty(part.ownerId))
+                        {
+                            if (part.location == PartLocation.Assembly)
+                            {
+                                targetEngines.Add(part.ownerId);
+                                var owningCar = carsCollection?.FirstOrDefault(value => value?.engineAssemblyId == part.ownerId);
+                                if (owningCar != null) targetCars.Add(owningCar.instanceId);
+                            }
+                            else if (part.location == PartLocation.Vehicle) targetCars.Add(part.ownerId);
+                        }
+                    }
+                    var unit=looseRows?.FirstOrDefault(value=>value?.element?.id==line.assetId);if(unit!=null)targetUnitIds.Add(unit.element.id);
+                    var sourceCar=carsCollection?.FirstOrDefault(value=>value?.engineAssemblyId==line.assetId);if(sourceCar!=null)targetCars.Add(sourceCar.instanceId);
+                    if(enginesCollection?.Any(value=>value?.instanceId==line.assetId)==true)targetEngines.Add(line.assetId);
+                }
+                if(line?.destination==InventoryKind.Engine&&!string.IsNullOrEmpty(line.destinationId))targetEngines.Add(line.destinationId);
+            }
+            targetCarIds=targetCars.OrderBy(value=>value,StringComparer.Ordinal).ToArray();targetEngineIds=targetEngines.OrderBy(value=>value,StringComparer.Ordinal).ToArray();
+            captureDealer=shop||lines.Any(line=>line?.action==CartAction.BuyUsed);
+            captureStock=shop||lines.Any(line=>line?.action==CartAction.NewSet||line?.action==CartAction.NewUnits);
+            int pcount=partRows?.Count??0,ucount=looseRows?.Count??0,dcount=captureDealer?(inventory?.dealer?.Count??0):0;
+            partCountAtStart=pcount;looseCountAtStart=ucount;dealerCountAtStart=dcount;marketCountAtStart=captureStock?(profile?.inventory?.market?.parts?.Count??0):0;
+            marketCount=captureStock?(profile?.inventory?.market?.parts?.Count??0):0;
+            totalItems=pcount+ucount+dcount+marketCount+targetCarIds.Length+targetEngineIds.Length+targetJobs.Length;
+            if(profile?.inventory?.market!=null){var m=profile.inventory.market;stockVersion=m.version;seed=m.seed;generation=m.generation;guarantee=m.guaranteeAtRefresh;stocks=new NewPartStock[marketCount];stockSources=captureStock?new NewPartStock[marketCount]:null;}
             reservationIdentity=profile?.inventory?.cart;reservationLinesIdentity=reservationIdentity?.lines;reservationSupplyIdentity=reservationIdentity?.supply;if(reservationIdentity!=null)reservation=CopyReservation(reservationIdentity);
         }
         internal static CaptureSession BeginCapture(NativePartsBaseReadInputs inputs)
@@ -212,12 +267,15 @@ namespace DragLab.Runtime
         {
             int partsCount=profile?.parts?.Count??0,looseCount=profile?.looseEngineElements?.Count??0;
             bool shop=page=="Shop", inv=page=="Inventory", installedPage=page=="Installed";
-            if(shop&&ownedPartIndex<partsCount){var p=profile.parts[ownedPartIndex++];ownedPartSources.Add(p);ownedIds.Add(p?.instanceId);ownedIds.Add(p?.definitionId);if(p?.condition?.elements!=null)foreach(var e in p.condition.elements){ownedIds.Add(e?.id);ownedIds.Add(e?.definitionId);}if(IsSelectedPart(p))selectedInstalledParts.Add(new PartFact{source=p,snapshot=p.Copy()});return;}
-            if(shop&&ownedUnitIndex<looseCount){var u=profile.looseEngineElements[ownedUnitIndex++];ownedUnitSources.Add(u);ownedIds.Add(u?.element?.id);ownedIds.Add(u?.definitionId);return;}
-            if((inv||installedPage)&&partIndex<partsCount){var p=profile.parts[partIndex++];PartFact fact=null;bool selected=IsSelectedPart(p);if(selected){fact=new PartFact{source=p,snapshot=p.Copy()};selectedInstalledParts.Add(fact);}if(inv){if(fact==null)fact=new PartFact{source=p,snapshot=p?.Copy()};relevantParts.Add(fact);if(!selected&&p?.location==PartLocation.Inventory)RequirePrice("OwnedPart",p.instanceId,false);}else if(fact!=null)relevantParts.Add(fact);return;}
-            if(inv&&unitIndex<looseCount){var u=profile.looseEngineElements[unitIndex++];relevantUnits.Add(CopyUnit(u));RequirePrice("OwnedUnit",u?.element?.id,false);return;}
-            if(page=="Shop"&&dealerIndex<(profile.inventory?.dealer?.Count??0)){var d=profile.inventory.dealer[dealerIndex++];if(d!=null&&(d.IsPart||d.IsUnit))RequirePrice("Used",d.Id,true);dealer.Add(d==null?null:new DealerFact{source=d,partSource=d.part,isUnit=d.isUnit,part=d.part?.Copy(),unit=CopyUnit(d.unit),paid=d.paidPrice});return;}
-            if(page=="Shop"&&stockIndex<marketCount){var i=stockIndex++;var m=profile.inventory.market.parts[i];stockSources[i]=m;stocks[i]=m==null?null:new NewPartStock{definitions=m.definitions==null?null:new List<string>(m.definitions),units=m.units,initialUnits=m.initialUnits,deliveryPercent=m.deliveryPercent,discovered=m.discovered};return;}
+            if(shop&&ownedPartIndex<partsCount){var p=profile.parts[ownedPartIndex++];ownedPartSources.Add(p);ownedIds.Add(p?.instanceId);ownedIds.Add(p?.definitionId);if(p?.condition?.elements!=null)foreach(var e in p.condition.elements){ownedIds.Add(e?.id);ownedIds.Add(e?.definitionId);}bool selected=IsSelectedPart(p);if(page=="Inventory"||selected||targetPartIds.Contains(p?.instanceId)){var fact=new PartFact{source=p,snapshot=p?.Copy()};allOwnerParts.Add(fact);if(selected)selectedInstalledParts.Add(fact);}return;}
+            if(shop&&ownedUnitIndex<looseCount){var u=profile.looseEngineElements[ownedUnitIndex++];ownedUnitSources.Add(u);ownedIds.Add(u?.element?.id);ownedIds.Add(u?.definitionId);if(page=="Inventory"||targetUnitIds.Contains(u?.element?.id))allOwnerUnits.Add(CopyUnit(u));return;}
+            if((inv||installedPage)&&partIndex<partsCount){var p=profile.parts[partIndex++];bool selected=IsSelectedPart(p);bool needed=inv||selected||targetPartIds.Contains(p?.instanceId);if(needed){PartFact fact=new PartFact{source=p,snapshot=p?.Copy()};allOwnerParts.Add(fact);if(selected)selectedInstalledParts.Add(fact);if(inv){relevantParts.Add(fact);if(!selected&&p?.location==PartLocation.Inventory)RequirePrice("OwnedPart",p.instanceId,false);}else if(selected)relevantParts.Add(fact);}return;}
+            if((inv||installedPage)&&unitIndex<looseCount){var u=profile.looseEngineElements[unitIndex++];if(inv||targetUnitIds.Contains(u?.element?.id)){var fact=CopyUnit(u);allOwnerUnits.Add(fact);if(inv){relevantUnits.Add(fact);RequirePrice("OwnedUnit",u?.element?.id,false);}}return;}
+            if(captureDealer&&dealerIndex<(profile.inventory?.dealer?.Count??0)){var d=profile.inventory.dealer[dealerIndex++];if(page=="Shop"&&d!=null&&(d.IsPart||d.IsUnit))RequirePrice("Used",d.Id,true);dealer.Add(d==null?null:new DealerFact{source=d,partSource=d.part,isUnit=d.isUnit,part=d.part?.Copy(),unit=CopyUnit(d.unit),paid=d.paidPrice});return;}
+            if(captureStock&&stockIndex<marketCount){var i=stockIndex++;var m=profile.inventory.market.parts[i];stockSources[i]=m;stocks[i]=m==null?null:new NewPartStock{definitions=m.definitions==null?null:new List<string>(m.definitions),units=m.units,initialUnits=m.initialUnits,deliveryPercent=m.deliveryPercent,discovered=m.discovered};return;}
+            if(ownerCarIndex<targetCarIds.Length){string id=targetCarIds[ownerCarIndex++];var car=profile.cars?.FirstOrDefault(value=>value?.instanceId==id);allCars.Add(CaptureOwnerCar(car,id));return;}
+            if(ownerEngineIndex<targetEngineIds.Length){string id=targetEngineIds[ownerEngineIndex++];var engine=profile.engines?.FirstOrDefault(value=>value?.instanceId==id);allEngines.Add(CaptureOwnerEngine(engine,id));return;}
+            if(ownerJobIndex<targetJobs.Length){jobFacts.Add(CaptureOwnerJob(targetJobs[ownerJobIndex++]));return;}
         }
         void RequirePrice(string source,string assetKey,bool requiredValue)
         {
@@ -225,10 +283,12 @@ namespace DragLab.Runtime
             string key=source+"\0"+assetKey;if(!consumedPriceKeys.Add(key)){priceFactsMismatch=true;priceFactsFailure="Duplicate externally valued asset row: "+source+" / "+assetKey;}
             if(requiredValue&&!fact.Price.HasValue){priceFactsMismatch=true;priceFactsFailure="Required used-stock price is unavailable: "+assetKey;}
         }
-        bool CaptureSourcesCurrent()=>ReferenceEquals(profile?.parts,partsCollection)&&ReferenceEquals(profile?.looseEngineElements,looseCollection)&&
+        bool CaptureSourcesCurrent()=>ReferenceEquals(profile?.parts,partsCollection)&&ReferenceEquals(profile?.looseEngineElements,looseCollection)&&ReferenceEquals(profile?.cars,carsCollection)&&ReferenceEquals(profile?.engines,enginesCollection)&&ReferenceEquals(profile?.business,businessIdentity)&&ReferenceEquals(profile?.business?.jobs,jobsCollection)&&
             (profile?.parts?.Count??0)==partCountAtStart&&(profile?.looseEngineElements?.Count??0)==looseCountAtStart&&
-            (page!="Shop"||ReferenceEquals(profile?.inventory?.dealer,dealerCollection)&&ReferenceEquals(profile?.inventory?.market?.parts,stockCollection)&&
-                (profile?.inventory?.dealer?.Count??0)==dealerCountAtStart&&(profile?.inventory?.market?.parts?.Count??0)==marketCountAtStart);
+            (profile?.business?.jobs?.Count??0)==targetJobs.Length&&
+            StorageMatches()&&
+            (!captureDealer||ReferenceEquals(profile?.inventory?.dealer,dealerCollection)&&(profile?.inventory?.dealer?.Count??0)==dealerCountAtStart)&&
+            (!captureStock||ReferenceEquals(profile?.inventory?.market?.parts,stockCollection)&&(profile?.inventory?.market?.parts?.Count??0)==marketCountAtStart);
         bool IsSelectedPart(PartInstance part){if(part==null||string.IsNullOrEmpty(part.instanceId))return false;var slots=selectedCar?.installed?.slots;if(slots==null)return false;for(int i=0;i<slots.Count;i++)if(slots[i]!=null&&slots[i].partInstanceId==part.instanceId)return true;return false;}
         internal bool MatchesCurrent(NativePartsBaseReadInputs currentInputs,out string reason)
         {
@@ -236,7 +296,9 @@ namespace DragLab.Runtime
         }
         bool MatchesCurrentCore(NativePartsBaseReadInputs currentInputs,out string reason)
         {
-            reason=null;if(currentInputs==null||profile==null||!ReferenceEquals(currentInputs.Profile,profile)||!ReferenceEquals(profile.catalog,catalog)||profile.revision!=revision||profile.storageCommit!=storageCommit||page=="Shop"&&(profile.cash!=cash||profile.reputation!=reputation)||profile.selectedOwnedVehicleId!=selectedOwnedVehicleId||profile.selectedVehicleId!=selectedVehicleId||!ReferenceEquals(profile.cars,carsCollection)){reason="Profile, catalog, revision, storage, selection or economy changed.";return false;}
+            reason=null;if(currentInputs==null||profile==null||!ReferenceEquals(currentInputs.Profile,profile)||!ReferenceEquals(profile.catalog,catalog)||profile.revision!=revision||profile.storageCommit!=storageCommit||(page=="Shop"||lines.Length>0)&&(profile.cash!=cash||profile.reputation!=reputation)||profile.selectedOwnedVehicleId!=selectedOwnedVehicleId||profile.selectedVehicleId!=selectedVehicleId||!ReferenceEquals(profile.cars,carsCollection)){reason="Profile, catalog, revision, storage, selection or economy changed.";return false;}
+            if(!SameOwnerWideFacts()||!StorageMatches()){reason="A cart-reached car, stored-engine or storage dependency changed.";return false;}
+            if(!ReferenceEquals(reservedBuildContext,PrototypeGame.CartReservationsForQuery(profile))){reason="Reserved-build owner context changed.";return false;}
             var liveOwner=NativePartsOwnerContext.Capture();if(owner==null||!owner.IsCurrent()||!owner.Same(liveOwner)||!owner.Same(currentInputs.Owner)||page!=(currentInputs.Page??"")||planned!=currentInputs.Planned||!SameUnits(units,currentInputs.Units)||!SameLines(lines,currentInputs.Lines)||!SamePrices(prices,currentInputs.Prices)){reason="Owner, page, units, cart or price facts changed.";return false;}
             if(catalogToken==null){reason="Authored catalog key snapshot is not ready.";return false;}
             if(catalogToken!=null&&!catalogToken.MatchesCurrent(profile.catalog)){reason="Authored catalog content changed.";return false;}
@@ -245,9 +307,25 @@ namespace DragLab.Runtime
             if(!SameCapturedRows()){reason="Page assets, dealer, stock, reservation or owned IDs changed.";return false;}
             return true;
         }
+
+        bool StorageMatches()
+        {
+            if (!captureStorage) return true;
+            var current = profile?.inventory?.storage;
+            if (!ReferenceEquals(current, storageCollection) || current?.Count != storageFacts?.Length) return false;
+            for (int i = 0; i < (storageFacts?.Length ?? 0); i++)
+            {
+                var row = current[i];
+                var fact = storageFacts[i];
+                if (!ReferenceEquals(row, fact.Row) || (row?.kind ?? default) != fact.Kind || row?.id != fact.Id || row?.name != fact.Name) return false;
+            }
+            return true;
+        }
         bool SameCapturedRows()
         {
             if(!ReferenceEquals(profile.parts,partsCollection)||!ReferenceEquals(profile.looseEngineElements,looseCollection)||profile.parts!=null&&(profile.parts.Count!=partCountAtStart)||profile.looseEngineElements!=null&&(profile.looseEngineElements.Count!=looseCountAtStart))return false;
+            int partFact=0;foreach(var p in profile.parts??new List<PartInstance>())if(page=="Inventory"||IsSelectedPart(p)||targetPartIds.Contains(p?.instanceId)){if(partFact>=allOwnerParts.Count||!ReferenceEquals(allOwnerParts[partFact].source,p)||!SamePart(allOwnerParts[partFact++].snapshot,p))return false;}if(partFact!=allOwnerParts.Count)return false;
+            int unitFact=0;foreach(var u in profile.looseEngineElements??new List<LooseEngineElement>())if(page=="Inventory"||targetUnitIds.Contains(u?.element?.id)){if(unitFact>=allOwnerUnits.Count||!SameUnit(allOwnerUnits[unitFact++],u))return false;}if(unitFact!=allOwnerUnits.Count)return false;
             if(!ReferenceEquals(profile.runCheckpoints,runCheckpointsCollection)||(profile.runCheckpoints==null)!=runCheckpointsWasNull||(profile.runCheckpoints!=null&&(profile.runCheckpoints.Any(x=>x==null)!=hasNullRunCheckpoint||profile.runCheckpoints.Any(x=>x!=null&&!x.settled)!=hasUnsettledRun)))return false;
             // Compare relevant assets by ordered source identity, retaining exact null positions.
             if(page=="Shop")
@@ -261,6 +339,9 @@ namespace DragLab.Runtime
                 }
                 foreach(var u in profile.looseEngineElements??new List<LooseEngineElement>())if(unitIndex>=ownedUnitSources.Count||!ReferenceEquals(u,ownedUnitSources[unitIndex++])||idIndex+2>ownedIds.Count||ownedIds[idIndex++]!=u?.element?.id||ownedIds[idIndex++]!=u?.definitionId)return false;
                 if(partIndex!=ownedPartSources.Count||unitIndex!=ownedUnitSources.Count||idIndex!=ownedIds.Count||installedIndex!=selectedInstalledParts.Count)return false;
+            }
+            if(captureDealer)
+            {
                 if(!ReferenceEquals(profile.inventory?.dealer,dealerCollection)||dealer.Count!=(profile.inventory?.dealer?.Count??0))return false;for(int i=0;i<dealer.Count;i++){var x=dealer[i];var y=profile.inventory.dealer[i];if(x==null||y==null){if(x!=null||y!=null)return false;continue;}if(!ReferenceEquals(x.source,y)||!ReferenceEquals(x.partSource,y.part)||x.isUnit!=y.isUnit||x.paid!=y.paidPrice||!SamePart(x.part,y.part)||!SameUnitFact(x.unit,y.unit))return false;}
             }
             if(page=="Inventory"||page=="Installed")
@@ -274,7 +355,7 @@ namespace DragLab.Runtime
             else
             {
                 if(!ReferenceEquals(market,marketIdentity)||market.version!=stockVersion||market.seed!=seed||market.generation!=generation||market.guaranteeAtRefresh!=guarantee)return false;
-                if(page=="Shop")
+                if(captureStock)
                 {
                     if(!ReferenceEquals(market.parts,stockCollection)||(market.parts?.Count??0)!=marketCount)return false;
                     for(int i=0;i<marketCount;i++){var a=stocks[i];var b=market.parts[i];if(!ReferenceEquals(stockSources[i],b))return false;if(a==null||b==null){if(a!=b)return false;continue;}if(a.units!=b.units||a.initialUnits!=b.initialUnits||a.deliveryPercent!=b.deliveryPercent||a.discovered!=b.discovered||!SameStrings(a.definitions,b.definitions))return false;}
@@ -283,6 +364,15 @@ namespace DragLab.Runtime
             var vs=profile.vehicleStock;if(!ReferenceEquals(vs,vehicleStockIdentity)||vs!=null&&(vs.version!=vehicleStockVersion||vs.seed!=vehicleSeed||vs.generation!=vehicleGeneration||vs.purchases!=vehiclePurchases||vs.completedRuns!=vehicleRuns||vs.knowledgeRevision!=vehicleKnowledge)||(profile.inventory?.usingCartReservation??false)!=usingCartReservation)return false;
             var currentReservation=profile.inventory?.cart;if(!ReferenceEquals(currentReservation,reservationIdentity)||!ReferenceEquals(currentReservation?.lines,reservationLinesIdentity)||!ReferenceEquals(currentReservation?.supply,reservationSupplyIdentity))return false;
             return SameReservation(reservation,currentReservation);
+        }
+        bool SameOwnerWideFacts()
+        {
+            if(!ReferenceEquals(profile.cars,carsCollection)||!ReferenceEquals(profile.engines,enginesCollection)||!ReferenceEquals(profile.business,businessIdentity)||!ReferenceEquals(profile.business?.jobs,jobsCollection)||allCars.Count!=targetCarIds.Length||allEngines.Count!=targetEngineIds.Length||jobFacts.Count!=targetJobs.Length)return false;
+            for(int i=0;i<allCars.Count;i++)if(!SameOwnerCar(allCars[i],profile.cars?.FirstOrDefault(value=>value?.instanceId==targetCarIds[i]),targetCarIds[i]))return false;
+            for(int i=0;i<allEngines.Count;i++)if(!SameOwnerEngine(allEngines[i],profile.engines?.FirstOrDefault(value=>value?.instanceId==targetEngineIds[i]),targetEngineIds[i]))return false;
+            if((jobsCollection?.Count??0)!=targetJobs.Length)return false;
+            for(int i=0;i<jobFacts.Count;i++)if(!SameOwnerJob(jobFacts[i],jobsCollection[i]))return false;
+            return true;
         }
         internal static IReadOnlyDictionary<string,string[]> ComparedSerializedFields()=>new Dictionary<string,string[]>
         {
@@ -310,6 +400,44 @@ namespace DragLab.Runtime
             ["RunCheckpoint scoped"]=new[]{"settled"}
         };
 
+        static OwnerCarFact CaptureOwnerCar(OwnedCar car,string expectedId)
+        {
+            if(car==null)return new OwnerCarFact{instanceId=expectedId};var rebuild=car.engineRebuild;var targets=rebuild?.targets;
+            return new OwnerCarFact{source=car,instanceId=expectedId,chassisId=car.chassisId,engineAssemblyId=car.engineAssemblyId,garageJobId=car.garageJobId,vehicleId=car.vehicleId,
+                installedSource=car.installed,installed=CopyInstalled(car.installed),tuneSource=car.tune,tune=car.tune?.Copy(),fuelSource=car.fuel,fuel=car.fuel?.Copy(),fluidsSource=car.fluids,fluids=car.fluids?.Copy(),
+                fuelInitialized=car.fuelInitialized,serviceHardwareVersion=car.serviceHardwareVersion,thermalUtcTicks=car.thermalUtcTicks,massVersion=car.massVersion,
+                rebuildSource=rebuild,targetSources=targets,rebuild=CopyRebuild(rebuild),targets=CopyTargets(targets)};
+        }
+        static OwnerEngineFact CaptureOwnerEngine(EngineAssemblyInstance engine,string expectedId)
+            =>engine==null?new OwnerEngineFact{instanceId=expectedId}:new OwnerEngineFact{source=engine,instanceId=expectedId,parentVehicleId=engine.parentVehicleId,vehicleDefinitionId=engine.vehicleDefinitionId,storageId=engine.storageId,slotsSource=engine.slots,slots=engine.slots==null?null:engine.slots.Select(s=>s==null?null:new SlotBinding{slot=s.slot,partInstanceId=s.partInstanceId}).ToArray(),tuneSource=engine.tune,tune=engine.tune?.Copy(),fluidsSource=engine.fluids,fluids=engine.fluids?.Copy()};
+        static OwnerJobFact CaptureOwnerJob(AssignedGarageJob job)
+            =>job==null?null:new OwnerJobFact{source=job,id=job.id,offerId=job.offerId,name=job.name,carId=job.carId,engineId=job.engineId,snapshot=job.snapshot,snapshotJson=job.snapshotJson,partIds=job.partIds==null?null:(string[])job.partIds.Clone(),started=job.startedUtcTicks,ready=job.readyUtcTicks,reward=job.reward,promoted=job.legacySnapshotPromoted,wasNull=job.legacySnapshotWasNull,promotedPayload=job.legacySnapshotPromotedPayload};
+        static bool SameOwnerJob(OwnerJobFact fact,AssignedGarageJob job)
+        {
+            if(fact==null||job==null)return fact==null&&job==null;
+            if(!ReferenceEquals(fact.source,job)||fact.id!=job.id||fact.offerId!=job.offerId||fact.name!=job.name||fact.carId!=job.carId||fact.engineId!=job.engineId||fact.snapshot!=job.snapshot||fact.snapshotJson!=job.snapshotJson||fact.started!=job.startedUtcTicks||fact.ready!=job.readyUtcTicks||fact.reward!=job.reward||fact.promoted!=job.legacySnapshotPromoted||fact.wasNull!=job.legacySnapshotWasNull||fact.promotedPayload!=job.legacySnapshotPromotedPayload)return false;
+            if(fact.partIds==null||job.partIds==null)return fact.partIds==null&&job.partIds==null;
+            return fact.partIds.SequenceEqual(job.partIds,StringComparer.Ordinal);
+        }
+        static EngineRebuildJob CopyRebuild(EngineRebuildJob value)=>value==null?null:new EngineRebuildJob{active=value.active,id=value.id,engineId=value.engineId,startedUtcTicks=value.startedUtcTicks,readyUtcTicks=value.readyUtcTicks,paidPrice=value.paidPrice,targets=value.targets==null?null:value.targets.Select(t=>t==null?null:new EngineRebuildTarget{partId=t.partId,definitionId=t.definitionId,replace=t.replace}).ToList()};
+        static RebuildTargetFact[] CopyTargets(List<EngineRebuildTarget> values)=>values==null?null:values.Select(t=>t==null?null:new RebuildTargetFact{source=t,partId=t.partId,definitionId=t.definitionId,replace=t.replace}).ToArray();
+        static bool SameOwnerCar(OwnerCarFact fact,OwnedCar car,string expectedId)
+        {
+            if(fact==null)return false;if(car==null)return fact.source==null&&fact.instanceId==expectedId;if(fact.source==null)return false;
+            return ReferenceEquals(fact.source,car)&&fact.instanceId==car.instanceId&&fact.chassisId==car.chassisId&&fact.engineAssemblyId==car.engineAssemblyId&&fact.garageJobId==car.garageJobId&&fact.vehicleId==car.vehicleId&&
+                fact.fuelInitialized==car.fuelInitialized&&fact.serviceHardwareVersion==car.serviceHardwareVersion&&fact.thermalUtcTicks==car.thermalUtcTicks&&fact.massVersion==car.massVersion&&
+                ReferenceEquals(fact.installedSource,car.installed)&&SameInstalled(fact.installed,car.installed)&&ReferenceEquals(fact.tuneSource,car.tune)&&SameTune(fact.tune,car.tune)&&
+                ReferenceEquals(fact.fuelSource,car.fuel)&&SameFuel(fact.fuel,car.fuel)&&ReferenceEquals(fact.fluidsSource,car.fluids)&&SameFluids(fact.fluids,car.fluids)&&
+                ReferenceEquals(fact.rebuildSource,car.engineRebuild)&&ReferenceEquals(fact.targetSources,car.engineRebuild?.targets)&&SameRebuild(fact.rebuild,fact.targets,car.engineRebuild);
+        }
+        static bool SameOwnerEngine(OwnerEngineFact fact,EngineAssemblyInstance engine,string expectedId)
+        {
+            if(fact==null)return false;if(engine==null)return fact.source==null&&fact.instanceId==expectedId;if(fact.source==null)return false;
+            if(!ReferenceEquals(fact.source,engine)||fact.instanceId!=engine.instanceId||fact.parentVehicleId!=engine.parentVehicleId||fact.vehicleDefinitionId!=engine.vehicleDefinitionId||fact.storageId!=engine.storageId||
+                !ReferenceEquals(fact.slotsSource,engine.slots)||(fact.slots==null?engine.slots!=null:fact.slots.Length!=(engine.slots?.Count??0)))return false;
+            if(fact.slots!=null)for(int i=0;i<fact.slots.Length;i++){var a=fact.slots[i];var b=engine.slots[i];if(a==null||b==null){if(a!=b)return false;}else if(a.slot!=b.slot||a.partInstanceId!=b.partInstanceId)return false;}
+            return ReferenceEquals(fact.tuneSource,engine.tune)&&SameTune(fact.tune,engine.tune)&&ReferenceEquals(fact.fluidsSource,engine.fluids)&&SameFluids(fact.fluids,engine.fluids);
+        }
         static InstalledBuild CopyInstalled(InstalledBuild i)=>i==null?null:new InstalledBuild{version=i.version,instanceId=i.instanceId,vehicleDefinitionId=i.vehicleDefinitionId,slots=i.slots==null?null:i.slots.Select(s=>s==null?null:new SlotBinding{slot=s.slot,partInstanceId=s.partInstanceId}).ToList()};
         static UnitFact CopyUnit(LooseEngineElement u)=>u==null?null:new UnitFact{source=u,elementSource=u.element,definition=u.definitionId,storage=u.storageId,price=u.unitPrice,tireUnit=u.tireUnit,element=u.element?.Copy()};
         static bool SameUnit(UnitFact a,LooseEngineElement b)=>a==null?b==null:b!=null&&ReferenceEquals(a.source,b)&&ReferenceEquals(a.elementSource,b.element)&&a.definition==b.definitionId&&a.storage==b.storageId&&a.price==b.unitPrice&&a.tireUnit==b.tireUnit&&SameElement(a.element,b.element);

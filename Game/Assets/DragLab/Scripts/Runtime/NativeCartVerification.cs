@@ -17,18 +17,33 @@ namespace DragLab.Runtime
         {shell.Root.Q<ScrollView>("cartScroll").ScrollTo(shell.Root.Q(id));yield return new WaitForSecondsRealtime(.15f);yield return Click(input,id);}
         IEnumerator CartStatClick(WindowsKeyboardProbe input,string id)
         {var target=shell.Root.Q<NativeStatsPanel>("cartStats").Q(id);shell.Root.Q<ScrollView>("cartPreviewScroll").ScrollTo(target);yield return new WaitForSecondsRealtime(.15f);yield return Click(input,target);}
+        void CheckCartDeliveryFee(bool requireExpress=false)
+        {
+            var input=CartQueryInput.Capture(game.CartLines);
+            var fee=game.QueryCartFee(game.Profile.SelectedCar.instanceId,input);
+            var note=shell.Root.Q<Label>("cartDelivery");
+            Check(fee.Success && (!requireExpress || fee.DeliveryFee>0) && (fee.DeliveryFee>0
+                ? !note.ClassListContains("hidden") && note.text == "Express delivery included · "+DisplayUnits.Money(fee.DeliveryFee)+" (5–10% on missing stock)"
+                : note.ClassListContains("hidden")),"Displayed delivery charge matches the independently queried fee");
+        }
         IEnumerator NativeCartStatChecks(WindowsKeyboardProbe input)
         {
-            var panel=shell.Root.Q<NativeStatsPanel>("cartStats");var affected=Enum.GetValues(typeof(PartCategory)).Cast<PartCategory>().Where(c=>JsonUtility.ToJson(panel.Current.Inspection.source.components.FirstOrDefault(p=>p.slot==c.ToString()))!=JsonUtility.ToJson(panel.Proposed.Inspection.source.components.FirstOrDefault(p=>p.slot==c.ToString()))).ToArray();var expected=NativeStatCatalog.PartEffects(panel.Current.Inspection,panel.Proposed.Inspection,affected);
+            var panel=shell.Root.Q<NativeStatsPanel>("cartStats");
+            var p=game.Profile;var car=p.SelectedCar;
+            var current=NativePartBrowser.Inspect(InspectionBuild.Capture(p,car));
+            var proposed=NativePartBrowser.Inspect(InspectionBuild.Capture(p,car,cart:game.CartLines));
+            var beforeStats=new NativeStatsSnapshot(current);var afterStats=new NativeStatsSnapshot(proposed);
+            var affected=Enum.GetValues(typeof(PartCategory)).Cast<PartCategory>().Where(c=>JsonUtility.ToJson(current.source.components.FirstOrDefault(part=>part.slot==c.ToString()))!=JsonUtility.ToJson(proposed.source.components.FirstOrDefault(part=>part.slot==c.ToString()))).ToArray();
+            var expected=NativeStatCatalog.PartEffects(current,proposed,affected);
             Check(expected.All(g=>panel.Q("statsGroup:"+g.Id)!=null)&&expected.Count>0&&shell.Root.Q<NativeStatsPanel>("cartSpecificStats")!=null,"Cart separates actual part changes from category-relevant build effects");
             Check(expected.All(g=>panel.Q("statsBody:"+g.Id).ClassListContains("hidden")),"Category-relevant cart groups start collapsed below the build summary");
             int builds=shell.CartPreviewBuildCount;string before=JsonUtility.ToJson(game.Profile),lines=JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);float footer=shell.Root.Q("cartFooter").worldBound.yMin;
             yield return CartStatClick(input,"statsGroup:Engine");var hp=NativeStatCatalog.Engine.Definitions.First(d=>d.Id=="peakHp");
-            Check(panel.Q<Label>("statValue:peakHp").text==hp.Value(panel.Current,SharedUnitSettings.Current)+" → "+hp.Value(panel.Proposed,SharedUnitSettings.Current),"Full comparison reads actual Current and Planned values from the shared snapshot");
+            Check(panel.Q<Label>("statValue:peakHp").text==hp.Value(beforeStats,SharedUnitSettings.Current)+" → "+hp.Value(afterStats,SharedUnitSettings.Current),"Full comparison reads actual Current and Planned values from the shared snapshot");
             Check(panel.Q("stat:peakHp").Q(className:"stat-bar-change")!=null&&panel.Q<Label>("statDelta:peakHp").text.Contains("Better"),"Shared change bars and positive/negative interpretation remain visible");
-            yield return CartStatClick(input,"statInfo:peakHp");Check(shell.ModalOpen&&shell.Root.Q<ScrollView>("modalContent").Query<Label>().ToList().Any(l=>l.text==hp.InfoExplanation(panel.Current,panel.Proposed)),"Cart info uses the same concise general/tradeoff explanation without repeated figures");yield return Click(input,"modalClose");
+            yield return CartStatClick(input,"statInfo:peakHp");Check(shell.ModalOpen&&shell.Root.Q<ScrollView>("modalContent").Query<Label>().ToList().Any(l=>l.text==hp.InfoExplanation(beforeStats,afterStats)),"Cart info uses the same concise general/tradeoff explanation without repeated figures");yield return Click(input,"modalClose");
             var specific=shell.Root.Q<NativeStatsPanel>("cartSpecificStats");Check(specific.Q("statsBody:PartChanges").childCount>0&&specific.worldBound.yMin<shell.Root.Q("cartQuickStats").worldBound.yMin,"Actual component changes are expanded above the general build summary");
-            yield return CartStatClick(input,"cartDifferencesOnly");Check(panel.DifferencesOnly&&panel.Query<VisualElement>(className:"stat-row").ToList().All(row=>row.ClassListContains("hidden")==!((NativeStatDefinition)row.userData).Differs(panel.Current,panel.Proposed)),"Differences only hides unchanged full-list values using the common comparison rules");
+            yield return CartStatClick(input,"cartDifferencesOnly");Check(panel.DifferencesOnly&&panel.Query<VisualElement>(className:"stat-row").ToList().All(row=>row.ClassListContains("hidden")==!((InspectionStatRow)row.userData).Differs),"Differences only hides unchanged full-list values using the common comparison rules");
             Check(shell.Root.Q<NativeStatsPanel>("cartQuickStats").Q("stat:tuningWeight")!=null&&!shell.Root.Q<NativeStatsPanel>("cartQuickStats").Q("stat:tuningWeight").ClassListContains("hidden"),"Full-list filtering leaves relevant summary stats visible");
             Check(Math.Abs(footer-shell.Root.Q("cartFooter").worldBound.yMin)<1&&shell.Root.Q("cartPreviewScroll").worldBound.yMax<=shell.Root.Q("cartFooter").worldBound.yMin,"Expanded groups scroll without moving or obscuring totals and checkout");yield return CartStatClick(input,"statsGroup:Engine");yield return CartStatClick(input,"statsGroup:Engine");yield return Capture("cart-full-stats");
             yield return Key(input,0x77);yield return Key(input,0x77);Check(panel==shell.Root.Q<NativeStatsPanel>("cartStats")&&panel.DifferencesOnly&&!panel.Q("statsBody:Engine").ClassListContains("hidden"),"F8 preserves the same full-stat panel and disclosure/filter state");
@@ -43,18 +58,63 @@ namespace DragLab.Runtime
             var valves=p.componentsPart(PartCategory.Valves);string valveRole=InventoryUnits.Roles(p,car,p.catalog.Find(valves.definitionId)).Last();
             game.StageNativePurchase(definition,null,3,true);game.StageNativePurchase(p.componentsPart(PartCategory.Cooling).definitionId,null,1,false);game.StageNativePurchase(valves.definitionId,valveRole,2,false);
             var spare=p.looseEngineElements.First();game.StageInventory(new PartCartLine{action=CartAction.SellUnit,assetId=spare.element.id,definitionId=spare.definitionId});
+            string pendingTotal=null;
+            bool footerReadyWhilePending=false;
+            bool verifyFreshness=!FramePacingProbe.Active;
+            bool invalidatedQuoteSeen=false;
+            bool quoteObserved=false;
+            var listing=p.vehicleStock.listings.First();
+            int listingPrice=listing.price;
+            long quoteRevision=p.revision;
+            var quoteRows=verifyFreshness?CartRowsSnapshot.Capture(game.CartLines):null;
+            IEnumerator ObserveFirstCartFrame()
+            {
+                var endOfFrame=new WaitForEndOfFrame();
+                for (;;)
+                {
+                    yield return endOfFrame;
+                    if(shell.Root.Q("cartPreviewPending")==null)continue;
+                    pendingTotal=shell.Root.Q<Label>("cartTotal").text;
+                    footerReadyWhilePending=shell.CartPageOpen&&shell.Root.Q<Button>("cartCheckout").enabledInHierarchy&&
+                        !shell.Root.Q<Button>("cartWarnings").enabledInHierarchy&&shell.Root.Q("cartDyno")==null;
+                    if(verifyFreshness)
+                    {
+                        listing.price=0;
+                        yield return endOfFrame;
+                        invalidatedQuoteSeen=shell.Root.Q<Label>("cartError").text=="Invalid vehicle listing."&&
+                            shell.Root.Q<Label>("cartTotal").text=="Unavailable"&&
+                            !shell.Root.Q<Button>("cartCheckout").enabledInHierarchy&&shell.Root.Q("cartDyno")==null;
+                        listing.price=listingPrice;
+                    }
+                    quoteObserved=true;
+                    yield break;
+                }
+            }
+            var firstCartFrame=StartCoroutine(ObserveFirstCartFrame());
             yield return Click(input,"partsCart");
+            yield return WaitPurchaseState(()=>quoteObserved,"The first cart footer and pending preview were observed in the player");
+            StopCoroutine(firstCartFrame);
+            listing.price=listingPrice;
+            yield return WaitPurchaseState(()=>shell.Root.Q("cartPreviewPending")==null,"The cart finishes publishing its preview");
+            Check(footerReadyWhilePending&&pendingTotal==shell.Root.Q<Label>("cartTotal").text,
+                "Cart publishes usable exact totals while its preview is pending, then retains that price when comparisons arrive");
+            if(verifyFreshness)
+                Check(invalidatedQuoteSeen&&ReferenceEquals(game.Profile,p)&&p.revision==quoteRevision&&
+                    quoteRows.MatchesRows(game.CartLines)&&
+                    shell.Root.Q<Button>("cartCheckout").enabledInHierarchy&&shell.Root.Q("cartDyno")!=null,
+                    "A same-revision listing error clears the pending sale quote and preview, and repair refreshes both");
             Check(shell.CartPageOpen&&!shell.ModalOpen&&shell.Root.Q("partsPage").ClassListContains("hidden"),"Cart replaces Build content as a full page with persistent navigation");
             Check(shell.Root.Q("cartBack").ClassListContains("car-back-button")&&shell.Root.Q("cartBack").worldBound.width==40&&shell.Root.Q("cartBack").worldBound.height==34,"Cart uses the original compact shared Back control");
             Check(shell.Root.Q("cartRows").Query(className:"cart-row").ToList().Count==4&&shell.Root.Q<NativeDynoPlot>("cartDyno")!=null&&shell.Root.Q<NativeStatsPanel>("cartQuickStats")!=null,"All existing rows and cumulative dyno/four-stat preview are retained on the cart page / rows "+shell.Root.Q("cartRows").childCount+" / "+shell.Root.Q<Label>("cartError").text+" / "+game.NativeNotice);
             Check(shell.Root.Q<Label>("cartGuidance").text.Contains("confirm checkout")&&game.CartLines.Where(l=>l.install).All(l=>shell.Root.Q<Label>("cartDestination:"+NativeMenuShell.NativeCartRowKey(l)).text.Contains(VehicleCollection.DisplayName(p.catalog,car))),"Cart explains the confirmation boundary and names the actual installation car");
             Check(shell.Root.Q("cartRows").Query<Label>().ToList().Any(l=>l.text=="3 complete sets · "+InventoryUnits.Count(p,car,p.catalog.Find(definition))+" units per set"),"Cart distinguishes ordered set quantity from the number of physical members in each set");
+            CheckCartDeliveryFee();
             yield return NativeCartStatChecks(input);
             int expected=game.NativeCartTotal();Check(shell.Root.Q<Label>("cartTotal").text==DisplayUnits.Money(expected)&&shell.Root.Q<Label>("cartBalance").text==DisplayUnits.Money((long)p.cash-expected)&&shell.Root.Q<Label>("cartCredits").text==DisplayUnits.Money(game.NativeSalePrice(spare.element.id,true)),"Purchases, sale credits, net total and remaining cash use actual shared pricing");
             int captures=shell.CartPreviewBuildCount,models=shell.PartBrowserBuildCount;yield return new WaitForSecondsRealtime(.5f);Check(shell.CartPreviewBuildCount==captures&&shell.PartBrowserBuildCount==models,"Idle cart does not recalculate previews or evaluate hidden shop offers");yield return Capture("cart-page");
             yield return Key(input,0x77);yield return Key(input,0x77);Check(shell.CartPageOpen&&game.CartLines.Count==4,"F8 preserves the complete cart page and the same transaction plan");
             string settingsCart=JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});yield return Click(input,"settingsButton");yield return Click(input,"tabSound");shell.Root.Q<Slider>("masterVolume").value=.63f;yield return Click(input,"navBuild");Check(shell.ModalOpen&&shell.SettingsDirty,"Build navigation from cart Settings still protects unapplied preferences");yield return Click(input,"dialogStay");yield return Click(input,"cancelSettings");Check(shell.CartPageOpen&&game.ScreenName=="Parts"&&settingsCart==JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()}),"Settings cancellation returns to the same cart without changing its plan");
-            var line=game.CartLines.First(l=>l.definitionId==definition&&l.action==CartAction.NewSet);string original=JsonUtility.ToJson(line),signature=JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});
+            var line=game.CartLines.First(l=>l.definitionId==definition&&l.action==CartAction.NewSet);var original=CartRowsSnapshot.Capture(game.CartLines);string signature=JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});
             yield return CartClick(input,"cartEdit:"+NativeMenuShell.NativeCartRowKey(line));Check(shell.Root.Q<FloatField>("partQuantity").value==3&&shell.Root.Q<Button>("partPurchaseDestination:Install").ClassListContains("selected"),"Cart Edit initializes the shared replacement dialog from the row, not the last shop draft");
             yield return PartDialogClick(input,"partPurchaseMode:Individual");yield return PartDialogClick(input,"purchasePosition:"+second);yield return PartDialogClick(input,"partQuantityPlus");yield return Capture("cart-edit-pistons");yield return Click(input,"modalClose");
             Check(signature==JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()})&&before==JsonUtility.ToJson(p),"Cart edit X discards mode, quantity and cylinder changes without applying or adding purchases");
@@ -66,9 +126,9 @@ namespace DragLab.Runtime
             number=shell.Root.Q<FloatField>("cartQuantity:"+NativeMenuShell.NativeCartRowKey(line));number.value=float.NaN;Check(line.quantity==4&&number.value==4,"Non-finite inline quantities are rejected");number.value=2.5f;Check(line.quantity==4&&number.value==4,"Fractional inline quantities are rejected");number.value=100;Check(line.quantity==4&&number.value==4,"Inline quantities respect the 99-unit limit");
             var valveLine=game.CartLines.First(l=>l.definitionId==valves.definitionId);yield return CartClick(input,"cartEdit:"+NativeMenuShell.NativeCartRowKey(valveLine));yield return PartDialogClick(input,"partPurchaseDestination:Install");yield return PartDialogClick(input,"partPurchaseRole:"+InventoryUnits.Roles(p,car,p.catalog.Find(valves.definitionId))[0]);
             string valveTarget=InventoryUnits.Positions(p,car,valves.definitionId,InventoryUnits.Roles(p,car,p.catalog.Find(valves.definitionId))[0])[0];yield return PartDialogClick(input,"purchasePosition:"+valveTarget);yield return Capture("cart-edit-valves");yield return Click(input,"dialogApply");Check(valveLine.install&&valveLine.positions.SequenceEqual(new[]{valveTarget})&&valveLine.quantity==2,"Other repeated components expose role/cylinder selection and keep uninstalled extras");
-            string snapshot=JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});Check(!game.EditNativeCartPurchase(line,original,car.instanceId,true,role,5,true,new[]{first})&&snapshot==JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()}),"Stale row signatures cannot overwrite subsequent cart edits");Check(!game.EditNativeCartPurchase(line,JsonUtility.ToJson(line),car.instanceId,true,role,5,true,new[]{"missing-position"})&&line.quantity==4,"Stale replacement positions cannot publish a cart edit");
-            Check(!game.EditNativeCartPurchase(line,JsonUtility.ToJson(line),"another-car",true,role,5,false,new string[0])&&line.quantity==4,"Edits cannot cross the selected car owner");
-            game.StageNativePurchase(definition,null,1,false);yield return new WaitForSecondsRealtime(.2f);var duplicate=game.CartLines.First(l=>l.definitionId==definition&&l.action==CartAction.NewSet);snapshot=JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});Check(!game.EditNativeCartPurchase(duplicate,JsonUtility.ToJson(duplicate),car.instanceId,true,role,1,false,new string[0])&&snapshot==JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()}),"Converting into another row's offer/role is rejected without merging or losing either row");game.RemoveNativeCartLine(duplicate);yield return new WaitForSecondsRealtime(.2f);
+            var snapshot=CartRowsSnapshot.Capture(game.CartLines);Check(!game.EditNativeCartPurchase(line,original,car.instanceId,true,role,5,true,new[]{first})&&snapshot.RawEquals(CartRowsSnapshot.Capture(game.CartLines)),"Stale row signatures cannot overwrite subsequent cart edits");Check(!game.EditNativeCartPurchase(line,snapshot,car.instanceId,true,role,5,true,new[]{"missing-position"})&&line.quantity==4,"Stale replacement positions cannot publish a cart edit");
+            Check(!game.EditNativeCartPurchase(line,snapshot,"another-car",true,role,5,false,new string[0])&&line.quantity==4,"Edits cannot cross the selected car owner");
+            game.StageNativePurchase(definition,null,1,false);yield return new WaitForSecondsRealtime(.2f);var duplicate=game.CartLines.First(l=>l.definitionId==definition&&l.action==CartAction.NewSet);snapshot=CartRowsSnapshot.Capture(game.CartLines);Check(!game.EditNativeCartPurchase(duplicate,snapshot,car.instanceId,true,role,1,false,new string[0])&&snapshot.RawEquals(CartRowsSnapshot.Capture(game.CartLines)),"Converting into another row's offer/role is rejected without merging or losing either row");game.RemoveNativeCartLine(duplicate);yield return new WaitForSecondsRealtime(.2f);
             game.StageNativePurchase(p.componentsPart(PartCategory.Tires).definitionId,null,1,false);yield return new WaitForSecondsRealtime(.2f);var tire=game.CartLines.First(l=>p.catalog.Find(l.definitionId).category==PartCategory.Tires);yield return CartClick(input,"cartEdit:"+NativeMenuShell.NativeCartRowKey(tire));yield return PartDialogClick(input,"partPurchaseDestination:Install");yield return PartDialogClick(input,"purchasePosition:tire:3");yield return Click(input,"dialogApply");Check(tire.action==CartAction.NewUnits&&tire.positions.SequenceEqual(new[]{"tire:3"}),"Cart editing can convert a tire kit into one exact corner replacement");
             yield return CartClick(input,"cartEdit:"+NativeMenuShell.NativeCartRowKey(line));yield return PartDialogClick(input,"partPurchaseDestination:Store");yield return Click(input,"dialogApply");Check(!line.install&&line.positions.Count==0&&line.quantity==4,"Store clears only that row's installation targets and preserves its purchased quantity");
             var usedStock=p.inventory.dealer.First(s=>s.unit!=null&&s.DefinitionId==definition);var usedOffer=new NativePartEntry{Source="Used",Definition=p.catalog.Find(definition),AssetId=usedStock.Id,Unit=usedStock.unit};game.StageNativePart(usedOffer,false);yield return new WaitForSecondsRealtime(.2f);var used=game.CartLines.First(l=>l.assetId==usedStock.Id);yield return CartClick(input,"cartEdit:"+NativeMenuShell.NativeCartRowKey(used));Check(!shell.Root.Q<FloatField>("partQuantity").enabledInHierarchy&&shell.Root.Q<Label>("partPurchaseCondition").text.Contains((usedStock.unit.element.health*100).ToString("0.#")),"Used cart editing retains its exact quantity and incoming condition");yield return PartDialogClick(input,"partPurchaseDestination:Install");yield return PartDialogClick(input,"purchasePosition:"+first);yield return Click(input,"dialogApply");Check(used.quantity==1&&used.install&&used.positions.SequenceEqual(new[]{first})&&used.assetId==usedStock.Id&&usedStock.unit.element.health<1,"A used component can change replacement position without converting into new stock or healing wear");game.RemoveNativeCartLine(used);yield return new WaitForSecondsRealtime(.2f);
@@ -91,12 +151,16 @@ namespace DragLab.Runtime
             var p=game.Profile;var unit=p.looseEngineElements.First(u=>p.catalog.Find(u.definitionId).category==PartCategory.Pistons);var definition=p.catalog.Find(unit.definitionId);
             Check(!shell.CartPageOpen&&game.PartsPage=="Inventory"&&shell.Root.Q<Label>("partsGuidance").text.Contains("spare parts"),"Empty-cart inventory shortcut opens owned spares with appropriate guidance");
             shell.Root.Q<TextField>("partsSearch").value=definition.name;yield return WaitParts();
-            var entry=shell.PartBrowser.Entries.First(e=>e.AssetId==unit.element.id);var card=PartCard("partCard:"+entry.Id);shell.Root.Q<ScrollView>("partsScroll").ScrollTo(card);yield return new WaitForSecondsRealtime(.2f);yield return Click(input,card);
+            var entry=shell.PartBrowser.Entries.First(e=>e.AssetId==unit.element.id);shell.ScrollToPart(entry.Id);yield return WaitParts();
+            yield return Click(input,"partCard:"+entry.Id);yield return WaitParts();
             string before=JsonUtility.ToJson(p);byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);int cash=p.cash,credit=game.NativeSalePrice(unit.element.id,true);
             yield return Click(input,"partPlanSale");
+            yield return WaitParts();
             Check(game.CartLines.Single().assetId==unit.element.id&&shell.Root.Q<Label>("partQueued").text.Contains("Sell to dealer")&&!shell.Root.Q("partCartReview").ClassListContains("hidden")&&before==JsonUtility.ToJson(p),"Adding a sale shows staged status and a review shortcut without removing or paying for the part");
             yield return Capture("commerce-sale-staged");yield return Click(input,"partReviewCart");
             Check(shell.CartPageOpen&&shell.Root.Q<Label>("cartHeadingTotal").text=="You receive"&&shell.Root.Q<Label>("cartTotal").text==DisplayUnits.Money(credit)&&shell.Root.Q<Label>("cartBalance").text==DisplayUnits.Money((long)cash+credit),"Sale-only cart shows positive proceeds and the resulting balance");
+            Check(!shell.PartBrowserPreparationPending,"Cart opened from a part detail stops reporting hidden browser preparation");
+            CheckCartDeliveryFee();
             yield return Capture("commerce-sale-cart");yield return Click(input,"cartCheckout");
             Check(shell.Root.Q<ScrollView>("modalContent").Query<Label>().ToList().Any(l=>l.text.Contains("1 sale")&&l.text.Contains("You receive "+DisplayUnits.Money(credit))&&l.text.Contains(DisplayUnits.Money((long)cash+credit))),"Checkout reviews the exact sale, proceeds and balance before applying it");
             yield return Click(input,"dialogCancel");Check(game.CartCount==1&&before==JsonUtility.ToJson(p)&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Cancelling sale checkout retains the exact asset, cart, money and durable save");
@@ -111,6 +175,9 @@ namespace DragLab.Runtime
             Screen.SetResolution(1024,640,false);yield return new WaitForSecondsRealtime(.4f);NativeMobile.SimulatedTouch=true;shell.Refresh();yield return new WaitForSecondsRealtime(.3f);
             Check(shell.Root.Q("cartFooter").worldBound.yMax<=shell.Root.Q("footerBar").worldBound.yMin&&shell.Root.Q("cartInventory").worldBound.xMax<=shell.Root.worldBound.xMax,"Compact touch cart keeps its receipt, navigation and checkout footer within the screen");yield return Capture("commerce-touch-compact");
             NativeMobile.SimulatedTouch=false;Screen.SetResolution(1280,720,false);yield return new WaitForSecondsRealtime(.4f);yield return Click(input,"cartInventory");yield return WaitParts();
+            Check(shell.PartBrowserActionsEnabled && !shell.Root.Q("partsScroll").ClassListContains("hidden") &&
+                !shell.Root.Q("partsToolbar").ClassListContains("hidden") && shell.Root.Q("partsDetail").ClassListContains("hidden"),
+                "Receipt inventory opens the actionable part list and dismisses the prior detail");
             Check(!shell.PartBrowser.Entries.Any(e=>e.AssetId==unit.element.id)&&MechanicsOwnership.Validate(game.Profile,game.Profile.catalog)==null,"Return to inventory reflects the completed sale and retains a valid ownership graph");
             yield return Click(input,"partsCart");yield return Click(input,"cartInstalled");yield return WaitParts();Check(!shell.CartPageOpen&&game.PartsPage=="Installed"&&shell.Root.Q<Label>("partsGuidance").text.Contains("Parts fitted"),"Receipt shortcut opens the installed-parts browser with its own guidance");
         }

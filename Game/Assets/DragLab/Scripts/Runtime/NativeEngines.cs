@@ -11,11 +11,28 @@ namespace DragLab.Runtime
 {
     internal sealed partial class NativeMenuShell
     {
-        bool engineMarketOpen;bool enginePageOpen;string engineDetailId,engineViewKey,engineReferenceId,engineSearch="";PlayerProfile engineViewProfile;
+        bool engineMarketOpen;bool enginePageOpen;string engineDetailId,engineViewKey,engineReferenceId,engineSearch="";PlayerProfile engineViewProfile;CartRowsSnapshot engineCartView;
         VisualElement enginePage,engineContent,engineActions;ScrollView engineScroll;Label engineTitle;Button engineRename;
         readonly List<RacingSurface> engineSurfaces=new List<RacingSurface>();readonly Dictionary<string,bool> engineCollapsed=new Dictionary<string,bool>();
         internal int EngineViewBuildCount{get;private set;}
         void EngineSurface(VisualElement owner,RacingSurface.Kind kind){AddSurface(owner,kind);engineSurfaces.Add(owner.Q<RacingSurface>());}
+        void AddEngineTypedStats(VisualElement parent,InspectionStatPresentation presentation,Action<VisualElement,RacingSurface.Kind> decorate=null,string summaryName=null)
+        {
+            if(presentation==null)return;
+            decorate??=EngineSurface;
+            foreach(var section in presentation.Sections){var panel=new NativeStatsPanel(section,presentation.HasProposed,SharedUnitSettings.Current,engineCollapsed,
+                    row=>OpenDialog(row.Label,row.Information,new[]{new DialogAction("Close",CloseDialog)}),decorate);
+                if(summaryName!=null&&section.View==InspectionStatViews.TuningSummary)panel.name=summaryName;
+                parent.Add(panel);}
+        }
+        void AddEngineTypedDyno(VisualElement parent,string id,CartPhysicalPreview current,CartPhysicalPreview proposed,CartHealthyInspectionPreview healthy,string proposedLabel)
+        {
+            if(proposed==null)return;var series=new List<NativeDynoSeries>();
+            if(current!=null)series.Add(new NativeDynoSeries("Current","Current",current.Inspection,NativeDynoStyle.Primary));
+            series.Add(new NativeDynoSeries("Proposed",proposedLabel,proposed.Inspection,NativeDynoStyle.Alternative));
+            if(healthy!=null)series.Add(new NativeDynoSeries("NoWear","No wear",healthy.Inspection,NativeDynoStyle.Reference));
+            parent.Add(new NativeDynoPanel(series,SharedUnitSettings.Current.torque,id+"Dyno"));
+        }
         Button EngineButton(VisualElement parent,string id,string caption,Action action,bool primary=false)
         {var b=new Button(action){name=id,text=caption,focusable=false,tabIndex=-1};b.AddToClassList("action-button");if(primary)b.AddToClassList("primary-action");parent.Add(b);EngineSurface(b,primary?RacingSurface.Kind.Action:RacingSurface.Kind.SecondaryAction);return b;}
         void InitializeNativeEngines()
@@ -34,8 +51,9 @@ namespace DragLab.Runtime
         {
             if(route!="Parts"&&route!="Settings")enginePageOpen=false;
             enginePage.EnableInClassList("hidden",route!="Parts"||!enginePageOpen);if(route!="Parts"||!enginePageOpen)return;
-            string key=game.Profile.revision+"/"+engineMarketOpen+"/"+engineDetailId+"/"+engineReferenceId+"/"+JsonUtility.ToJson(SharedUnitSettings.Current)+"/"+JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});
-            if(engineViewProfile==game.Profile&&engineViewKey==key)return;engineViewProfile=game.Profile;engineViewKey=key;EngineViewBuildCount++;
+            var cartView=CartRowsSnapshot.Capture(game.CartLines);var units=SharedUnitSettings.Current;
+            string key=game.Profile.revision+"/"+engineMarketOpen+"/"+engineDetailId+"/"+engineReferenceId+"/"+units.speed+"/"+units.pressure+"/"+units.torque;
+            if(engineViewProfile==game.Profile&&engineViewKey==key&&engineCartView!=null&&engineCartView.RawEquals(cartView))return;engineViewProfile=game.Profile;engineViewKey=key;engineCartView=cartView;EngineViewBuildCount++;
             foreach(var s in engineSurfaces)surfaces.Remove(s);engineSurfaces.Clear();var offset=engineScroll.scrollOffset;engineContent.Clear();engineActions.Clear();
             var engine=game.Profile.engines.Find(e=>e.instanceId==engineDetailId);if(engineDetailId!=null&&engine==null)engineDetailId=null;
             engineRename.EnableInClassList("hidden",engine==null);engineTitle.text=engine==null?"Engines":AssemblyOperations.DisplayName(game.Profile,engine);
@@ -111,15 +129,15 @@ namespace DragLab.Runtime
         }
         void BuildEngineDetail(EngineAssemblyInstance engine)
         {
-            var p=game.Profile;bool stored=string.IsNullOrEmpty(engine.parentVehicleId);string id=engine.instanceId;var reference=EngineReference(engine);CarInspection current=null,proposed=null,healthy=null;string error=null;
-            if(reference!=null)try{current=InspectOwned(reference)?.Stats;var copy=EngineWorkshop.Preview(p,id,reference.instanceId,game.CartLines);var car=copy.cars.Find(c=>c.instanceId==reference.instanceId);proposed=NativePartBrowser.Inspect(InspectionBuild.Capture(copy,car));healthy=NativePartBrowser.Inspect(InspectionBuild.Capture(copy,car,healthy:true));}catch(Exception e){error=e.Message;}
+            var p=game.Profile;bool stored=string.IsNullOrEmpty(engine.parentVehicleId);string id=engine.instanceId;var reference=EngineReference(engine);var workshopTarget=reference??(stored?p.SelectedCar:null);EngineWorkshopPreviewResult workshop=null;string error=null;
+            if(workshopTarget!=null){workshop=OrderedCartQueryProjection.PreviewEngineWorkshop(p,id,workshopTarget.instanceId,CartQueryInput.Capture(game.CartLines),PrototypeGame.CartReservationsForQuery(p),PrototypeGame.CartQueryClock(),EngineWorkshopPreviewView.Detail);error=workshop.Failure?.ErrorMessage;}
             engineContent.Add(new Label(stored?InventoryLocation(SharedInventory.StorageOf(engine.storageId)):InventoryLocation(engine.parentVehicleId)){name="engineLocation",enableRichText=false});
             var actions=engineActions;
             if(stored){EngineButton(actions,"enginePrepare","Prepare parts",()=>OpenEnginePartPicker(id));EngineButton(actions,"engineSwap","Swap / install",()=>OpenEngineSwap(id),true).SetEnabled(p.cars.Any(c=>AssemblyOperations.Fits(engine,c)));}
             else EngineButton(actions,"engineDetach","Detach",()=>ConfirmEngineAction("Detach engine",id,q=>AssemblyOperations.Detach(q,engine.parentVehicleId),"The car cannot run until an engine is installed. Parts, wear and fluids stay with this engine."));
-            if(reference!=null)engineContent.Add(new Label("Preview in "+VehicleCollection.DisplayName(p.catalog,reference)){enableRichText=false});
-            if(error!=null){var unavailable=new Label(error){enableRichText=false};unavailable.AddToClassList("car-critical");engineContent.Add(unavailable);}else EngineComparison(engineContent,current,proposed,"engine",EngineSurface,healthy:healthy);
-            if(proposed!=null)WarningButton(actions,"engineWarnings",proposed.warnings.ToArray(),()=>OpenCombinedWarnings(current?.warnings.ToArray()??Array.Empty<SetupWarning>(),proposed.warnings.ToArray(),current!=null,carId:p.cars.FirstOrDefault(c=>c.engineAssemblyId==id)?.instanceId,repairLinks:!stored,prepareEngine:stored?(Action<PartCategory>)(category=>{CloseDialog();OpenEnginePartPicker(id,category);}):null),EngineSurface);
+            if(workshopTarget!=null)engineContent.Add(new Label("Preview in "+VehicleCollection.DisplayName(p.catalog,workshopTarget)){enableRichText=false});
+            if(error!=null){var unavailable=new Label(error){enableRichText=false};unavailable.AddToClassList("car-critical");engineContent.Add(unavailable);}else{AddEngineTypedStats(engineContent,workshop?.Stats);AddEngineTypedDyno(engineContent,"engineWorkshop",workshop?.Current,workshop?.Proposed,workshop?.Healthy,"With engine");}
+            if(workshop?.Proposed!=null){var warningRows=workshop.Proposed.Inspection.Warnings;if(warningRows.Length>0)EngineButton(actions,"engineWarnings","Warnings · "+warningRows.Length,()=>OpenDialog("Engine warnings",string.Join("\n\n",warningRows.Select(w=>w.Title+" · "+w.Explanation+"\n"+w.Suggestion)),new[]{new DialogAction("Close",CloseDialog)}));}
             var missing=EngineWorkshop.Missing(p,engine);if(missing.Length>0){engineContent.Add(new Label("Missing: "+string.Join(" · ",missing.Select(def=>PartSemantics.Friendly(p.catalog.Find(def).category.ToString())))));if(stored){int price=EngineWorkshop.MissingPrice(p,engine);EngineButton(engineContent,"engineBuyMissing","Buy missing OEM · "+DisplayUnits.Money(price),()=>ConfirmEngineAction("Buy missing OEM parts",id,q=>{if(EngineWorkshop.MissingPrice(q,q.engines.Find(e=>e.instanceId==id))!=price)throw new InvalidOperationException("Required parts or prices changed.");foreach(string def in missing)EngineWorkshop.BuyPart(q,id,def,PartsMarket.Quote(q,q.catalog.Find(def),EngineWorkshop.Count(q,q.engines.Find(e=>e.instanceId==id),q.catalog.Find(def))).cost);},DisplayUnits.Money(price)+" · Existing parts and fluids are retained."),true);}}
             foreach(var section in EngineWorkshop.Parts(p,engine).GroupBy(part=>NativePartBrowser.Section(p.catalog.Find(part.definitionId).category))){
                 var body=new VisualElement();var toggle=EngineButton(engineContent,"engineGroup:"+section.Key,NativePartBrowser.SectionNames[(int)section.Key]+" · "+section.Count(),()=>body.EnableInClassList("hidden",!body.ClassListContains("hidden")));body.AddToClassList("hidden");engineContent.Add(body);
@@ -145,15 +163,23 @@ namespace DragLab.Runtime
         }
         void OpenEngineSwap(string id)
         {
-            long revision=game.Profile.revision;var engine=game.Profile.engines.Find(e=>e.instanceId==id);string carId=EngineReference(engine)?.instanceId;PartCartQuote quote=null;string quoteError=null;
+            var ownerProfile=game.Profile;long revision=ownerProfile.revision;var engine=ownerProfile.engines.Find(e=>e.instanceId==id);string carId=EngineReference(engine)?.instanceId??ownerProfile.SelectedCar.instanceId;var capturedCart=CartRowsSnapshot.Capture(game.CartLines);PartCartQuote quote=null;string quoteError=null;
             try{if(game.CartCount>0)quote=game.QuoteNativeCart();}catch(Exception e){quoteError=e.Message;}
             var error=new Label{name="engineSwapError",enableRichText=false};error.AddToClassList("car-critical");VisualElement preview=null;Action update=null;
-            OpenDialog("Swap engine",null,new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Confirm",()=>{try{if(quoteError!=null)throw new InvalidOperationException(quoteError);if(quote==null&&game.CartCount>0)throw new InvalidOperationException("Cart changed. Reopen swap preview.");if(!game.CommitEngineSwap(revision,id,carId,quote)){error.text=game.NativeNotice;return;}CloseDialog();engineViewKey=null;partsStateKey=null;Refresh();}catch(Exception e){error.text=e.Message;}},true)},populate:content=>{
+            OpenDialog("Swap engine",null,new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Confirm",()=>{try{if(!ReferenceEquals(game.Profile,ownerProfile)||game.Profile.revision!=revision)throw new InvalidOperationException("Engine owner changed. Reopen swap preview.");if(quoteError!=null)throw new InvalidOperationException(quoteError);if(!capturedCart.RawEquals(CartRowsSnapshot.Capture(game.CartLines)))throw new InvalidOperationException("Cart changed. Reopen swap preview.");var finalPreview=OrderedCartQueryProjection.PreviewEngineWorkshop(ownerProfile,id,carId,CartQueryInput.Capture(game.CartLines),PrototypeGame.CartReservationsForQuery(ownerProfile),PrototypeGame.CartQueryClock(),EngineWorkshopPreviewView.Swap);if(finalPreview.Failure!=null)throw new InvalidOperationException(finalPreview.Failure.ErrorMessage);if(finalPreview.Total!=quote?.total)throw new InvalidOperationException("Cart total changed. Reopen swap preview.");if(!game.CommitEngineSwap(revision,id,carId,quote)){error.text=game.NativeNotice;return;}CloseDialog();engineViewKey=null;partsStateKey=null;Refresh();}catch(Exception e){error.text=e.Message;}},true)},populate:content=>{
                 foreach(var car in game.Profile.cars){string target=car.instanceId;var b=new Button(()=>{carId=target;update();}){name="engineSwapTarget:"+target,text=VehicleCollection.DisplayName(game.Profile.catalog,car)+" · #"+car.instanceId.Substring(Math.Max(0,car.instanceId.Length-6))+(car.instanceId==game.Profile.selectedOwnedVehicleId?" · CURRENT":""),focusable=false,tabIndex=-1};b.AddToClassList("action-button");b.AddToClassList("inventory-target");content.Add(b);AddSurface(b,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(b.Q<RacingSurface>());b.SetEnabled(AssemblyOperations.Fits(engine,car));if(!b.enabledSelf)b.tooltip="Engine mounts do not fit this chassis.";}
                 preview=new VisualElement{name="engineSwapPreview"};content.Add(preview);content.Add(error);
                 update=()=>{preview.Clear();error.text=quoteError??"";bool valid=false;foreach(var b in content.Query<Button>().ToList().Where(b=>b.name.StartsWith("engineSwapTarget:")))b.EnableInClassList("selected",b.name=="engineSwapTarget:"+carId);
-                    if(carId!=null&&quoteError==null)try{var car=game.Profile.cars.Find(c=>c.instanceId==carId);var copy=EngineWorkshop.Preview(game.Profile,id,carId,game.CartLines);var next=copy.cars.Find(c=>c.instanceId==carId);var build=MechanicsOwnership.Resolve(copy,next,copy.catalog);preview.Add(new Label((string.IsNullOrEmpty(car.engineAssemblyId)?"Empty chassis":"Store "+AssemblyOperations.DisplayName(game.Profile,game.Profile.engines.Find(e=>e.instanceId==car.engineAssemblyId)))+" · "+DisplayUnits.Money(quote?.total??0)+" cart total"){enableRichText=false});
-                        if(!build.Drivable){var blocked=new Label("Replacement cannot run: "+string.Join(" · ",build.errors)){enableRichText=false};blocked.AddToClassList("car-critical");preview.Add(blocked);}EngineComparison(preview,InspectOwned(car)?.Stats,NativePartBrowser.Inspect(InspectionBuild.Capture(copy,next)),"engineSwap",(element,kind)=>{AddSurface(element,kind);dialogSurfaces.Add(element.Q<RacingSurface>());},false,NativePartBrowser.Inspect(InspectionBuild.Capture(copy,next,healthy:true)));valid=true;
+                    if(!ReferenceEquals(game.Profile,ownerProfile)||game.Profile.revision!=revision){error.text="Engine owner changed. Reopen swap preview.";root.Q<Button>("dialogConfirm").SetEnabled(false);return;}
+                    if(!capturedCart.RawEquals(CartRowsSnapshot.Capture(game.CartLines))){error.text="Cart changed. Reopen swap preview.";root.Q<Button>("dialogConfirm").SetEnabled(false);return;}
+                    if(carId!=null&&quoteError==null)try{if(!ownerProfile.cars.Any(c=>c.instanceId==carId))throw new InvalidOperationException("Target car no longer exists.");var typed=OrderedCartQueryProjection.PreviewEngineWorkshop(ownerProfile,id,carId,CartQueryInput.Capture(game.CartLines),PrototypeGame.CartReservationsForQuery(ownerProfile),PrototypeGame.CartQueryClock(),EngineWorkshopPreviewView.Swap);
+                        if(typed.Failure!=null)throw new InvalidOperationException(typed.Failure.ErrorMessage);
+                        string retained=typed.RetainedEngine==null?"Empty chassis":"Store "+(string.IsNullOrEmpty(typed.RetainedEngine.CustomName)?"Engine":typed.RetainedEngine.CustomName)+" · #"+typed.RetainedEngine.InstanceId.ExistingId;
+                        string incoming=(string.IsNullOrEmpty(typed.IncomingEngine?.CustomName)?"Incoming engine":typed.IncomingEngine.CustomName)+" · #"+(typed.IncomingEngine?.InstanceId.ExistingId??id);
+                        preview.Add(new Label(incoming+" · "+retained+" · "+DisplayUnits.Money(quote?.total??0)+" cart total"){enableRichText=false});
+                        var retainedParts=typed.RetainedParts; if(retainedParts.Length>0){double health=retainedParts.Where(part=>part.Condition!=null).Select(part=>part.Condition.Health).DefaultIfEmpty(0).Average();preview.Add(new Label("Retained engine condition · "+health.ToString("P0")+" · "+retainedParts.Length+" components"){enableRichText=false});}
+                        if(typed.Drivable==false){var blocked=new Label("Replacement cannot run: "+string.Join(" · ",typed.ReadinessErrors)){enableRichText=false};blocked.AddToClassList("car-critical");preview.Add(blocked);}
+                        AddEngineTypedStats(preview,typed.Stats,(element,kind)=>{AddSurface(element,kind);dialogSurfaces.Add(element.Q<RacingSurface>());},"engineSwapSummary");AddEngineTypedDyno(preview,"engineSwap",typed.Current,typed.Proposed,typed.Healthy,"With engine");valid=typed.Proposed!=null&&typed.Total.HasValue== (game.CartCount>0)&&typed.Total==quote?.total;
                     }catch(Exception e){error.text=e.Message;}root.Q<Button>("dialogConfirm").SetEnabled(valid);
                 };
             });update();ExcludeTabTraversal();

@@ -78,6 +78,7 @@ namespace DragLab.Runtime
                 L1BOracleLiveness(log);
                 L1BStockMatrix(log);
                 L1BCatalogLookupMatrix(log);
+                L1BScopedFitment(log);
                 L1BLedgerMatrix(log);
                 L1BReservationMatrix(log);
                 L1BQuoteAndFeeMatrix(log);
@@ -88,6 +89,39 @@ namespace DragLab.Runtime
                 log.Check(false, "L1B diagnostic completed without an unhandled exception / " + L1BError(error));
             }
             finally { log.Flush(); }
+        }
+
+        static void L1BScopedFitment(L1BCheckLog log)
+        {
+            var catalog = L1BCreateFixture().Profile.catalog;
+            using var live = CartApplyCatalogReaders.Live(catalog);
+            using var scoped = CartApplyCatalogReaders.Scoped(catalog);
+            var expectedModels = live.Models();
+            var models = scoped.Models();
+            log.Check(models.SequenceEqual(expectedModels) && models.Length > 0,
+                "Scoped model enumeration preserves the authored order");
+            if (models.Length == 0) return;
+            models[0] = "mutated-result";
+            log.Check(scoped.Models().SequenceEqual(expectedModels),
+                "Caller mutation cannot change the scoped model enumeration");
+
+            var definitions = catalog.parts.GroupBy(part => part.category)
+                .SelectMany(group => new[] { group.First(), group.Last() }).Append(null).ToArray();
+            foreach (var model in expectedModels)
+            {
+                var expectedSpec = catalog.Spec(model);
+                log.Check(definitions.All(definition => scoped.FitsModel(model, definition) ==
+                    catalog.Fits(expectedSpec, definition)),
+                    "Scalar fitment equals copied authored spec for all tested part types / " + model);
+            }
+            foreach (string invalidModel in new[] { null, "unknown-model" })
+            {
+                Exception expected = null, actual = null;
+                try { live.FitsModel(invalidModel, null); } catch (Exception error) { expected = error; }
+                try { scoped.FitsModel(invalidModel, null); } catch (Exception error) { actual = error; }
+                log.Check(expected != null && actual != null && L1BError(expected) == L1BError(actual),
+                    "Scalar fitment retains the lookup error even with a null definition / " + invalidModel);
+            }
         }
 
         static L1BFixture L1BCreateFixture()
@@ -691,11 +725,34 @@ namespace DragLab.Runtime
                     return Tuple.Create(value, found, position, identityGroup);
                 }
             });
+            var scalar = L1BCapture(() =>
+            {
+                using (var lookup = candidate.Profile.catalog.OpenLookupScope())
+                {
+                    var value = lookup.FindDefinitionValue(candidateId);
+                    lookup.AssertSourceUnchanged();
+                    return value;
+                }
+            });
+            var mixed = L1BCapture(() =>
+            {
+                using (var lookup = candidate.Profile.catalog.OpenLookupScope())
+                {
+                    var value = lookup.FindDefinitionValue(candidateId);
+                    var metadataValue = lookup.FindDefinition(candidateId, out bool found, out int position, out int identityGroup);
+                    lookup.AssertSourceUnchanged();
+                    return Tuple.Create(value, metadataValue, found, position, identityGroup);
+                }
+            });
             if (actual.Error != null || expected.Error != null)
             {
                 L1BCompareErrors(log, "private catalog lookup exact error / " + label, actual.Error, expected.Error);
                 log.Check(actual.Error != null && expected.Error != null && actual.Value == null && expected.Value == null,
                     "malformed catalog lookup returns no result when unchanged Find errors / " + label);
+                L1BCompareErrors(log, "value-only private catalog lookup exact error / " + label, scalar.Error, expected.Error);
+                log.Check(scalar.Error != null && expected.Error != null && scalar.Value == null && expected.Value == null,
+                    "value-only malformed catalog lookup matches unchanged Find / " + label);
+                L1BCompareErrors(log, "mixed scalar/metadata private lookup exact error / " + label, mixed.Error, expected.Error);
             }
             else
             {
@@ -704,6 +761,14 @@ namespace DragLab.Runtime
                     actual.Value.Item3 == L1BCatalogPosition(reference.Profile.catalog, expected.Value) &&
                     actual.Value.Item4 == (expected.Value == null ? -1 : 0),
                     "private catalog lookup matches unchanged Find presence/position and identity-group shape / " + label);
+                var expectedPosition = L1BCatalogPosition(reference.Profile.catalog, expected.Value);
+                var expectedCandidate = expectedPosition < 0 ? null : candidate.Profile.catalog.parts[expectedPosition];
+                log.Check(scalar.Error == null && ReferenceEquals(scalar.Value, expectedCandidate),
+                    "value-only private catalog lookup returns the exact candidate reference at the frozen Find position / " + label);
+                log.Check(mixed.Error == null && ReferenceEquals(mixed.Value.Item1, expectedCandidate) &&
+                    ReferenceEquals(mixed.Value.Item2, expectedCandidate) && mixed.Value.Item3 == (expectedCandidate != null) &&
+                    mixed.Value.Item4 == expectedPosition && mixed.Value.Item5 == (expectedCandidate == null ? -1 : 0),
+                    "scalar lookup preserves first later metadata identity group / " + label);
             }
             log.Check(before.Same(L1BSourceState(candidate.Profile, candidate.Definition)),
                 "catalog lookup leaves source list, index, revision, and authored values unchanged / " + label);

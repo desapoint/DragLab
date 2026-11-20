@@ -13,10 +13,204 @@ namespace DragLab.Runtime
         readonly List<PartCartLine> cart=new List<PartCartLine>();
         readonly Dictionary<string,string> unitOffers=new Dictionary<string,string>();
         readonly Dictionary<string,PartInstance> offerTemplates=new Dictionary<string,PartInstance>();
-        readonly Dictionary<PartCartLine,int> cartSalePrices=new Dictionary<PartCartLine,int>();
+        CartRowsSnapshot pricedRows;
+        CartPreviewSources pricedSources;
+        int?[] cartRowPrices=Array.Empty<int?>();
         string offerTemplateKey,cartPriceKey,cartError;
         int cartTotal,moveDestination;
         bool previewCart,inventoryAllCategories,inventoryCompatibleOnly;
+        internal sealed class CartPreviewSources
+        {
+            readonly NativePartsOwnerContext context;
+            readonly WeakReference<PlayerProfile> owner;
+            readonly WeakReference<MechanicalCatalog> catalog;
+            readonly ReservedBuildContext reservations;
+            readonly WeakReference<CartReservationState> hold;
+            readonly CartRowsSnapshot heldRows;
+            readonly (string Id, int Units, int Generation)[] heldSupply;
+            readonly (int Version, int Start, int Generation, string Car) holdHeader;
+            readonly (string Id, InventoryKind Kind, string Name)[] storage;
+            readonly (WeakReference<OwnedCar> Car, string Id, string Model, string Engine, string Job, bool Rebuild, ReservedBuildValues Build)[] cars;
+            readonly (string Id, WeakReference<EngineAssemblyInstance> Engine, string Parent, string Model, string Storage, Tune Tune, (string Slot, string PartId)[] Slots, PartInstance[] Parts)[] engines;
+            readonly (string Id, PartInstance Part, LooseEngineElement Unit, PartInstance DealerPart, LooseEngineElement DealerUnit, int? DealerPrice)[] assets;
+            readonly (string Id, PartDefinition Definition)[] definitions;
+            readonly (string Id, WeakReference<NewPartStock> Row, int Units, int Delivery, int Source, string[] Aliases)[] stock;
+            readonly (WeakReference<AssignedGarageJob> Job, string Id, string Car, string Engine, string Hash, string Payload, string[] PartIds)[] jobs;
+            readonly int stockCount;
+            readonly int catalogRevision, marketGeneration, completedRuns, reputation, expires, cash;
+            readonly long storageCommit, revision, economyClock;
+            readonly bool unsettled, usesHold;
+
+            internal CartPreviewSources(PlayerProfile owner, OwnedCar selected, IReadOnlyList<PartCartLine> lines)
+            {
+                this.owner = Weak(owner);
+                context = NativePartsOwnerContext.Capture();
+                var authored = owner.catalog;
+                catalog = Weak(authored);
+                catalogRevision = authored.AuthoringRevision;
+                reservations = CartReservationsForQuery(owner);
+                var currentHold = owner.inventory.cart;
+                hold = Weak(currentHold);
+                holdHeader = (currentHold?.version ?? 0, currentHold?.createdRun ?? 0, currentHold?.generation ?? 0, currentHold?.carId);
+                heldRows = currentHold?.lines == null ? null : CartRowsSnapshot.Capture(currentHold.lines);
+                heldSupply = HoldSupply(currentHold);
+                expires = currentHold?.expiresRun ?? -1;
+                marketGeneration = owner.inventory.market?.generation ?? -1;
+                completedRuns = owner.vehicleStock.completedRuns;
+                reputation = owner.reputation;
+                cash = owner.cash;
+                storageCommit = owner.storageCommit;
+                revision = owner.revision;
+                economyClock = owner.lastEconomyUtcTicks;
+                unsettled = owner.runCheckpoints.Any(run => run == null || !run.settled);
+                usesHold = owner.inventory.usingCartReservation;
+                storage = owner.inventory.storage.Select(s => (s.id, s.kind, s.name)).ToArray();
+                var assetIds = lines.Select(line => line.assetId).Where(id => !string.IsNullOrEmpty(id)).Distinct().ToArray();
+                assets = assetIds.Select(id =>
+                {
+                    var part = owner.parts.Find(p => p.instanceId == id);
+                    var unit = owner.looseEngineElements.Find(u => u.element.id == id);
+                    var dealer = owner.inventory.dealer.Find(s => s.Id == id);
+                    return (id, part?.Copy(), NativePartsBaseReadSet.CopyUnitExact(unit), dealer?.part?.Copy(),
+                        NativePartsBaseReadSet.CopyUnitExact(dealer?.unit), dealer?.paidPrice);
+                }).ToArray();
+                var moveSources = owner.cars.Where(car => car.installed?.slots?.Any(slot => assetIds.Contains(slot?.partInstanceId)) == true);
+                var moveTargets = lines.Where(line => line.action == CartAction.Move && line.destination == InventoryKind.Car)
+                    .Select(line => owner.cars.Find(car => car.instanceId == line.destinationId));
+                cars = moveSources.Concat(moveTargets).Append(selected).Where(car => car?.installed?.slots != null).Distinct()
+                    .Select(car => (Weak(car), car.instanceId, car.vehicleId, car.engineAssemblyId, car.garageJobId, car.engineRebuild?.active == true,
+                        ReservedBuildValues.CaptureInspection(owner, car))).ToArray();
+                var engineIds = lines.Where(line => line.action == CartAction.Move && line.destination == InventoryKind.Engine)
+                    .Select(line => line.destinationId).Concat(assets.Select(asset => asset.Part?.ownerId))
+                    .Concat(assetIds).Where(id => id != null).Distinct();
+                engines = engineIds.Select(id => (Id: id, Engine: owner.engines.Find(engine => engine.instanceId == id)))
+                    .Select(item => (item.Id, Weak(item.Engine), item.Engine?.parentVehicleId, item.Engine?.vehicleDefinitionId, item.Engine?.storageId,
+                        item.Engine?.tune?.Copy(), item.Engine?.slots?.Select(slot => (slot?.slot, slot?.partInstanceId)).ToArray(),
+                        item.Engine?.slots?.Select(slot => owner.parts.Find(part => part.instanceId == slot?.partInstanceId)?.Copy()).ToArray())).ToArray();
+                var definitionIds = lines.Select(line => line.definitionId).Concat(cars.SelectMany(item => item.Build.DefinitionIds()))
+                    .Concat(engines.SelectMany(item => item.Parts ?? Array.Empty<PartInstance>()).Select(part => part?.definitionId))
+                    .Concat(assets.SelectMany(asset => new[] { asset.Part?.definitionId, asset.Unit?.definitionId, asset.DealerPart?.definitionId, asset.DealerUnit?.definitionId }))
+                    .Where(id => !string.IsNullOrEmpty(id)).Distinct();
+                definitions = definitionIds.Select(id => (id, authored.Find(id)?.Copy())).ToArray();
+                var stockIds = lines.Where(line => line.action == CartAction.NewSet || line.action == CartAction.NewUnits)
+                    .Select(line => line.definitionId).Distinct();
+                stock = CaptureStock(owner, stockIds);
+                stockCount = owner.inventory.market?.parts?.Count ?? 0;
+                jobs = owner.business?.jobs?.Select(job => (Weak(job), job?.id, job?.carId, job?.engineId, job?.snapshot,
+                    job?.snapshotJson, job?.partIds?.ToArray())).ToArray();
+            }
+
+            static WeakReference<T> Weak<T>(T value) where T : class => value == null ? null : new WeakReference<T>(value);
+
+            static bool SameSource<T>(WeakReference<T> captured, T current) where T : class
+                => captured == null ? current == null : captured.TryGetTarget(out var target) && ReferenceEquals(target, current);
+
+            static (string Id, int Units, int Generation)[] HoldSupply(CartReservationState state)
+                => state?.supply?.Select(s => (s?.definitionId, s?.units ?? -1, s?.generation ?? -1)).ToArray();
+
+            static (string Id, WeakReference<NewPartStock> Row, int Units, int Delivery, int Source, string[] Aliases)[] CaptureStock(PlayerProfile owner, IEnumerable<string> ids)
+            {
+                using var shelf = ScopedMarketReadSet.OpenBorrowed(owner);
+                return ids.Select(id =>
+                {
+                    var definition = owner.catalog.Find(id);
+                    var row = definition == null ? StockResolution.Missing : shelf.Stock(definition);
+                    var source = row.Found && row.RowOrdinal >= 0 ? owner.inventory.market.parts[row.RowOrdinal] : null;
+                    return (id, Weak(source), row.Units, row.DeliveryPercent, row.RowOrdinal, source?.definitions?.ToArray());
+                }).ToArray();
+            }
+
+            internal bool Matches(PlayerProfile current)
+            {
+                if (!SameSource(owner, current) || !context.IsCurrent() || !SameSource(catalog, current.catalog) ||
+                    current.catalog.AuthoringRevision != catalogRevision || current.revision != revision || current.storageCommit != storageCommit ||
+                    current.inventory.market?.generation != marketGeneration || current.vehicleStock.completedRuns != completedRuns ||
+                    current.cash != cash || current.reputation != reputation || current.lastEconomyUtcTicks != economyClock ||
+                    current.inventory.usingCartReservation != usesHold || !ReferenceEquals(reservations, CartReservationsForQuery(current)) ||
+                    current.runCheckpoints.Any(run => run == null || !run.settled) != unsettled) return false;
+                var currentHold = current.inventory.cart;
+                if (!SameSource(hold, currentHold) || currentHold != null &&
+                    (holdHeader != (currentHold.version, currentHold.createdRun, currentHold.generation, currentHold.carId) || currentHold.expiresRun != expires ||
+                        !HeldRowsMatch(currentHold) || !HeldSupplyMatches(currentHold))) return false;
+                if (!storage.SequenceEqual(current.inventory.storage.Select(s => (s.id, s.kind, s.name)))) return false;
+                var activeJobs = current.business?.jobs;
+                if (jobs?.Length != activeJobs?.Count) return false;
+                for (int i = 0; i < (jobs?.Length ?? 0); i++)
+                {
+                    var captured = jobs[i];
+                    var live = activeJobs[i];
+                    if (!SameSource(captured.Job, live) || captured.Id != live?.id || captured.Car != live?.carId ||
+                        captured.Engine != live?.engineId || captured.Hash != live?.snapshot || captured.Payload != live?.snapshotJson ||
+                        captured.PartIds?.Length != live?.partIds?.Length ||
+                        captured.PartIds != null && !captured.PartIds.SequenceEqual(live.partIds)) return false;
+                }
+                foreach (var item in cars)
+                {
+                    var car = current.cars.Find(c => c.instanceId == item.Id);
+                    if (!SameSource(item.Car, car) || car.vehicleId != item.Model || car.engineAssemblyId != item.Engine ||
+                        car.garageJobId != item.Job || (car.engineRebuild?.active == true) != item.Rebuild ||
+                        !item.Build.MatchesInspection(current, car)) return false;
+                }
+                foreach (var item in assets)
+                {
+                    var dealer = current.inventory.dealer.Find(s => s.Id == item.Id);
+                    if (!ReservedBuildValues.SamePartValues(item.Part, current.parts.Find(p => p.instanceId == item.Id)) ||
+                        !NativePartsBaseReadSet.SameUnitExact(item.Unit, current.looseEngineElements.Find(u => u.element.id == item.Id)) ||
+                        !ReservedBuildValues.SamePartValues(item.DealerPart, dealer?.part) ||
+                        !NativePartsBaseReadSet.SameUnitExact(item.DealerUnit, dealer?.unit) || item.DealerPrice != dealer?.paidPrice) return false;
+                }
+                foreach (var item in engines)
+                {
+                    var engine = current.engines.Find(value => value.instanceId == item.Id);
+                    if (!SameSource(item.Engine, engine)) return false;
+                    if (engine == null) continue;
+                    if (engine.parentVehicleId != item.Parent || engine.vehicleDefinitionId != item.Model || engine.storageId != item.Storage ||
+                        !ReservedBuildValues.SameTuneValues(item.Tune, engine.tune) || engine.slots?.Count != item.Slots?.Length) return false;
+                    for (int i = 0; i < (item.Slots?.Length ?? 0); i++)
+                    {
+                        var binding = engine.slots[i];
+                        if (item.Slots[i] != (binding?.slot, binding?.partInstanceId) || !ReservedBuildValues.SamePartValues(item.Parts[i],
+                            current.parts.Find(part => part.instanceId == binding?.partInstanceId))) return false;
+                    }
+                }
+                foreach (var item in definitions)
+                {
+                    var definition = current.catalog.Find(item.Id);
+                    if (item.Definition == null ? definition != null : !MarketCatalogLayout.SameAuthoredDefinition(definition, item.Definition)) return false;
+                }
+                var stockRows = current.inventory.market?.parts;
+                if ((stockRows?.Count ?? 0) != stockCount) return false;
+                bool hasMissingStock = false;
+                foreach (var item in stock)
+                {
+                    if (item.Row == null || item.Source < 0) { hasMissingStock = true; continue; }
+                    var row = stockRows[item.Source];
+                    if (!SameSource(item.Row, row) || row.units != item.Units ||
+                        row.deliveryPercent != item.Delivery || !item.Aliases.SequenceEqual(row.definitions)) return false;
+                }
+                if (hasMissingStock && stockRows != null)
+                {
+                    foreach (var item in CaptureStock(current, stock.Where(row => row.Row == null || row.Source < 0).Select(row => row.Id)))
+                        if (item.Row != null) return false;
+                }
+                return true;
+            }
+
+            bool HeldRowsMatch(CartReservationState current)
+                => heldRows == null ? current.lines == null : heldRows.MatchesRows(current.lines);
+
+            bool HeldSupplyMatches(CartReservationState current)
+            {
+                if (heldSupply == null || current.supply == null) return heldSupply == null && current.supply == null;
+                if (heldSupply.Length != current.supply.Count) return false;
+                for (int i = 0; i < heldSupply.Length; i++)
+                {
+                    var live = current.supply[i];
+                    if (heldSupply[i] != (live?.definitionId, live?.units ?? -1, live?.generation ?? -1)) return false;
+                }
+                return true;
+            }
+        }
         internal string PartsPage=>partsPage;
         internal int CartCount=>cart.Sum(l=>l.quantity);
         internal IReadOnlyList<PartCartLine> CartLines=>cart;
@@ -47,9 +241,22 @@ namespace DragLab.Runtime
         }
         void RefreshCartPrice()
         {
-            string key=profile.revision+"/"+JsonUtility.ToJson(new CartInspectionKey{lines=cart})+"/"+JsonUtility.ToJson(PricingPolicy);
-            if(cartPriceKey==key)return;cartPriceKey=key;cartError=null;cartTotal=0;cartSalePrices.Clear();if(cart.Count==0)return;
-            try{cartTotal=PartCart.Total(profile,Build.instanceId,cart,PricingPolicy);var sales=cart.Where(l=>l.action==CartAction.SellPart||l.action==CartAction.SellUnit).ToArray();if(sales.Length>0){var prices=NativeSalePrices();foreach(var l in sales)cartSalePrices[l]=-prices(l.assetId,l.action==CartAction.SellUnit);}}catch(Exception e){cartError=e.Message;}
+            string key = profile.revision + "/" + Build.instanceId + "/" + profile.cash + "/" + profile.vehicleStock.completedRuns;
+            if (cartPriceKey == key && pricedRows?.MatchesRows(cart) == true && pricedSources?.Matches(profile) == true) return;
+            var rows = CartRowsSnapshot.Capture(cart);
+            cartPriceKey = key;
+            pricedRows = rows;
+            pricedSources = new CartPreviewSources(profile, Build, cart);
+            cartError = null;
+            cartTotal = 0;
+            cartRowPrices = Array.Empty<int?>();
+            if (rows.Count == 0) return;
+            var input = CartQueryInput.Capture(cart);
+            var total = QueryCartTotal(Build.instanceId, input);
+            var fee = total.Success ? null : QueryCartFee(Build.instanceId, input);
+            cartRowPrices = NativeCartRowPrices(cart, total, fee, out var rowError);
+            cartError = total.ErrorMessage ?? rowError;
+            cartTotal = total.Total;
         }
         internal bool CheckoutCartNow()
         {
@@ -63,13 +270,14 @@ namespace DragLab.Runtime
             GUI.enabled=previousEnabled&&!ManualRefillBlocksMutation;
             try {
             RefreshCartPrice();GUILayout.BeginVertical(GUI.skin.box);GUILayout.Label("TRANSACTION CART / "+CartCount+" entries / preview only",stat);
+            int rowIndex=0;
             foreach(var line in cart){
                 var captured=line;string key=CartKey(line);var d=profile.catalog.Find(line.definitionId);string detail=d==null?line.assetId:d.name;
                 if(line.action==CartAction.NewSet)detail+=" / complete set of "+OfferCount(d)+" units";
                 if(IsUnit(line))detail+=" / individual "+line.role;
                 if(line.action==CartAction.Move)detail+=" → "+line.destination+" / "+line.destinationId;
-                long price=NativeCartLinePrice(line);
-                detail+=" / "+(price<0?"credit " + DisplayUnits.Money((-price)):"charge " + DisplayUnits.Money(price));
+                long? price=cartRowPrices[rowIndex++];
+                detail+=" / "+(!price.HasValue?"price unavailable":price<0?"credit " + DisplayUnits.Money(-price.Value):"charge " + DisplayUnits.Money(price.Value));
                 GUILayout.Label(line.action+" / "+detail+" × "+line.quantity,partProse);GUILayout.BeginHorizontal();
                 if(line.action==CartAction.NewSet||line.action==CartAction.NewUnits||line.action==CartAction.BuyUsed){bool install=GUILayout.Toggle(line.install,IsUnit(line)?"Install selected units":"Install one complete set");if(install!=line.install)SetCartInstallation(line,install);}
                 if(line.action==CartAction.NewSet||line.action==CartAction.NewUnits){if(PartButton("cart-minus:"+key,"−")&&line.quantity>1){line.quantity--;if(line.positions.Count>line.quantity)line.positions.RemoveRange(line.quantity,line.positions.Count-line.quantity);CartChanged();}if(PartButton("cart-plus:"+key,"+")&&line.quantity<99){line.quantity++;CartChanged();}}

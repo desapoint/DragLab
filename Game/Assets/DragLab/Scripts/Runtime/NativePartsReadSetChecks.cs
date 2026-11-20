@@ -890,6 +890,29 @@ namespace DragLab.Runtime
             long revisions=profile.revision;Stale(profile,"Shop",()=>profile.revision++,()=>profile.revision=revisions,check,"profile revision");
             long storage=profile.storageCommit;Stale(profile,"Shop",()=>profile.storageCommit++,()=>profile.storageCommit=storage,check,"profile storage commit");
             int cash=profile.cash;Stale(profile,"Shop",()=>profile.cash++,()=>profile.cash=cash,check,"profile cash");
+            var container = profile.inventory.storage[0];
+            string containerName = container.name;
+            Stale(profile,"Inventory",()=>container.name=containerName+" changed",()=>container.name=containerName,check,"same-revision storage container rename");
+            var sourceEngine = new EngineAssemblyInstance { instanceId = "s06d-stored-source", vehicleDefinitionId = profile.SelectedCar.vehicleId, storageId = SharedInventory.Garage };
+            var sourcePart = profile.parts.First(part => part.location == PartLocation.Assembly).Copy();
+            sourcePart.instanceId = "s06d-stored-source-part";
+            sourcePart.ownerId = sourceEngine.instanceId;
+            var sourceBinding = new SlotBinding { slot = sourcePart.slot, partInstanceId = sourcePart.instanceId };
+            sourceEngine.slots.Add(sourceBinding);
+            profile.engines.Add(sourceEngine);
+            profile.parts.Add(sourcePart);
+            try
+            {
+                var move = new PartCartLine { action = CartAction.Move, assetId = sourcePart.instanceId,
+                    definitionId = sourcePart.definitionId, destination = InventoryKind.Storage, destinationId = SharedInventory.Garage };
+                Stale(profile, "Installed", () => sourceBinding.slot = "changed-slot", () => sourceBinding.slot = sourcePart.slot,
+                    check, "same-revision stored source engine binding", new[] { move });
+            }
+            finally
+            {
+                profile.parts.Remove(sourcePart);
+                profile.engines.Remove(sourceEngine);
+            }
             int stockIndex=profile.inventory.market.parts.FindIndex(row=>row!=null);
             if(stockIndex>=0)
             {

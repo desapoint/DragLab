@@ -61,14 +61,20 @@ namespace DragLab.Runtime
             catch(Exception error){RecordFault(error);return null;}
         }
 
-        internal static void Complete(Snapshot snapshot,PlayerProfile profile,PlayerProfile candidate,Exception error)
+        internal static void CompleteTyped(Snapshot snapshot, PlayerProfile profile, CartQueryPhysicalResult result, Exception error)
         {
             if(snapshot==null||(Completed==null&&Observed==null))return;
             try
             {
                 double milliseconds=(Stopwatch.GetTimestamp()-snapshot.Started)*1000.0/Stopwatch.Frequency;
-                string candidateFacts=Completed==null?"<not-emitted>":candidate==null?"<no-candidate>":NativeMenuVerification.CartPreviewSourceFacts(
-                    candidate,snapshot.AssetId,snapshot.DefinitionId);
+                var applied = result?.Success == true ? result.ApplyResult : null;
+                var selected = profile.SelectedCar;
+                var selectedAfter = applied?.Cars?.FirstOrDefault(car => !car.Deleted && car.InstanceId.ExistingId == selected?.instanceId);
+                string selectedFacts = applied == null ? "<no-candidate>" : selectedAfter == null
+                    ? snapshot.SelectedBefore : selectedAfter.InstanceId.ExistingId + "/" + selectedAfter.VehicleId +
+                    "/engine=" + Identity(selectedAfter.EngineAssemblyId);
+                string physical = PhysicalFacts(snapshot, applied);
+                string targetOwner = OwnerFacts(snapshot, profile, applied);
                 string sourceAfter=NativeMenuVerification.CartPreviewSourceFacts(profile,snapshot.AssetId,snapshot.DefinitionId);
                 string entropyAfter=NativeMenuVerification.CartPreviewTryEntropySequences(out var sequenceSnapshotAfter)?sequenceSnapshotAfter:"<unavailable>";
                 long jsonDelta=RuntimeDataEncodingProbe.CurrentThreadJsonCallCount-snapshot.JsonCalls;
@@ -87,24 +93,23 @@ namespace DragLab.Runtime
                 Interlocked.Increment(ref completedCount);
                 if(Completed!=null)
                 {
-                    string result="CART_PREVIEW_CANDIDATE_SCOPE|rows="+snapshot.Rows+"|input="+snapshot.SourceFacts+"->"+sourceAfter+
-                        "|candidateAsset="+candidateFacts+"|selected="+(candidate?.SelectedCar?.instanceId??"<null>")+"|jsonDelta="+jsonDelta+
+                    string trace="CART_PREVIEW_CANDIDATE_SCOPE|rows="+snapshot.Rows+"|input="+snapshot.SourceFacts+"->"+sourceAfter+
+                        "|candidateAsset="+physical+"|selected="+(applied==null?"<null>":selected?.instanceId??"<null>")+"|jsonDelta="+jsonDelta+
                         "|sourceUnchanged="+sourceUnchanged+"|unityRandomUnchanged="+randomUnchanged+"|capture="+snapshot.Capture+"->"+
                         RuntimeEntropy.Capture+"|clock="+NativeMenuVerification.CartPreviewClock(snapshot.Clock)+"->"+
                         NativeMenuVerification.CartPreviewClock(clockAfter)+"|clockUnchanged="+clockUnchanged+"|entropy="+snapshot.Entropy+
                         "->"+entropyAfter+"|sequenceUnchanged="+sequenceUnchanged+"|elapsedMs="+
                         milliseconds.ToString("F3",CultureInfo.InvariantCulture)+"|exception="+
                         (error==null?"<none>":error.GetType().FullName+" | "+error.Message);
-                    Completed.Invoke(result);
+                    Completed.Invoke(trace);
                 }
                 if(Observed!=null)
                 {
                     string summary="CART_PREVIEW_NATIVE_CANDIDATE|asset="+snapshot.AssetId+"|definition="+snapshot.DefinitionId+
                         "|target="+snapshot.Destination+":"+(snapshot.DestinationId??"<null>")+"|rows="+snapshot.Rows+
                         "|selectedBefore="+snapshot.SelectedBefore+"|targetOwnerBefore="+snapshot.TargetOwnerBefore+
-                        "|physicalBefore="+snapshot.PhysicalBefore+"|selectedAfter="+NativeMenuVerification.CartPreviewSelectedFacts(candidate)+
-                        "|targetOwnerAfter="+NativeMenuVerification.CartPreviewOwnerFacts(candidate,snapshot.Destination,snapshot.DestinationId,
-                            snapshot.DefinitionId,snapshot.AssetId)+"|physicalAfter="+NativeMenuVerification.CartPreviewPhysicalFacts(candidate,snapshot.AssetId)+
+                        "|physicalBefore="+snapshot.PhysicalBefore+"|selectedAfter="+selectedFacts+
+                        "|targetOwnerAfter="+targetOwner+"|physicalAfter="+physical+
                         "|sourceUnchanged="+sourceUnchanged+"|jsonDelta="+jsonDelta+"|randomUnchanged="+randomUnchanged+
                         "|capture="+snapshot.Capture+"->"+RuntimeEntropy.Capture+"|clock="+
                         NativeMenuVerification.CartPreviewClock(snapshot.Clock)+"->"+NativeMenuVerification.CartPreviewClock(clockAfter)+
@@ -114,6 +119,49 @@ namespace DragLab.Runtime
                 }
             }
             catch(Exception diagnosticError){RecordFault(diagnosticError);}
+        }
+
+        static string Identity(CartApplyIdentityRef value)
+            => value.IsVirtual ? "virtual:" + value.TokenOrdinal : value.ExistingId ?? "<null>";
+
+        static string PhysicalFacts(Snapshot snapshot, OrderedCartApplyResult applied)
+        {
+            if (applied == null) return "<no-candidate>";
+            var part = applied.Parts?.FirstOrDefault(value => value.Identity.ExistingId == snapshot.AssetId);
+            if (part != null && !part.Deleted)
+                return "Part:" + Identity(part.InstanceId) + "/definition=" + part.DefinitionId + "/location=" + part.Location +
+                    "/owner=" + Identity(part.OwnerId) + "/slot=" + (part.Slot ?? "<null>") + "/storage=" + (part.StorageId ?? "<null>");
+            var unit = applied.Units?.FirstOrDefault(value => value.Identity.ExistingId == snapshot.AssetId);
+            if (unit != null && !unit.Deleted)
+                return "Unit:" + Identity(unit.Identity) + "/definition=" + unit.DefinitionId + "/role=" +
+                    (unit.Element?.Role ?? "<null>") + "/storage=" + (unit.StorageId ?? "<null>");
+            return part != null || unit != null ? "<missing>" : snapshot.PhysicalBefore;
+        }
+
+        static string OwnerFacts(Snapshot snapshot, PlayerProfile profile, OrderedCartApplyResult applied)
+        {
+            if (applied == null) return "<no-candidate>";
+            var id = snapshot.DestinationId;
+            var slot = profile.catalog.Find(snapshot.DefinitionId)?.category.ToString() ?? "<unknown-category>";
+            if (snapshot.Destination == InventoryKind.Car)
+            {
+                var car = applied.Cars?.FirstOrDefault(value => !value.Deleted && value.Identity.ExistingId == id);
+                if (car == null) return snapshot.TargetOwnerBefore;
+                var binding = car.Bindings?.FirstOrDefault(value => value?.Slot == slot);
+                return "Car:" + id + "/model=" + car.VehicleId + "/engine=" + Identity(car.EngineAssemblyId) + "/slot=" +
+                    slot + "/part=" + (binding == null ? "<empty>" : Identity(binding.PartId)) +
+                    "/contains=" + (binding?.PartId.ExistingId == snapshot.AssetId);
+            }
+            if (snapshot.Destination == InventoryKind.Engine)
+            {
+                var engine = applied.Engines?.FirstOrDefault(value => !value.Deleted && value.Identity.ExistingId == id);
+                if (engine == null) return snapshot.TargetOwnerBefore;
+                var binding = engine.Slots?.FirstOrDefault(value => value?.Slot == slot);
+                return "Engine:" + id + "/model=" + engine.VehicleDefinitionId + "/parent=" + Identity(engine.ParentVehicleId) +
+                    "/slot=" + slot + "/part=" + (binding == null ? "<empty>" : Identity(binding.PartId)) +
+                    "/contains=" + (binding?.PartId.ExistingId == snapshot.AssetId);
+            }
+            return "Storage:" + (id ?? "<null>") + "/movedAsset=" + snapshot.AssetId + "/result=" + PhysicalFacts(snapshot, applied);
         }
 
         static int findingCount;
@@ -1150,10 +1198,15 @@ namespace DragLab.Runtime
         IEnumerator ResetCartPreviewBrowser(WindowsKeyboardProbe input,string label)
         {
             if(shell.ModalOpen)yield return Click(input,"dialogCancel");
-            if(shell.PartBrowserDetailId!=null&&shell.Root.Q<Button>("partBack")!=null)
+            if(shell.PartBrowserDetailId!=null)
+            {
+                yield return WaitPartDetail(shell.PartBrowserDetailId);
                 yield return Click(input,"partBack");
+                Check(shell.PartBrowserDetailId==null,"Real Back returns the restored detail to its list / "+label);
+            }
             shell.RetryPartBrowserPreparation();
             shell.Refresh();
+            yield return null;
             yield return WaitBoundedPartsReady("cart preview "+label);
         }
 

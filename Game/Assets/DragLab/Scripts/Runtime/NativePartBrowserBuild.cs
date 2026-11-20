@@ -7,7 +7,7 @@ namespace DragLab.Runtime
 {
     internal enum NativePartBrowserBuildState { Capturing, Binding, SettingUp, ValidatingSetup, Preparing, Publishing, Complete, Failed, Cancelled }
 
-    // Empty-cart Parts preparation. All mutable model entries remain private until
+    // Bounded Parts preparation. All mutable model entries remain private until
     // the final same-turn typed read-set fence succeeds.
     internal sealed class NativePartBrowserBuild
     {
@@ -46,7 +46,6 @@ namespace DragLab.Runtime
         {
             if(inputs==null)throw new ArgumentNullException(nameof(inputs));
             NativePartsOwnerContext.AssertMainThread();
-            if(inputs.Lines.Length!=0)throw new InvalidOperationException("Nonempty cart previews remain on the legacy path until typed PreviewReadOnly is integrated.");
             if(inputs.HasInvalidPriceFacts)throw new ArgumentException("Price facts must have unique nonempty source/asset keys.",nameof(inputs));
             return new NativePartBrowserBuild(inputs,cache);
         }
@@ -88,7 +87,9 @@ namespace DragLab.Runtime
                 // This setup reads live data, so it follows a complete atomic fence.
                 // The cache binding is typed and is never an owner-current proof.
                 privateModel=new NativePartBrowser(initialInputs.Profile,initialInputs.Lines,initialInputs.Planned,initialInputs.Page,
-                    stock=>Price("Used",stock?.Id),SalePrice,cache,true,true,readSet.ReadyShopGroups,readSet.ReadyShopGroupById,cacheBinding);
+                    stock=>Price("Used",stock?.Id),SalePrice,cache,true,true,readSet.ReadyShopGroups,readSet.ReadyShopGroupById,cacheBinding,
+                    OrderedCartQueryProjection.PrepareBrowserPreview(initialInputs.Profile,CartQueryInput.Capture(initialInputs.Lines),
+                        PrototypeGame.CartReservationsForQuery(initialInputs.Profile),PrototypeGame.CartQueryClock(),initialInputs.Planned));
                 ModelSetupMilliseconds=privateModel.ConstructorSetupMilliseconds;PreparationMilliseconds+=ModelSetupMilliseconds;LargestPreparationStepMilliseconds=Math.Max(LargestPreparationStepMilliseconds,ModelSetupMilliseconds);
                 if(privateModel.PreparationUnavailable){Fail("Ready Shop product groups are not available; bounded catalog warmup is required.");return false;}
                 state=NativePartBrowserBuildState.ValidatingSetup;
