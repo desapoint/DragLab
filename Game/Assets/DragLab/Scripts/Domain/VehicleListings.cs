@@ -88,17 +88,26 @@ namespace DragLab.Domain.Mechanics {
  }
  public static string Validate(PlayerProfile p,MechanicalCatalog c)
  {
- if(VehicleListingsValidationProof.TryValidate(p,c,out var cached))return cached;
- VehicleListingsValidationProof.RecordCoreRun();
- string result=ValidateCore(p,CartApplyCatalogReaders.Live(c));
- if(result==null)VehicleListingsValidationProof.StoreValid(p,c);
- return result;
+     if(VehicleListingsValidationProof.TryValidate(p,c,out var cached))return cached;
+     VehicleListingsValidationProof.RecordCoreRun();
+     // An owner with a ready catalogue can seed both consumers with one
+     // execution of the same read-only listing rules. Keep public catalogue
+     // lookup and index publication behavior.
+     bool shareValidation = p != null && ReferenceEquals(p.catalog, c) &&
+         MarketCatalogLayout.TryCaptureReadyContentToken(c, out _);
+     using var reader = CartApplyCatalogReaders.Live(c);
+     string result = shareValidation ? ValidateReadOnly(p, reader) : ValidateCore(p, reader);
+     if(result==null)VehicleListingsValidationProof.StoreValid(p,c,shareValidation);
+     return result;
  }
+
+ static string ValidateReadOnly(PlayerProfile p, ICartCatalogRead reader)
+     => ValidateCore(p, reader, OrderedCartQueryProjection.ValidateConditionForQuery, VehicleInspection.ValidateForQuery);
+
  internal static string ValidateForQuery(PlayerProfile p,ICartCatalogRead explicitCatalog)
  {
      VehicleListingsValidationProof.RecordTypedCoreRun();
-     return ValidateCore(p,explicitCatalog,OrderedCartQueryProjection.ValidateConditionForQuery,
-         VehicleInspection.ValidateForQuery);
+     return ValidateReadOnly(p, explicitCatalog);
  }
  internal static string ValidateForQuery(PlayerProfile p,ICartCatalogRead explicitCatalog,
      ICartCatalogRead profileCatalog,CartQueryOperationScope trustedScope)
@@ -108,8 +117,7 @@ namespace DragLab.Domain.Mechanics {
          return ValidateForQuery(p,explicitCatalog);
      if(VehicleListingsValidationProof.TryValidateTyped(p,source))return null;
      VehicleListingsValidationProof.RecordTypedCoreRun();
-     string result=ValidateCore(p,explicitCatalog,OrderedCartQueryProjection.ValidateConditionForQuery,
-         VehicleInspection.ValidateForQuery);
+     string result=ValidateReadOnly(p, explicitCatalog);
      if(result==null)VehicleListingsValidationProof.StoreValidTyped(p,source);
      return result;
  }
@@ -126,7 +134,7 @@ namespace DragLab.Domain.Mechanics {
  internal static long TypedValidationCoreRunsForChecks=>VehicleListingsValidationProof.TypedCoreRunsForChecks;
  internal static bool DirectProofMatchesForChecks(PlayerProfile p,MechanicalCatalog c)=>VehicleListingsValidationProof.DirectMatchesForChecks(p,c);
  internal static string ValidateWithoutProofForChecks(PlayerProfile p,MechanicalCatalog c)=>ValidateCore(p,CartApplyCatalogReaders.Live(c));
- internal static string ValidateForQueryWithoutProofForChecks(PlayerProfile p,ICartCatalogRead reader)=>ValidateCore(p,reader,OrderedCartQueryProjection.ValidateConditionForQuery,VehicleInspection.ValidateForQuery);
+ internal static string ValidateForQueryWithoutProofForChecks(PlayerProfile p,ICartCatalogRead reader)=>ValidateReadOnly(p,reader);
 #endif
  }
 }

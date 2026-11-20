@@ -21,14 +21,17 @@ namespace DragLab.Domain.Mechanics
             internal readonly int version,seed,generation,purchases,completedRuns,knowledgeRevision;
             internal readonly VehicleOffer[] listings;
             internal readonly string[] ownedPartIds;
+            readonly PartCategory[] engineSlots;
 
             internal Certificate(PlayerProfile profile,MechanicalCatalog source,MarketCatalogLayout.ReadyContentToken token,
-                VehicleOffer[] offers,string[] partIds)
+                VehicleOffer[] offers,string[] partIds,bool typedValidated)
             {
                 catalog=source;authored=token;firstPurchasePending=profile.firstPurchasePending;
                 var stock=profile.vehicleStock;version=stock.version;seed=stock.seed;generation=stock.generation;
                 purchases=stock.purchases;completedRuns=stock.completedRuns;knowledgeRevision=stock.knowledgeRevision;
                 listings=offers;ownedPartIds=partIds;
+                engineSlots = (PartCategory[])MechanicalCatalog.EngineSlots.Clone();
+                typedEligible = typedValidated ? 1 : 0;
             }
 
             internal bool TypedEligible=>Volatile.Read(ref typedEligible)!=0;
@@ -49,6 +52,8 @@ namespace DragLab.Domain.Mechanics
                     {
                         var part=profile.parts[i];if(part==null||part.instanceId!=ownedPartIds[i])return false;
                     }
+                    for (int i = 0; i < engineSlots.Length; i++)
+                        if (engineSlots[i] != MechanicalCatalog.EngineSlots[i]) return false;
                     for(int i=0;i<listings.Length;i++)if(!SameOffer(listings[i],profile.vehicleStock.listings[i]))return false;
                     return true;
                 }
@@ -116,7 +121,7 @@ namespace DragLab.Domain.Mechanics
                 certificate.MarkTypedEligible();
         }
 
-        internal static void StoreValid(PlayerProfile profile,MechanicalCatalog catalog)
+        internal static void StoreValid(PlayerProfile profile,MechanicalCatalog catalog,bool typedValidated)
         {
             if(profile==null||catalog==null)return;
             try
@@ -127,7 +132,7 @@ namespace DragLab.Domain.Mechanics
                 for(int i=0;i<listings.Length;i++)if(!TryCopyOffer(stock.listings[i],out listings[i]))return;
                 var partIds=new string[profile.parts.Count];
                 for(int i=0;i<partIds.Length;i++){var part=profile.parts[i];if(part==null)return;partIds[i]=part.instanceId;}
-                var certificate=new Certificate(profile,catalog,token,listings,partIds);
+                var certificate=new Certificate(profile,catalog,token,listings,partIds,typedValidated);
                 if(!certificate.Matches(profile,catalog))return;
                 var bucket=buckets.GetValue(profile,_=>new Bucket());Volatile.Write(ref bucket.current,certificate);
                 if(!certificate.Matches(profile,catalog))Interlocked.CompareExchange(ref bucket.current,null,certificate);
