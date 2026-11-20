@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Globalization;
+using QueryPhase = DragLab.Domain.Mechanics.CartQueryWorkTiming.Phase;
 
 namespace DragLab.Domain.Mechanics
 {
@@ -138,9 +139,13 @@ namespace DragLab.Domain.Mechanics
                 scope.PinCatalog(fence);
                 using (var market = ScopedMarketReadSet.OpenBorrowed(owner, catalog))
                 {
-                    var ledger = market.OpenDefaultLedger(useReserved);
-                    scope.PinCatalog(fence);
-                    fence.PinMarket(owner);
+                    ScopedMarketReadSet.ScopedSupplyLedger ledger;
+                    using (CartQueryWorkTiming.Measure(QueryPhase.TotalMarketSetup))
+                    {
+                        ledger = market.OpenDefaultLedger(useReserved);
+                        scope.PinCatalog(fence);
+                        fence.PinMarket(owner);
+                    }
                     var usedIds = new HashSet<string>(StringComparer.Ordinal);
                     var newOfferIds = new HashSet<string>(StringComparer.Ordinal);
                     var positions = new HashSet<string>(StringComparer.Ordinal);
@@ -576,12 +581,14 @@ namespace DragLab.Domain.Mechanics
                 OrderedCartApplyResult applyResult;
                 try
                 {
-                    OrderedCartApplyTransition.ApplyRows(state, carId, EnumerateRows(input), true, policy);
-                    applyResult = new OrderedCartApplyResult(true, state.HasCashRead, state.CashBeforeValue,
-                        state.CashAfterValue, state.CashDeltaValue, state.Effects,
-                        state.ChangedPartSnapshots(), state.ChangedEngineSnapshots(), state.ChangedUnitSnapshots(),
-                        state.ChangedDealerSnapshots(), state.ChangedCarSnapshots(), state.ChangedOwnerSnapshots(),
-                        state.SupplyDeltas(), state.IdentityMap());
+                    using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalTransition))
+                        OrderedCartApplyTransition.ApplyRows(state, carId, EnumerateRows(input), true, policy);
+                    using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalSnapshot))
+                        applyResult = new OrderedCartApplyResult(true, state.HasCashRead, state.CashBeforeValue,
+                            state.CashAfterValue, state.CashDeltaValue, state.Effects,
+                            state.ChangedPartSnapshots(), state.ChangedEngineSnapshots(), state.ChangedUnitSnapshots(),
+                            state.ChangedDealerSnapshots(), state.ChangedCarSnapshots(), state.ChangedOwnerSnapshots(),
+                            state.SupplyDeltas(), state.IdentityMap());
                 }
                 catch (Exception error)
                 {
@@ -642,6 +649,7 @@ namespace DragLab.Domain.Mechanics
                 InspectionStatPresentation[] stats = null;
                 if (captureStats && targetCarIds != null)
                 {
+                    using var measure = CartQueryWorkTiming.Measure(QueryPhase.PhysicalStats);
                     stage = CartQueryErrorStage.PhysicalResolve;
                     stats = new InspectionStatPresentation[targetCarIds.Length];
                     for (int targetIndex = 0; targetIndex < targetCarIds.Length; targetIndex++)
@@ -704,6 +712,7 @@ namespace DragLab.Domain.Mechanics
         static QueryBuildFacts BuildFacts(CartApplyWorkingSet state, string targetCarId,
             ICartCatalogRead catalog)
         {
+            using var measure = CartQueryWorkTiming.Measure(QueryPhase.PhysicalBuildFacts);
             var car = state.FindCarState(targetCarId);
             if (car == null) throw new InvalidOperationException("Owned car no longer exists.");
             var definitions = state.CarDefinitions(car);
@@ -730,6 +739,7 @@ namespace DragLab.Domain.Mechanics
         {
             calculated = CalculateInspection(state, catalog, runUnassistedProbe, facts,
                 healthy: false, out var build, desktop, side, scope, inspectionMemo, numberFormat);
+            using var measure = CartQueryWorkTiming.Measure(QueryPhase.PhysicalSnapshot);
             var changedParts = state.ChangedPartSnapshots().ToDictionary(snapshot => snapshot.Identity,
                 snapshot => snapshot);
             var capture = new CartApplyCaptureContext();
@@ -778,43 +788,53 @@ namespace DragLab.Domain.Mechanics
             CartQueryOperationScope scope = null, CartInspectionMemo inspectionMemo = null,
             NumberFormatInfo numberFormat = null)
         {
-            if (healthy)
+            CartInspectionMemo.DefinitionReads reads;
+            MechanicalCatalog sourceCatalog;
+            int revision;
+            using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalResolve))
             {
-                foreach (var component in facts.Components)
+                if (healthy)
                 {
-                    if (component.Part == null || state.IdentityFromOwnedField(component.BindingId).IsVirtual) continue;
-                    var condition = component.Part.condition;
-                    if (condition?.elements == null)
-                        throw new InvalidOperationException("Inspection requires captured condition and members for " + component.Slot + ".");
-                    var invalid = ValidateConditionForQuery(condition);
-                    if (invalid != null)
-                        throw new InvalidOperationException("Inspection has invalid fitted condition for " + component.Slot + ": " + invalid);
+                    foreach (var component in facts.Components)
+                    {
+                        if (component.Part == null || state.IdentityFromOwnedField(component.BindingId).IsVirtual) continue;
+                        var condition = component.Part.condition;
+                        if (condition?.elements == null)
+                            throw new InvalidOperationException("Inspection requires captured condition and members for " + component.Slot + ".");
+                        var invalid = ValidateConditionForQuery(condition);
+                        if (invalid != null)
+                            throw new InvalidOperationException("Inspection has invalid fitted condition for " + component.Slot + ": " + invalid);
+                    }
                 }
+                sourceCatalog = null;
+                var reader = inspectionMemo == null ? null : scope.GetInspectionMemoReader(out sourceCatalog);
+                revision = sourceCatalog?.AuthoringRevision ?? 0;
+                var cached = inspectionMemo?.Find(sourceCatalog, reader, facts.Input, healthy, numberFormat);
+                reads = reader != null && cached == null ? new CartInspectionMemo.DefinitionReads() : null;
+                if (reads != null) reader.ObserveDefinition = reads.Record;
+                try
+                {
+                    build = cached?.source ?? facts.Input.Inspection(catalog, healthy);
+                    if (!build.build.spec.hasInstalledParts || build.components == null)
+                        throw new InvalidOperationException("Inspection requires a concrete installed build.");
+                    // Validate original records on both no-wear evaluations and cache hits.
+                    RequireExistingFittedState(state, catalog, build.build.spec, facts.Components);
+                }
+                finally
+                {
+                    if (reads != null) reader.ObserveDefinition = null;
+                }
+                if (cached != null) return cached;
             }
-            MechanicalCatalog sourceCatalog = null;
-            var reader = inspectionMemo == null ? null : scope.GetInspectionMemoReader(out sourceCatalog);
-            int revision = sourceCatalog?.AuthoringRevision ?? 0;
-            var cached = inspectionMemo?.Find(sourceCatalog, reader, facts.Input, healthy, numberFormat);
-            var reads = reader != null && cached == null ? new CartInspectionMemo.DefinitionReads() : null;
-            if (reads != null) reader.ObserveDefinition = reads.Record;
-            try
-            {
-                build = cached?.source ?? facts.Input.Inspection(catalog, healthy);
-                if (!build.build.spec.hasInstalledParts || build.components == null)
-                    throw new InvalidOperationException("Inspection requires a concrete installed build.");
-                // Validate original records on both no-wear evaluations and cache hits.
-                RequireExistingFittedState(state, catalog, build.build.spec, facts.Components);
-            }
-            finally
-            {
-                if (reads != null) reader.ObserveDefinition = null;
-            }
-            if (cached != null) return cached;
-            var simulation = CarInspection.PrepareCar(build);
+            CarSimulation simulation;
+            using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalPrepare))
+                simulation = CarInspection.PrepareCar(build);
             CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.PhysicalCalculation);
             CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.PhysicalProbe,
                 runUnassistedProbe && build.build.Drivable);
-            var result = CarInspection.CalculatePrepared(build, simulation, runUnassistedProbe);
+            CarInspection result;
+            using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalCalculate))
+                result = CarInspection.CalculatePrepared(build, simulation, runUnassistedProbe);
             if (reads != null) inspectionMemo.Store(sourceCatalog, revision, facts.Input, healthy, numberFormat, reads, result);
             desktop?.Add(side, result, build);
             return result;
@@ -884,6 +904,7 @@ namespace DragLab.Domain.Mechanics
             PartDefinition definition, bool unit, int count, int basePrice, int quantity, int rowIndex,
             CartQueryLine line, List<CartQueryPurchaseRow> rows, Dictionary<int, CartApplySupplyDelta> deltas)
         {
+            using var measure = CartQueryWorkTiming.Measure(QueryPhase.TotalSupplyPrice);
             var stock = market.Stock(definition);
             int cost = 0;
             for (int ordinal = 0; ordinal < quantity; ordinal++)

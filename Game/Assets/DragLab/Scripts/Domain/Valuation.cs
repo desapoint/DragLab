@@ -434,6 +434,7 @@ namespace DragLab.Domain.Mechanics
         internal void EnsureValidated()
         {
             if (validated) return;
+            using var measure = CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.QuoteValidation);
             policy.Validate();
             string invalid = MechanicsOwnership.ValidateForQuoteTyped(profile, explicitCatalog,
                 profileCatalog, reservations, trustedScope);

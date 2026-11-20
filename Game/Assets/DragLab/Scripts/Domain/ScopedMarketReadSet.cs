@@ -244,6 +244,7 @@ namespace DragLab.Domain.Mechanics
         {
             Check();var market=owner.inventory.market;EnsureColdStockIndex(market);
             if(TryIndexedStock(market,request.id,out var stock))return stock;
+            using var measure=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.MarketStockFallback);
             var product=PartProductValue.Capture(request);
             if(market.parts==null)throw new ArgumentNullException("source");
             for(int rowIndex=0;rowIndex<market.parts.Count;rowIndex++)
@@ -375,6 +376,7 @@ namespace DragLab.Domain.Mechanics
         {
             Check();
             if (stocks.TryGetValue(request.id, out var stock)) return stock==null?StockResolution.Missing:Resolve(stock);
+            using var measure=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.LedgerStockFallback);
             if (products == null)
             {
                 products = new Dictionary<int,List<ProductStock>>();

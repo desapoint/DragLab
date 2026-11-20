@@ -349,6 +349,44 @@ namespace DragLab.Domain.Mechanics
         sealed class ScopedCartApplySupply:ICartApplySupply
         {ScopedMarketReadSet market;internal ScopedCartApplySupply(ScopedMarketReadSet value){market=value;}public CartApplyQuote Quote(PartDefinition d,int count,bool unit,int quantity=1){var q=market.Quote(d,count,unit,quantity);return new CartApplyQuote(q.Cost,q.Fee,q.LocalUnits,q.ExpressUnits);}public CartApplyConsumeReceipt Consume(PartDefinition d,int count,bool unit){var result=market.Consume(d,count,unit);return new CartApplyConsumeReceipt(new CartApplyQuote(result.Quote.Cost,result.Quote.Fee,result.Quote.LocalUnits,result.Quote.ExpressUnits),Convert(result.StockDeltas,false),Convert(result.HoldDeltas,true));}static CartApplySupplyDelta[] Convert(IEnumerable<ScopedQuantityDelta> values,bool hold)=>values?.Select(v=>new CartApplySupplyDelta(v.IdentityGroup,v.Before,v.After,v.Positions,hold)).ToArray()??Array.Empty<CartApplySupplyDelta>();}
         sealed class CandidatePartList:IList<PartInstance>
-        {readonly CartApplyWorkingSet owner;internal CandidatePartList(CartApplyWorkingSet value){owner=value;}public int Count=>owner.PartsInOrder.Count();public bool IsReadOnly=>true;public PartInstance this[int i]{get=>owner.PartsInOrder.ElementAt(i);set=>throw new NotSupportedException();}public int IndexOf(PartInstance value){int i=0;foreach(var p in owner.PartsInOrder){if(ReferenceEquals(value,p))return i;i++;}return -1;}public bool Contains(PartInstance v)=>IndexOf(v)>=0;public void CopyTo(PartInstance[] a,int i){foreach(var p in owner.PartsInOrder)a[i++]=p;}public IEnumerator<PartInstance> GetEnumerator()=>owner.PartsInOrder.GetEnumerator();System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>GetEnumerator();public void Add(PartInstance v)=>throw new NotSupportedException();public void Clear()=>throw new NotSupportedException();public void Insert(int i,PartInstance v)=>throw new NotSupportedException();public bool Remove(PartInstance v)=>throw new NotSupportedException();public void RemoveAt(int i)=>throw new NotSupportedException();}
+        {
+            readonly CartApplyWorkingSet owner;
+            PartInstance[] indexedRows;
+            internal CandidatePartList(CartApplyWorkingSet value) { owner = value; }
+
+            // InstalledPartLookup repeatedly reads Count and positions. Enumerate
+            // the merged reference order once per lookup, after binding preflight.
+            // Engine definitions use the enumerator's existing short-circuit path.
+            PartInstance[] IndexedRows => indexedRows ??= owner.PartsInOrder.ToArray();
+            public int Count => IndexedRows.Length;
+            public bool IsReadOnly => true;
+            public PartInstance this[int index]
+            {
+                get => IndexedRows[index];
+                set => throw new NotSupportedException();
+            }
+            public int IndexOf(PartInstance value)
+            {
+                int index = 0;
+                foreach (var part in owner.PartsInOrder)
+                {
+                    if (ReferenceEquals(value, part)) return index;
+                    index++;
+                }
+                return -1;
+            }
+            public bool Contains(PartInstance value) => IndexOf(value) >= 0;
+            public void CopyTo(PartInstance[] target, int index)
+            {
+                foreach (var part in owner.PartsInOrder) target[index++] = part;
+            }
+            public IEnumerator<PartInstance> GetEnumerator() => owner.PartsInOrder.GetEnumerator();
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+            public void Add(PartInstance value) => throw new NotSupportedException();
+            public void Clear() => throw new NotSupportedException();
+            public void Insert(int index, PartInstance value) => throw new NotSupportedException();
+            public bool Remove(PartInstance value) => throw new NotSupportedException();
+            public void RemoveAt(int index) => throw new NotSupportedException();
+        }
     }
 }

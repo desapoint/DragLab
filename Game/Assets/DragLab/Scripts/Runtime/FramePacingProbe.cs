@@ -25,7 +25,10 @@ namespace DragLab.Runtime
         struct CartDetailRow { public int frame;public string phase;public double sourceFreshness,sourceCapture,total,feeAndRowPrices,rowAndFooterUi,physicalQuery,previewUi;public long listingProofHits,listingValidationRuns; }
         readonly List<Row> rows = new List<Row>(100000);
         readonly List<CartDetailRow> cartDetailRows = new List<CartDetailRow>(4096);
+        readonly List<(int Frame,long[] Ticks)> cartQueryRows = new List<(int,long[])>();
         readonly double[] cartPhaseCosts=new double[CartPhaseNames.Length];
+        readonly long[] cartQueryTicks=new long[(int)CartQueryWorkTiming.Phase.Count];
+        bool measureCartQueryWork,cartQueryMeasured;
         long cartListingProofHits,cartListingValidationRuns;
         int cartRefreshDepth;
         string folder;
@@ -41,15 +44,21 @@ namespace DragLab.Runtime
             readonly FramePacingProbe owner;
             readonly int phase;
             readonly long start,listingProofHits,listingValidationRuns;
+            readonly bool measureQuery;
+            readonly CartQueryWorkTiming.Attachment queryAttachment;
             internal CartPhaseScope(FramePacingProbe probe,int index)
             {
                 owner=probe;phase=index;start=probe==null?0:Stopwatch.GetTimestamp();
                 bool measureListingValidation=probe!=null&&index==(int)CartPhase.Total;
                 listingProofHits=measureListingValidation?VehicleListingsValidationProof.TypedProofHitsForChecks:0;
                 listingValidationRuns=measureListingValidation?VehicleListingsValidationProof.TypedCoreRunsForChecks:0;
+                measureQuery=probe?.measureCartQueryWork==true&&(index==(int)CartPhase.Total||index==(int)CartPhase.PhysicalQuery);
+                queryAttachment=measureQuery?CartQueryWorkTiming.Attach(probe.cartQueryTicks):default;
+                if(measureQuery)probe.cartQueryMeasured=true;
             }
             public void Dispose()
             {
+                if(measureQuery)queryAttachment.Dispose();
                 if(start==0||!ReferenceEquals(instance,owner))return;
                 owner.cartPhaseCosts[phase]+=(Stopwatch.GetTimestamp()-start)*1000.0/Stopwatch.Frequency;
                 if(phase!=(int)CartPhase.Total)return;
@@ -77,6 +86,7 @@ namespace DragLab.Runtime
             if (index < 0 || index + 1 >= args.Length) return; // Isolated fixtures only.
             instance = new GameObject("Opt-in frame pacing diagnostics").AddComponent<FramePacingProbe>();
             instance.folder = Path.GetFullPath(args[index + 1]);
+            instance.measureCartQueryWork = Array.IndexOf(args, "--draglab-cart-query-work-probe") >= 0;
             instance.gcAllocated = ProfilerRecorder.StartNew(ProfilerCategory.Memory,"GC Allocated In Frame");
             DontDestroyOnLoad(instance.gameObject);
         }
@@ -89,7 +99,11 @@ namespace DragLab.Runtime
                 rows.Add(new Row{frame=frame,phase=phase,ms=(now-last)*1000.0/Stopwatch.Frequency,a=costs[0],b=costs[1],c=costs[2],d=costs[3],e=costs[4],f=costs[5],g=costs[6],h=costs[7],i=costs[8],j=costs[9],k=costs[10],l=costs[11],m=costs[12],n=costs[13],bytes=bytes-allocated,gc=gc-collections,unityBytes=gcAllocated.Valid?gcAllocated.LastValue:-1});
                 if(cartPhaseCosts[0]+cartPhaseCosts[1]+cartPhaseCosts[2]+cartPhaseCosts[3]+cartPhaseCosts[4]+cartPhaseCosts[5]+cartPhaseCosts[6]>0&&cartDetailRows.Count<100000)
                     cartDetailRows.Add(new CartDetailRow{frame=frame,phase=phase,sourceFreshness=cartPhaseCosts[0],sourceCapture=cartPhaseCosts[1],total=cartPhaseCosts[2],feeAndRowPrices=cartPhaseCosts[3],rowAndFooterUi=cartPhaseCosts[4],physicalQuery=cartPhaseCosts[5],previewUi=cartPhaseCosts[6],listingProofHits=cartListingProofHits,listingValidationRuns=cartListingValidationRuns});
+                if(cartQueryMeasured&&cartQueryRows.Count<4096)
+                    cartQueryRows.Add((frame,(long[])cartQueryTicks.Clone()));
             }
+            cartQueryMeasured=false;
+            Array.Clear(cartQueryTicks,0,cartQueryTicks.Length);
             cartListingProofHits=cartListingValidationRuns=0;
             Array.Clear(cartPhaseCosts,0,cartPhaseCosts.Length);
             Array.Clear(costs,0,costs.Length); last=now; allocated=GC.GetAllocatedBytesForCurrentThread(); collections=gc;
@@ -105,6 +119,20 @@ namespace DragLab.Runtime
             if(cartDetailRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"cart-frame-detail.csv"),false,new UTF8Encoding(false))) {
                 writer.WriteLine("frame,phase,sourceFreshnessMs,sourceCaptureMs,totalMs,feeAndRowPricesMs,rowAndFooterUiMs,physicalQueryMs,previewUiMs,typedListingProofHits,typedListingValidationRuns");
                 foreach(var row in cartDetailRows)writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9},{10}",row.frame,row.phase,row.sourceFreshness,row.sourceCapture,row.total,row.feeAndRowPrices,row.rowAndFooterUi,row.physicalQuery,row.previewUi,row.listingProofHits,row.listingValidationRuns));
+            }
+            if(cartQueryRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"cart-query-work.csv"),false,new UTF8Encoding(false))) {
+                writer.Write("frame");
+                for(int phase=0;phase<cartQueryTicks.Length;phase++)
+                    writer.Write(","+((CartQueryWorkTiming.Phase)phase)+"Ms");
+                writer.WriteLine();
+                foreach(var row in cartQueryRows) {
+                    writer.Write(row.Frame.ToString(CultureInfo.InvariantCulture));
+                    foreach(long ticks in row.Ticks) {
+                        writer.Write(',');
+                        writer.Write((ticks*1000.0/Stopwatch.Frequency).ToString("F3",CultureInfo.InvariantCulture));
+                    }
+                    writer.WriteLine();
+                }
             }
             gcAllocated.Dispose();
         }
