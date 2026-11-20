@@ -215,6 +215,7 @@ namespace DragLab.Runtime
             using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.FeeAndRowPrices))
             {
                 CartQueryFeeResult fallbackFee=null;
+                int?[] fallbackPurchasePrices=null;
                 long deliveryFee=0;
                 if(total?.Success==true)
                 {
@@ -222,10 +223,10 @@ namespace DragLab.Runtime
                 }
                 else if(lines.Count!=0)
                 {
-                    fallbackFee=game.QueryCartFee(car.instanceId,input);
+                    fallbackFee=game.QueryCartFeeForDisplay(car.instanceId,input,out fallbackPurchasePrices);
                     if(fallbackFee?.Success==true)deliveryFee=fallbackFee.DeliveryFee;
                 }
-                var prices=game.NativeCartRowPrices(lines,total,fallbackFee,out var rowError);
+                var prices=game.NativeCartRowPrices(lines,total,fallbackFee,fallbackPurchasePrices,out var rowError);
                 return new CartDisplayQuote(total?.Success!=false,total?.Total??0,total?.ErrorMessage,rowError,deliveryFee,prices);
             }
         }

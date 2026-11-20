@@ -253,8 +253,9 @@ namespace DragLab.Runtime
             if (rows.Count == 0) return;
             var input = CartQueryInput.Capture(cart);
             var total = QueryCartTotal(Build.instanceId, input);
-            var fee = total.Success ? null : QueryCartFee(Build.instanceId, input);
-            cartRowPrices = NativeCartRowPrices(cart, total, fee, out var rowError);
+            int?[] fallbackPurchasePrices = null;
+            var fee = total.Success ? null : QueryCartFeeForDisplay(Build.instanceId, input, out fallbackPurchasePrices);
+            cartRowPrices = NativeCartRowPrices(cart, total, fee, fallbackPurchasePrices, out var rowError);
             cartError = total.ErrorMessage ?? rowError;
             cartTotal = total.Total;
         }

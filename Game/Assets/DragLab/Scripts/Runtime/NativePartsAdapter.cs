@@ -37,6 +37,9 @@ namespace DragLab.Runtime
         internal CartQueryFeeResult QueryCartFee(string carId, CartQueryInput input)
             => EvaluateCartQuery(carId, input, CartQueryPurpose.FeeOnly, CartQueryOutputRequest.None, false, false).FeeResult;
 
+        internal CartQueryFeeResult QueryCartFeeForDisplay(string carId, CartQueryInput input, out int?[] purchasePrices)
+            => OrderedCartQueryProjection.EvaluateFeeForDisplay(profile, carId, input, out purchasePrices);
+
         internal LooseSalePriceBatch CaptureNativeSalePrices(LooseSalePriceRequest[] requests, bool stopOnFirstPriceError = false)
             => Valuations.CaptureLooseSalePrices(profile, PricingPolicy, "wholesale", RuntimeEntropy.UtcNow.Ticks,
                 CartReservationsForQuery(profile), requests, stopOnFirstPriceError);
@@ -103,9 +106,14 @@ namespace DragLab.Runtime
             notice="";CartChanged();return true;
         }
         internal int?[] NativeCartRowPrices(IReadOnlyList<PartCartLine> lines, CartQueryTotalResult total,
-            CartQueryFeeResult fee, out string error)
+            CartQueryFeeResult fee, int?[] displayPurchasePrices, out string error)
         {
-            var prices = new int?[lines.Count];
+            var prices = displayPurchasePrices ?? new int?[lines.Count];
+            if (prices.Length != lines.Count)
+            {
+                prices = new int?[lines.Count];
+                Array.Copy(displayPurchasePrices, prices, Math.Min(displayPurchasePrices.Length, prices.Length));
+            }
             error = null;
             if (total?.Success == true)
             {
@@ -113,12 +121,6 @@ namespace DragLab.Runtime
                     prices[row.RowIndex] = checked((prices[row.RowIndex] ?? 0) + row.Cost);
                 foreach (var row in total.SaleRows ?? Array.Empty<CartQuerySaleRow>()) prices[row.RowIndex] = -row.RoundedPrice;
             }
-            else if (fee?.Success == true)
-            {
-                foreach (var row in fee.Rows ?? Array.Empty<CartQueryFeeRow>())
-                    prices[row.RowIndex] = checked(row.BasePrice * row.Quantity + row.Fee);
-            }
-
             for (int i = 0; i < lines.Count; i++)
             {
                 var line = lines[i];

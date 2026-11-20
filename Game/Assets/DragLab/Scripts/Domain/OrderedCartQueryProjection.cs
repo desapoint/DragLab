@@ -372,18 +372,29 @@ namespace DragLab.Domain.Mechanics
             }
         }
 
+        internal static CartQueryFeeResult EvaluateFeeForDisplay(PlayerProfile owner, string carId, CartQueryInput input,
+            out int?[] purchasePrices)
+        {
+            if (input == null) throw new ArgumentNullException(nameof(input));
+            purchasePrices = new int?[input.Count];
+            using (var scope = new CartQueryOperationScope(owner, includeReadProvenance: false))
+                return EvaluateFee(scope, carId, input, purchasePrices);
+        }
+
         internal static CartQueryFeeResult EvaluateFee(CartQueryOperationScope scope, string carId,
-            CartQueryInput input)
+            CartQueryInput input, int?[] displayPurchasePrices = null)
         {
             CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.Fee);
             var stage = CartQueryErrorStage.FeeSetup;
             var index = -1;
             ScopedMarketReadSet market = null;
             CartApplyWorkingSet state = null;
+            CartQueryProvenanceFence fence = null;
+            CartQueryFailure aggregateFailure = null;
             try
             {
                 var owner = scope.Owner;
-                var fence = scope.CreateFence();
+                fence = scope.CreateFence();
                 fence.PinReference("owner", "profile", () => scope.Owner);
                 var car = owner.cars.Find(value => value.instanceId == carId);
                 if (car != null)
@@ -438,7 +449,15 @@ namespace DragLab.Domain.Mechanics
                     CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.FeeTake);
                     var take = ledger.Take(definition, unit ? 1 : count, basePrice, line.Quantity);
                     int availableAfter = ledger.Available(definition);
-                    fee = checked(fee + take.Quote.Fee);
+                    if (displayPurchasePrices != null) displayPurchasePrices[rowIndex] = take.Quote.Cost;
+                    if (aggregateFailure != null) continue;
+                    try { fee = checked(fee + take.Quote.Fee); }
+                    catch (OverflowException error) when (displayPurchasePrices != null)
+                    {
+                        // A failed aggregate fee does not invalidate independently priced rows.
+                        aggregateFailure = Failure(error, stage, index);
+                        continue;
+                    }
                     rows.Add(new CartQueryFeeRow(rowIndex, line.Action, definition.id, line.Quantity,
                         unit ? 1 : count, basePrice, take.Quote.Fee, take.Quote.LocalUnits,
                         take.Quote.ExpressUnits, stock.RowOrdinal, availableBefore, availableAfter));
@@ -459,14 +478,20 @@ namespace DragLab.Domain.Mechanics
                 }
                 scope.PinCatalog(fence);
                 if (!fence.IsCurrent)
-                    return new CartQueryFeeResult(new CartQueryFailure(CartQueryErrorStage.Freshness,
+                {
+                    if (displayPurchasePrices != null) Array.Clear(displayPurchasePrices, 0, displayPurchasePrices.Length);
+                    return new CartQueryFeeResult(aggregateFailure ?? new CartQueryFailure(CartQueryErrorStage.Freshness,
                         typeof(InvalidOperationException).FullName, "Cart query source changed during evaluation.", null, -3));
+                }
+                if (aggregateFailure != null) return new CartQueryFeeResult(aggregateFailure);
                 return new CartQueryFeeResult(deliveryFee: fee, rows: rows,
                     supply: deltas.Values, dependencies: fence.Provenance);
             }
             catch (Exception error)
             {
-                return new CartQueryFeeResult(Failure(error, stage, index));
+                if (displayPurchasePrices != null && fence?.IsCurrent != true)
+                    Array.Clear(displayPurchasePrices, 0, displayPurchasePrices.Length);
+                return new CartQueryFeeResult(aggregateFailure ?? Failure(error, stage, index));
             }
             finally
             {

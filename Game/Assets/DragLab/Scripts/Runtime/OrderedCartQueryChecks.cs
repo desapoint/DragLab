@@ -1104,6 +1104,38 @@ namespace DragLab.Runtime
                         "Fee stops at its second selected row, discards partial results and allows Physical to report its own error");
                 });
 
+            var legacyFirstCost = PartsMarket.Quote(source, definition, InventoryUnits.Count(source, car, definition)).cost;
+            var displayInput = CartQueryInput.Capture(new[] { newSet, missing, newSet.Copy() });
+            var displayFee = OrderedCartQueryProjection.EvaluateFeeForDisplay(source, carId, displayInput, out var prices);
+            var ordinaryFee = OrderedCartQueryProjection.Evaluate(source, carId, displayInput, L1DQueryEmptyReservations(),
+                CartQueryPurpose.FeeOnly, CartQueryOutputRequest.None, ValuationPolicy.Defaults(), default, false, false).FeeResult;
+            trace.Assert(!displayFee.Success && !ordinaryFee.Success && displayFee.ErrorIndex == 1 && displayFee.Rows == null &&
+                displayFee.ErrorStage == CartQueryErrorStage.FeeRow && displayFee.ErrorStage == ordinaryFee.ErrorStage &&
+                displayFee.ErrorType == ordinaryFee.ErrorType && displayFee.ErrorMessage == ordinaryFee.ErrorMessage &&
+                !displayFee.HasDeliveryFee && prices.SequenceEqual(new int?[] { legacyFirstCost, null, null }),
+                "Cart display retains the valid earlier price when a later purchase cannot be quoted");
+
+            var overflowOwner = CartPreviewLiteralTestClone.Copy(source);
+            overflowOwner.catalog = C0NewIndependentCatalog(source.catalog, C0CatalogShape.Warm);
+            overflowOwner.inventory.market.parts.Clear();
+            overflowOwner.inventory.market.index = null;
+            var overflowDefinition = overflowOwner.catalog.Find(definition.id);
+            overflowDefinition.price = 1_500_000_000;
+            var overflowRows = Enumerable.Range(0, 16).Select(_ => newSet.Copy()).Append(missing.Copy()).ToArray();
+            var overflowInput = CartQueryInput.Capture(overflowRows);
+            var formalFee = OrderedCartQueryProjection.Evaluate(overflowOwner, carId, overflowInput,
+                L1DQueryEmptyReservations(), CartQueryPurpose.FeeOnly, CartQueryOutputRequest.None,
+                ValuationPolicy.Defaults(), default, false, false).FeeResult;
+            var overflowDisplay = OrderedCartQueryProjection.EvaluateFeeForDisplay(overflowOwner, carId, overflowInput,
+                out var overflowPrices);
+            trace.Assert(!formalFee.Success && formalFee.ErrorIndex == 14 &&
+                formalFee.ErrorType == typeof(OverflowException).FullName &&
+                !overflowDisplay.Success && overflowDisplay.ErrorIndex == formalFee.ErrorIndex &&
+                overflowDisplay.ErrorStage == formalFee.ErrorStage && overflowDisplay.ErrorType == formalFee.ErrorType &&
+                overflowDisplay.ErrorMessage == formalFee.ErrorMessage && overflowDisplay.Rows == null && !overflowDisplay.HasDeliveryFee &&
+                overflowPrices.Take(16).All(price => price == 1_650_000_000) && !overflowPrices[16].HasValue,
+                "Aggregate delivery fee overflow keeps the original fee failure and every independently valid purchase price");
+
             L1DQueryDifferentialCase(trace, source, carId, "combined-physical-cash-failure",
                 new[] { newSet }, CartQueryPurpose.Combined, output, inspectResult: result =>
                 {
