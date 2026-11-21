@@ -565,7 +565,8 @@ namespace DragLab.Domain.Mechanics
                         {
                             current[targetIndex] = CapturePhysicalPreview(owner, state, target,
                                 catalog, output.RunUnassistedProbe, facts, out var inspection,
-                                desktop, DesktopInspectionSide.Current, scope, inspectionMemo, numberFormat);
+                                desktop, DesktopInspectionSide.Current, scope, inspectionMemo, numberFormat,
+                                readChangedParts: () => null);
                             if (currentInspections != null) currentInspections[targetIndex] = inspection;
                         }
                         if (output.IncludeHealthyCurrent) healthyCurrent[targetIndex] = CaptureHealthyPreview(
@@ -584,6 +585,7 @@ namespace DragLab.Domain.Mechanics
                     using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalTransition))
                         OrderedCartApplyTransition.ApplyRows(state, carId, EnumerateRows(input), true, policy);
                     using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalSnapshot))
+                    using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalApplySnapshot))
                         applyResult = new OrderedCartApplyResult(true, state.HasCashRead, state.CashBeforeValue,
                             state.CashAfterValue, state.CashDeltaValue, state.Effects,
                             state.ChangedPartSnapshots(), state.ChangedEngineSnapshots(), state.ChangedUnitSnapshots(),
@@ -628,6 +630,19 @@ namespace DragLab.Domain.Mechanics
                     stage = CartQueryErrorStage.PhysicalResolve;
                     proposed = output.IncludeProposed ? new CartPhysicalPreview[targetCarIds.Length] : null;
                     healthyProposed = output.IncludeHealthyProposed ? new CartHealthyInspectionPreview[targetCarIds.Length] : null;
+                    Dictionary<CartApplyIdentityRef, CartApplyPartSnapshot> changedParts = null;
+                    bool indexedChangedParts = false;
+                    Dictionary<CartApplyIdentityRef, CartApplyPartSnapshot> ReadChangedParts()
+                    {
+                        if (!indexedChangedParts)
+                        {
+                            // Keep duplicate-identity validation after the first successful
+                            // proposed inspection, at the original snapshot boundary.
+                            changedParts = IndexChangedParts(applyResult.Parts);
+                            indexedChangedParts = true;
+                        }
+                        return changedParts;
+                    }
                     for (int targetIndex = 0; targetIndex < targetCarIds.Length; targetIndex++)
                     {
                         var target = targetCarIds[targetIndex];
@@ -637,7 +652,7 @@ namespace DragLab.Domain.Mechanics
                         {
                             proposed[targetIndex] = CapturePhysicalPreview(owner, state, target,
                                 catalog, output.RunUnassistedProbe, facts, out var inspection,
-                                desktop, DesktopInspectionSide.Proposed);
+                                desktop, DesktopInspectionSide.Proposed, readChangedParts: ReadChangedParts);
                             if (proposedInspections != null) proposedInspections[targetIndex] = inspection;
                         }
                         if (output.IncludeHealthyProposed) healthyProposed[targetIndex] = CaptureHealthyPreview(
@@ -735,13 +750,15 @@ namespace DragLab.Domain.Mechanics
             string targetCarId, ICartCatalogRead catalog, bool runUnassistedProbe, QueryBuildFacts facts,
             out CarInspection calculated, DesktopInspectionPreparation desktop = null,
             DesktopInspectionSide side = DesktopInspectionSide.Current, CartQueryOperationScope scope = null,
-            CartInspectionMemo inspectionMemo = null, NumberFormatInfo numberFormat = null)
+            CartInspectionMemo inspectionMemo = null, NumberFormatInfo numberFormat = null,
+            Func<Dictionary<CartApplyIdentityRef, CartApplyPartSnapshot>> readChangedParts = null)
         {
             calculated = CalculateInspection(state, catalog, runUnassistedProbe, facts,
                 healthy: false, out var build, desktop, side, scope, inspectionMemo, numberFormat);
             using var measure = CartQueryWorkTiming.Measure(QueryPhase.PhysicalSnapshot);
-            var changedParts = state.ChangedPartSnapshots().ToDictionary(snapshot => snapshot.Identity,
-                snapshot => snapshot);
+            using var buildMeasure = CartQueryWorkTiming.Measure(QueryPhase.PhysicalBuildSnapshot);
+            var changedParts = readChangedParts == null
+                ? IndexChangedParts(state.ChangedPartSnapshots()) : readChangedParts();
             var capture = new CartApplyCaptureContext();
             var components = new List<CartBuildComponentSnapshot>();
             foreach (var component in facts.Components)
@@ -749,7 +766,8 @@ namespace DragLab.Domain.Mechanics
                 var part = component.Part;
                 if (part == null) continue;
                 var identity = state.IdentityFromOwnedField(component.BindingId);
-                changedParts.TryGetValue(identity, out var changed);
+                CartApplyPartSnapshot changed = null;
+                changedParts?.TryGetValue(identity, out changed);
                 int sourceOrdinal = changed?.SourceOrdinal ?? owner.parts.FindIndex(
                     source => source.instanceId == component.BindingId);
                 int insertionOrdinal = changed?.InsertionOrdinal ?? -1;
@@ -772,6 +790,14 @@ namespace DragLab.Domain.Mechanics
                 CartInspectionSnapshot.Capture(calculated));
         }
 
+        static Dictionary<CartApplyIdentityRef, CartApplyPartSnapshot> IndexChangedParts(CartApplyPartSnapshot[] snapshots)
+        {
+            if (snapshots.Length == 0) return null;
+            var index = new Dictionary<CartApplyIdentityRef, CartApplyPartSnapshot>(snapshots.Length);
+            foreach (var snapshot in snapshots) index.Add(snapshot.Identity, snapshot);
+            return index;
+        }
+
         static CartHealthyInspectionPreview CaptureHealthyPreview(CartApplyWorkingSet state,
             string targetCarId, ICartCatalogRead catalog, bool runUnassistedProbe, QueryBuildFacts facts,
             DesktopInspectionPreparation desktop = null, CartQueryOperationScope scope = null,
@@ -779,6 +805,7 @@ namespace DragLab.Domain.Mechanics
         {
             var calculated = CalculateInspection(state, catalog, runUnassistedProbe, facts, healthy: true, out _,
                 desktop, DesktopInspectionSide.Healthy, scope, inspectionMemo, numberFormat);
+            using var measure = CartQueryWorkTiming.Measure(QueryPhase.PhysicalHealthySnapshot);
             return new CartHealthyInspectionPreview(targetCarId, CartInspectionSnapshot.Capture(calculated));
         }
 

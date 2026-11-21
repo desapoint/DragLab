@@ -75,7 +75,25 @@ namespace DragLab.Domain.Mechanics
         internal CartApplyElementSnapshot[] Elements=>elements==null?null:(CartApplyElementSnapshot[])elements.Clone();
         internal CartApplyElementSnapshot[] Tires=>tires==null?null:(CartApplyElementSnapshot[])tires.Clone();
         internal CartApplyConditionSnapshot(ComponentCondition value,Func<string,CartApplyIdentityRef> identity,CartApplyCaptureContext capture)
-        {Health=value.health;Failed=value.failed;FailureReason=value.failureReason;RunningSeconds=value.runningSeconds;DistanceM=value.distanceM;StressExposure=value.stressExposure;TemperatureC=value.temperatureC;SlipEnergyJ=value.slipEnergyJ;Deposits=value.deposits;LeakSeverity=value.leakSeverity;AdjustmentError=value.adjustmentError;ServiceWearRemainder=value.serviceWearRemainder;ServiceCount=value.serviceCount;ReconditionCount=value.reconditionCount;LastService=value.lastService;Clutch=value.clutch==null?null:new CartApplyClutchSnapshot(value.clutch);elements=value.elements==null?null:value.elements.Select(e=>e==null?null:new CartApplyElementSnapshot(e,identity,capture)).ToArray();var sourceElements=value.elements;EngineElement[] sourceTires=null;if(sourceElements==null||sourceElements.Length==0||!(sourceElements[0] is TireCondition))sourceTires=Array.Empty<EngineElement>();else if(sourceElements.Length==4&&sourceElements.All(e=>e is TireCondition))sourceTires=sourceElements;tires=sourceTires==null?null:sourceTires.Select(e=>e==null?null:new CartApplyElementSnapshot(e,identity,capture)).ToArray();}
+        {
+            Health=value.health;Failed=value.failed;FailureReason=value.failureReason;RunningSeconds=value.runningSeconds;
+            DistanceM=value.distanceM;StressExposure=value.stressExposure;TemperatureC=value.temperatureC;
+            SlipEnergyJ=value.slipEnergyJ;Deposits=value.deposits;LeakSeverity=value.leakSeverity;
+            AdjustmentError=value.adjustmentError;ServiceWearRemainder=value.serviceWearRemainder;
+            ServiceCount=value.serviceCount;ReconditionCount=value.reconditionCount;LastService=value.lastService;
+            Clutch=value.clutch==null?null:new CartApplyClutchSnapshot(value.clutch);
+            var source = value.elements;
+            if (source != null)
+            {
+                elements = new CartApplyElementSnapshot[source.Length];
+                for (int i = 0; i < source.Length; i++)
+                    if (source[i] != null) elements[i] = new CartApplyElementSnapshot(source[i], identity, capture);
+            }
+            if (source == null || source.Length == 0 || !(source[0] is TireCondition))
+                tires = Array.Empty<CartApplyElementSnapshot>();
+            else if (source.Length == 4 && source[1] is TireCondition && source[2] is TireCondition && source[3] is TireCondition)
+                tires = elements; // Both accessors return independent arrays of immutable records.
+        }
     }
     internal sealed class CartApplyPartSnapshot : CartApplyRecordSnapshot
     {
