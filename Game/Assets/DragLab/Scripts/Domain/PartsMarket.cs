@@ -479,13 +479,80 @@ namespace DragLab.Domain.Mechanics
             using var measure=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PartsMarketValidation);
             var m=p.inventory.market;
             if(m==null||m.version!=2||m.seed!=p.vehicleStock.seed||m.generation!=p.vehicleStock.generation||m.guaranteeAtRefresh<0||m.guaranteeAtRefresh>20||m.parts==null||m.engines==null)return "Invalid parts market epoch.";
-            var ids=new HashSet<string>();foreach(var s in m.parts)if(s==null||s.definitions==null||s.definitions.Count==0||s.units<0||s.units>s.initialUnits||s.initialUnits<0||s.deliveryPercent<5||s.deliveryPercent>10||s.definitions.Any(id=>profileCatalog.FindDefinition(id)==null||!ids.Add(id)))return "Invalid new-parts stock.";
-            string reservationError=CartReservations.Validate(p,profileCatalog);if(reservationError!=null)return reservationError;
-            ids=ExistingMarketIdentitySet(p);foreach(var o in m.engines){if(o==null||string.IsNullOrWhiteSpace(o.id)||!ids.Add(o.id)||!ids.Add(o.engine?.instanceId??"")||o.quantity<0||o.quantity>3||o.used&&o.quantity>1||o.price<1||o.engine==null||o.engine.vehicleDefinitionId!=o.model||!string.IsNullOrEmpty(o.engine.parentVehicleId)||o.parts==null||o.parts.Count==0||o.engine.slots==null||o.engine.slots.Count!=o.parts.Count)return "Invalid engine stock.";
+            using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PartsMarketShelfValidation))
+                if (!ValidateShelf(m.parts,profileCatalog)) return "Invalid new-parts stock.";
+            using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PartsMarketReservationValidation))
+            {
+                string reservationError=CartReservations.Validate(p,profileCatalog);
+                if(reservationError!=null)return reservationError;
+            }
+            HashSet<string> ids;
+            using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PartsMarketIdentityValidation))
+                ids=ExistingMarketIdentitySet(p);
+            using var engineTiming=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PartsMarketEngineValidation);
+            foreach(var o in m.engines){if(o==null||string.IsNullOrWhiteSpace(o.id)||!ids.Add(o.id)||!ids.Add(o.engine?.instanceId??"")||o.quantity<0||o.quantity>3||o.used&&o.quantity>1||o.price<1||o.engine==null||o.engine.vehicleDefinitionId!=o.model||!string.IsNullOrEmpty(o.engine.parentVehicleId)||o.parts==null||o.parts.Count==0||o.engine.slots==null||o.engine.slots.Count!=o.parts.Count)return "Invalid engine stock.";
                 var map=new Dictionary<PartCategory,string>();foreach(var i in o.parts){var d=profileCatalog.FindDefinition(i.definitionId);if(d==null||!MechanicalCatalog.EngineSlot(d.category)||!profileCatalog.FitsModel(o.model,d)||(validatePart==null?i.Validate():validatePart(i))!=null||!ids.Add(i.instanceId)||i.ownerId!=o.engine.instanceId||i.location!=PartLocation.Assembly||map.ContainsKey(d.category)||!o.engine.slots.Any(s=>s.partInstanceId==i.instanceId&&s.slot==d.category.ToString()))return "Invalid offered engine component.";map.Add(d.category,d.id);foreach(var e in i.condition.elements)if(!ids.Add(e.id)||!EngineElements.FaultAllowed(d.category,e))return "Invalid offered engine descendant.";}
                 if(profileCatalog.Recipe(o.model).Any(v=>MechanicalCatalog.EngineSlot(v.Key)&&!map.ContainsKey(v.Key))||o.engine.fluids==null||o.engine.fluids.Validate(profileCatalog.Spec(o.model).fluids)!=null||o.engine.tune==null)return "Incomplete offered engine.";
             }return null;
         }
+
+        static bool ValidateShelf(List<NewPartStock> rows, ICartCatalogRead catalog)
+        {
+            if (rows.Count==0) return true;
+            if (!ValidShelfRow(rows[0])) return false;
+            if (rows[0].definitions[0]!=null && TryBorrowShelfOrdinals(catalog,out var lookup,out int count) &&
+                TryValidateIndexedShelf(rows,lookup,count,out bool valid)) return valid;
+
+            // Retain lookup order and any live/private repair for a reader or
+            // shelf that cannot prove membership directly from its index.
+            var ids=new HashSet<string>();
+            foreach (var row in rows)
+            {
+                if (!ValidShelfRow(row)) return false;
+                foreach (string id in row.definitions)
+                    if (catalog.FindDefinition(id)==null || !ids.Add(id)) return false;
+            }
+            return true;
+        }
+
+        static bool ValidShelfRow(NewPartStock row) => row!=null && row.definitions!=null && row.definitions.Count!=0 &&
+            row.units>=0 && row.units<=row.initialUnits && row.initialUnits>=0 && row.deliveryPercent>=5 && row.deliveryPercent<=10;
+
+        static bool TryBorrowShelfOrdinals(ICartCatalogRead catalog,out MechanicalCatalog.LookupScope lookup,out int count)
+        {
+            if (catalog is CartQueryDeferredCatalogRead deferred)
+                return deferred.TryBorrowDefinitionOrdinals(out lookup,out count);
+            if (catalog is CartApplyWorkingSet.ScopedCartCatalogRead scoped)
+                return scoped.TryBorrowDefinitionOrdinals(out lookup,out count);
+            lookup=null;
+            count=0;
+            return false;
+        }
+
+        static bool TryValidateIndexedShelf(List<NewPartStock> rows,MechanicalCatalog.LookupScope lookup,int count,out bool valid)
+        {
+            valid=false;
+            // This caps scratch space at 2 KiB. Larger catalogues use regular lookup.
+            if (count>16384) return false;
+            using var timing=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PartsMarketShelfIndexed);
+            Span<ulong> seen=stackalloc ulong[(count+63)/64];
+            seen.Clear();
+            foreach (var row in rows)
+            {
+                if (!ValidShelfRow(row)) return true;
+                foreach (string id in row.definitions)
+                {
+                    if (!lookup.TryGetIndexedDefinitionPosition(id,out int position)) return false;
+                    int word=position>>6;
+                    ulong bit=1UL<<(position&63);
+                    if ((seen[word]&bit)!=0) return true;
+                    seen[word]|=bit;
+                }
+            }
+            valid=true;
+            return true;
+        }
+
         static HashSet<string> ExistingMarketIdentitySet(PlayerProfile p)
         {
             // The source LINQ expression validates all source arguments before the

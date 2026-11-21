@@ -54,10 +54,15 @@ namespace DragLab.Runtime
         {
             var expected=Invoke(()=>LegacyValidate(profile));
             var actual=Invoke(()=>PartsMarket.Validate(profile));
+            CompareOutcomes(check,expected,actual,label);
+            return expected;
+        }
+
+        static void CompareOutcomes(Action<bool,string> check,Outcome expected,Outcome actual,string label)
+        {
             Check(check,expected.ExceptionType==actual.ExceptionType,label+" exact exception type");
             Check(check,expected.ExceptionMessage==actual.ExceptionMessage,label+" exact exception message");
             Check(check,expected.Error==actual.Error,label+" exact first error / acceptance");
-            return expected;
         }
 
         static void CompareExpected(Action<bool,string> check,PlayerProfile profile,string expected,string label)
@@ -320,6 +325,151 @@ namespace DragLab.Runtime
             CompareExpected(check,profile,null,"all ID source probes restore a valid full roster");
         }
 
+        static void ScopedShelfParity(Action<bool,string> check,PlayerProfile source)
+        {
+            const string badEpoch="Invalid parts market epoch.";
+            const string badShelf="Invalid new-parts stock.";
+            const string badReservation="Invalid reserved stock or cart lines.";
+            const string badOffer="Invalid engine stock.";
+            const string unsupported="parts-market-check/unsupported-definition";
+
+            var catalog=source.catalog;
+            var aliases=source.inventory.market.parts.First(row=>row.definitions.Count>=2).definitions;
+            string first=aliases[0],second=aliases[1];
+            string other=source.inventory.market.parts.First(row=>!row.definitions.Contains(first)).definitions[0];
+            Check(check,first!=second&&PartsMarket.ProductKey(catalog.Find(first))==PartsMarket.ProductKey(catalog.Find(second)),
+                "scoped shelf fixture has two distinct authored IDs for the same product");
+
+            var profile=new PlayerProfile{catalog=catalog,vehicleStock=new VehicleStockState{seed=16102026}};
+            var shelf=new PartsStockState{version=2,seed=profile.vehicleStock.seed};
+            profile.inventory.market=shelf;
+            var firstRow=new NewPartStock{definitions=new List<string>{second,first},units=2,initialUnits=2,deliveryPercent=5};
+            var secondRow=new NewPartStock{definitions=new List<string>{other},units=0,initialUnits=1,deliveryPercent=10};
+            shelf.parts.Add(firstRow);
+            shelf.parts.Add(secondRow);
+            var offer=source.inventory.market.engines[0];
+            shelf.engines.Add(offer);
+
+            using var scoped=CartApplyCatalogReaders.Scoped(catalog);
+            using var operation=new CartQueryOperationScope(profile);
+            var deferred=operation.GetCatalog();
+            long profileRevision=profile.revision;
+            int authoringRevision=catalog.AuthoringRevision;
+            void Expect(string expected,string label)
+            {
+                // Try both scoped paths before the frozen public reader can
+                // repair a stale index. Reuse both readers across stock edits.
+                var scopedResult=Invoke(()=>PartsMarket.Validate(profile,scoped));
+                var deferredResult=Invoke(()=>PartsMarket.Validate(profile,deferred));
+                Check(check,profile.revision==profileRevision&&catalog.AuthoringRevision==authoringRevision&&shelf.index==null,
+                    label+" scoped validation preserves revisions and leaves the stock index unpublished");
+                var frozen=Invoke(()=>LegacyValidate(profile));
+                Check(check,frozen.ExceptionType==null&&frozen.Error==expected,label+" frozen expected result");
+                CompareOutcomes(check,frozen,scopedResult,label+" direct scoped reader");
+                CompareOutcomes(check,frozen,deferredResult,label+" deferred Cart reader");
+            }
+
+            Expect(null,"unordered shelf accepts distinct aliases in the same product");
+            shelf.parts.Reverse();
+            firstRow.definitions.Reverse();
+            Expect(null,"same-revision shelf row and alias reorder remains valid");
+            shelf.parts.Reverse();
+            firstRow.definitions.RemoveAt(1);
+            secondRow.definitions[0]=second;
+            Expect(null,"same-revision alias move and subset remain valid");
+            secondRow.definitions[0]=first;
+            Expect(badShelf,"same-revision move creates a duplicate across rows");
+            secondRow.definitions[0]=second;
+            secondRow.definitions.Add(second);
+            Expect(badShelf,"repeated alias in a single row fails");
+            secondRow.definitions.RemoveAt(1);
+
+            profile.inventory.cart=new CartReservationState{carId="parts-market-check/owner",expiresRun=CartReservations.LifetimeRaces};
+            profile.inventory.cart.lines.Add(new PartCartLine{definitionId=first});
+            var hold=new ReservedPartSupply{definitionId=first,units=-1};
+            profile.inventory.cart.supply.Add(hold);
+            int offerPrice=offer.price;
+            try
+            {
+                offer.price=0;
+                secondRow.definitions[0]=null;
+                Expect(badShelf,"late null alias wins before reservation and offer errors");
+                shelf.seed++;
+                Expect(badEpoch,"epoch error wins before malformed shelf");
+                shelf.seed--;
+                secondRow.definitions[0]=unsupported;
+                Expect(badShelf,"late unsupported alias wins before reservation and offer errors");
+                secondRow.definitions=null;
+                Expect(badShelf,"missing alias list wins before reservation and offer errors");
+                secondRow.definitions=new List<string>();
+                Expect(badShelf,"empty alias list wins before reservation and offer errors");
+                shelf.parts[1]=null;
+                Expect(badShelf,"null stock row wins before reservation and offer errors");
+                shelf.parts[1]=secondRow;
+                secondRow.definitions.Add(second);
+                secondRow.deliveryPercent=11;
+                Expect(badShelf,"invalid live shelf scalar wins before reservation and offer errors");
+                secondRow.deliveryPercent=10;
+                Expect(badReservation,"invalid reservation wins before offered engine checks");
+                hold.units=firstRow.units+1;
+                Expect("Reserved stock exceeds its original supply.","live stock and holds are checked after aliases");
+                hold.units=0;
+                Expect(badOffer,"repaired shelf and holds still check live offered engine");
+            }
+            finally{offer.price=offerPrice;}
+            Expect(null,"restored shelf, reservation and offer accepted with the same readers");
+
+            // Moving catalogue rows without rebuilding leaves both borrowed
+            // index entries stale. The scoped fallback must recover privately.
+            int firstPosition=catalog.parts.FindIndex(definition=>definition.id==first);
+            int secondPosition=catalog.parts.FindIndex(definition=>definition.id==second);
+            var firstDefinition=catalog.parts[firstPosition];
+            var secondDefinition=catalog.parts[secondPosition];
+            catalog.parts[firstPosition]=secondDefinition;
+            catalog.parts[secondPosition]=firstDefinition;
+            try
+            {
+                Expect(null,"same-revision authored position swap falls back without publishing");
+                Check(check,catalog.AuthoringRevision!=authoringRevision,
+                    "frozen public lookup confirms the original catalogue index was stale");
+            }
+            finally
+            {
+                catalog.parts[firstPosition]=firstDefinition;
+                catalog.parts[secondPosition]=secondDefinition;
+                catalog.RebuildIndexes();
+            }
+
+            // A successful shelf-only read must retain the index that an
+            // ordinary first lookup would use on subsequent reads in the scope.
+            profile.inventory.cart=null;
+            shelf.engines.Clear();
+            using var warm=CartApplyCatalogReaders.Scoped(catalog);
+            using var observed=(CartApplyWorkingSet.ScopedCartCatalogRead)CartApplyCatalogReaders.Scoped(catalog);
+            var observedAliases=new List<string>();
+            observed.ObserveDefinition=(id,definition)=>observedAliases.Add(id);
+            Check(check,PartsMarket.Validate(profile,warm)==null,"indexed warm shelf without holds or engine lookups");
+            Check(check,PartsMarket.Validate(profile,observed)==null&&
+                observedAliases.SequenceEqual(shelf.parts.SelectMany(row=>row.definitions)),
+                "definition observer receives every alias lookup in shelf order");
+            int warmRevision=catalog.AuthoringRevision;
+            catalog.parts.Add(null);
+            try
+            {
+                var expected=Invoke(()=>PartsMarket.Validate(profile,observed));
+                Check(check,expected.ExceptionType==null&&expected.Error==null,"warmed scoped reference accepts existing live IDs after unrelated append");
+                CompareOutcomes(check,expected,Invoke(()=>PartsMarket.Validate(profile,warm)),"indexed warm scope retains its ordinary first-lookup index");
+                using var cold=CartApplyCatalogReaders.Scoped(catalog);
+                using var coldObserved=(CartApplyWorkingSet.ScopedCartCatalogRead)CartApplyCatalogReaders.Scoped(catalog);
+                coldObserved.ObserveDefinition=(id,definition)=>{};
+                var coldExpected=Invoke(()=>PartsMarket.Validate(profile,coldObserved));
+                Check(check,coldExpected.ExceptionType==typeof(NullReferenceException).FullName,"cold scoped reference reaches malformed appended row during private rebuild");
+                CompareOutcomes(check,coldExpected,Invoke(()=>PartsMarket.Validate(profile,cold)),"indexed cold scope preserves private rebuild failure");
+                Check(check,catalog.AuthoringRevision==warmRevision&&shelf.index==null,"count-stale scoped reads publish neither catalogue nor shelf indexes");
+            }
+            finally{catalog.parts.RemoveAt(catalog.parts.Count-1);}
+        }
+
         static string BuildTiming(PlayerProfile profile,int repeats)
         {
             string frozen=MedianMax(()=>{if(LegacyValidate(profile)!=null)throw new InvalidOperationException("Frozen oracle rejected timing profile.");},repeats);
@@ -367,6 +517,7 @@ namespace DragLab.Runtime
             if(profile.vehicleStock.listings.Count!=59||profile.parts.Count!=1081||profile.cars.Count!=2)
                 throw new InvalidOperationException("PartsMarket parity fixture is not the full post-purchase native-like profile.");
             SourceParity(check,profile);
+            ScopedShelfParity(check,profile);
             const int repeats=10;string timing=BuildTiming(profile,repeats);
             timing="native_seed=16102026 cars="+profile.cars.Count.ToString(CultureInfo.InvariantCulture)+
                 " profile_parts="+profile.parts.Count.ToString(CultureInfo.InvariantCulture)+

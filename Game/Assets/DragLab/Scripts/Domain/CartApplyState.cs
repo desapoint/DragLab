@@ -340,6 +340,16 @@ namespace DragLab.Domain.Mechanics
                 ObserveDefinition?.Invoke(id,definition);
                 return definition;
             }
+            internal bool TryBorrowDefinitionOrdinals(out MechanicalCatalog.LookupScope lookup,out int count)
+            {
+                count=0;
+                lookup=null;
+                if(ObserveDefinition!=null)return false;
+                var reader=Scope;
+                if(!reader.TryGetIndexedDefinitionCount(out count))return false;
+                lookup=reader;
+                return true;
+            }
             public Dictionary<PartCategory,string> Recipe(string model)=>catalog.Recipe(model);
             public VehicleSpec Spec(string id)=>catalog.Spec(id);
             public BuildResolution Resolve(string id,IDictionary<PartCategory,string> installed,Tune adjustments=null)=>catalog.ResolveCore(id,installed,adjustments,FindDefinition);

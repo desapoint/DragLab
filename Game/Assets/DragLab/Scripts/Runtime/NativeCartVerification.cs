@@ -62,11 +62,19 @@ namespace DragLab.Runtime
             bool footerReadyWhilePending=false;
             bool verifyFreshness=!FramePacingProbe.Active;
             bool invalidatedQuoteSeen=false;
+            bool invalidatedShelfQuoteSeen=false;
             bool quoteObserved=false;
             var listing=p.vehicleStock.listings.First();
             int listingPrice=listing.price;
             long quoteRevision=p.revision;
             var quoteRows=verifyFreshness?CartRowsSnapshot.Capture(game.CartLines):null;
+            var stockRows=p.inventory.market.parts;
+            var unrelatedStock=verifyFreshness?stockRows.Last(row=>row.definitions.All(id=>game.CartLines.All(line=>line.definitionId!=id))):null;
+            string originalAlias=unrelatedStock?.definitions[0];
+            string duplicateAlias=verifyFreshness?stockRows.First(row=>!ReferenceEquals(row,unrelatedStock)).definitions[0]:null;
+            bool QuoteUnavailableWith(string error) => shell.Root.Q<Label>("cartError").text==error&&
+                shell.Root.Q<Label>("cartTotal").text=="Unavailable"&&
+                !shell.Root.Q<Button>("cartCheckout").enabledInHierarchy&&shell.Root.Q("cartDyno")==null;
             IEnumerator ObserveFirstCartFrame()
             {
                 var endOfFrame=new WaitForEndOfFrame();
@@ -81,10 +89,15 @@ namespace DragLab.Runtime
                     {
                         listing.price=0;
                         yield return endOfFrame;
-                        invalidatedQuoteSeen=shell.Root.Q<Label>("cartError").text=="Invalid vehicle listing."&&
-                            shell.Root.Q<Label>("cartTotal").text=="Unavailable"&&
-                            !shell.Root.Q<Button>("cartCheckout").enabledInHierarchy&&shell.Root.Q("cartDyno")==null;
+                        invalidatedQuoteSeen=QuoteUnavailableWith("Invalid vehicle listing.");
                         listing.price=listingPrice;
+                        yield return endOfFrame;
+                        bool repairedQuoteIsPending=shell.Root.Q("cartPreviewPending")!=null&&
+                            shell.Root.Q<Label>("cartTotal").text==pendingTotal&&shell.Root.Q<Button>("cartCheckout").enabledInHierarchy;
+                        unrelatedStock.definitions[0]=duplicateAlias;
+                        yield return endOfFrame;
+                        invalidatedShelfQuoteSeen=repairedQuoteIsPending&&QuoteUnavailableWith("Invalid new-parts stock.");
+                        unrelatedStock.definitions[0]=originalAlias;
                     }
                     quoteObserved=true;
                     yield break;
@@ -95,14 +108,18 @@ namespace DragLab.Runtime
             yield return WaitPurchaseState(()=>quoteObserved,"The first cart footer and pending preview were observed in the player");
             StopCoroutine(firstCartFrame);
             listing.price=listingPrice;
+            if(verifyFreshness)unrelatedStock.definitions[0]=originalAlias;
             yield return WaitPurchaseState(()=>shell.Root.Q("cartPreviewPending")==null,"The cart finishes publishing its preview");
             Check(footerReadyWhilePending&&pendingTotal==shell.Root.Q<Label>("cartTotal").text,
                 "Cart publishes usable exact totals while its preview is pending, then retains that price when comparisons arrive");
             if(verifyFreshness)
-                Check(invalidatedQuoteSeen&&ReferenceEquals(game.Profile,p)&&p.revision==quoteRevision&&
+            {
+                bool repaired=ReferenceEquals(game.Profile,p)&&p.revision==quoteRevision&&
                     quoteRows.MatchesRows(game.CartLines)&&
-                    shell.Root.Q<Button>("cartCheckout").enabledInHierarchy&&shell.Root.Q("cartDyno")!=null,
-                    "A same-revision listing error clears the pending sale quote and preview, and repair refreshes both");
+                    shell.Root.Q<Button>("cartCheckout").enabledInHierarchy&&shell.Root.Q("cartDyno")!=null;
+                Check(invalidatedQuoteSeen&&repaired,"A same-revision listing error clears the pending sale quote and preview, and repair refreshes both");
+                Check(invalidatedShelfQuoteSeen&&repaired,"A same-revision duplicate on an unrelated shelf clears the pending sale quote and preview, and repair refreshes both");
+            }
             Check(shell.CartPageOpen&&!shell.ModalOpen&&shell.Root.Q("partsPage").ClassListContains("hidden"),"Cart replaces Build content as a full page with persistent navigation");
             Check(shell.Root.Q("cartBack").ClassListContains("car-back-button")&&shell.Root.Q("cartBack").worldBound.width==40&&shell.Root.Q("cartBack").worldBound.height==34,"Cart uses the original compact shared Back control");
             Check(shell.Root.Q("cartRows").Query(className:"cart-row").ToList().Count==4&&shell.Root.Q<NativeDynoPlot>("cartDyno")!=null&&shell.Root.Q<NativeStatsPanel>("cartQuickStats")!=null,"All existing rows and cumulative dyno/four-stat preview are retained on the cart page / rows "+shell.Root.Q("cartRows").childCount+" / "+shell.Root.Q<Label>("cartError").text+" / "+game.NativeNotice);

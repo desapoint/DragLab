@@ -1128,6 +1128,8 @@ namespace DragLab.Domain.Mechanics
         public bool FitsModel(string model, PartDefinition definition) => Reader.FitsModel(model, definition);
         public CartApplyCatalogProduct FindProduct(string id) => Reader.FindProduct(id);
         public PartDefinition FindDefinition(string id) => Reader.FindDefinition(id);
+        internal bool TryBorrowDefinitionOrdinals(out MechanicalCatalog.LookupScope lookup,out int count)
+            => ((CartApplyWorkingSet.ScopedCartCatalogRead)Reader).TryBorrowDefinitionOrdinals(out lookup,out count);
         public Dictionary<PartCategory, string> Recipe(string model) => Reader.Recipe(model);
         public VehicleSpec Spec(string id) => Reader.Spec(id);
         public BuildResolution Resolve(string id, IDictionary<PartCategory, string> installed, Tune adjustments = null)

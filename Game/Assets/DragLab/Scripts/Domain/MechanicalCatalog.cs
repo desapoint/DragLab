@@ -136,6 +136,33 @@ namespace DragLab.Domain.Mechanics
             // Value-only consumers should not pay the first-reference/group scan used by
             // product projections. Keep the same borrowed index and private repair path.
             internal PartDefinition FindDefinitionValue(string id)=>LookupDefinition(id,out _);
+
+            // The caller may use index positions for membership only during this
+            // lookup scope. Any unproven entry must use normal lookup and repair.
+            internal bool TryGetIndexedDefinitionCount(out int count)
+            {
+                Check();
+                Initialize();
+                count=startingParts.Count;
+                if(startsAuthoring||count!=startingPartsCount||
+                    (shadow==null&&(startingIndex==null||startingCount!=count))) return false;
+                // Borrowing replaces the first non-null lookup, including its
+                // private choice of index for further reads in the same scope.
+                shadow ??= startingIndex;
+                return true;
+            }
+
+            internal bool TryGetIndexedDefinitionPosition(string id,out int position)
+            {
+                position=-1;
+                var index=shadow;
+                if(id==null||!index.TryGetValue(id,out var part)||part.position<0||part.position>=startingPartsCount||
+                    part.position>=startingParts.Count||
+                    !ReferenceEquals(startingParts[part.position],part.value)||part.value.id!=id) return false;
+                position=part.position;
+                return true;
+            }
+
             PartDefinition LookupDefinition(string id,out bool found)
             {
                 Check();
