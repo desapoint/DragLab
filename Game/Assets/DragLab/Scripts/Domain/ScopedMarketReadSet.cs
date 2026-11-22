@@ -134,9 +134,25 @@ namespace DragLab.Domain.Mechanics
         }
 
         internal ScopedSupplyLedger OpenDefaultLedger(bool includeReserved = false)
+            => OpenLedger(includeReserved, null);
+
+        internal ScopedSupplyLedger OpenTotalLedger(CartQueryInput input, bool includeReserved)
+        {
+            var directAliases = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < input.Count; i++)
+            {
+                var line = input.RowAt(i);
+                if (!line.IsNull && line.DefinitionId != null &&
+                    (line.Action == CartAction.NewSet || line.Action == CartAction.NewUnits))
+                    directAliases.Add(line.DefinitionId);
+            }
+            return OpenLedger(includeReserved, directAliases);
+        }
+
+        ScopedSupplyLedger OpenLedger(bool includeReserved, HashSet<string> directAliases)
         {
             Check();
-            var ledger = new ScopedSupplyLedger(this, owner, includeReserved);
+            var ledger = new ScopedSupplyLedger(this, owner, includeReserved, directAliases);
             ledgers.Add(ledger);
             return ledger;
         }
@@ -321,12 +337,15 @@ namespace DragLab.Domain.Mechanics
         PlayerProfile owner;
         readonly Dictionary<string, NewPartStock> stocks = new Dictionary<string, NewPartStock>(StringComparer.Ordinal);
         readonly Dictionary<int, int> remaining = new Dictionary<int, int>();
+        readonly HashSet<string> directAliases;
         Dictionary<int,List<ProductStock>> products;
         readonly struct ProductStock{internal readonly NewPartStock Stock;internal readonly PartProductValue Product;internal ProductStock(NewPartStock stock,PartProductValue product){Stock=stock;Product=product;}}
 
-        internal ScopedSupplyLedger(ScopedMarketReadSet scope, PlayerProfile profile, bool includeReserved)
+        internal ScopedSupplyLedger(ScopedMarketReadSet scope, PlayerProfile profile, bool includeReserved,
+            HashSet<string> directAliases)
         {
             parent = scope; owner = profile;
+            this.directAliases = directAliases;
             bool reserved = CartReservations.Active(profile);
             foreach (var stock in profile.inventory.market.parts)
             {
@@ -340,7 +359,10 @@ namespace DragLab.Domain.Mechanics
                     var heldNow = Held(definition, true);
                     remaining[group] = Math.Max(0, initialUnits - heldNow) + (includeReserved ? Held(definition) : 0);
                 }
-                foreach (string id in stock.definitions) stocks[id] = stock;
+                // Preserve the whole ordered shelf scan and the dictionary's
+                // null-key failure, even for rows Total does not price.
+                foreach (string id in stock.definitions)
+                    if (directAliases == null || id == null || directAliases.Contains(id)) stocks[id] = stock;
             }
         }
 
@@ -385,6 +407,16 @@ namespace DragLab.Domain.Mechanics
         {
             Check();
             if (stocks.TryGetValue(request.id, out var stock)) return stock==null?StockResolution.Missing:Resolve(stock);
+            if (directAliases != null && !directAliases.Contains(request.id))
+            {
+                foreach (var row in owner.inventory.market.parts)
+                    if (row.definitions.Contains(request.id)) stock = row;
+                if (stock != null)
+                {
+                    stocks[request.id] = stock;
+                    return Resolve(stock);
+                }
+            }
             using var measure=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.LedgerStockFallback);
             if (products == null)
             {

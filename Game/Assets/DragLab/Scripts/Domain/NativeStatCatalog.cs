@@ -52,9 +52,16 @@ namespace DragLab.Domain
         {
             if(proposed==null)return false;
             if(Text!=null)return !string.Equals(Text(current),Text(proposed),StringComparison.Ordinal);
-            var a=Number(current);var b=Number(proposed);
-            return a.HasValue!=b.HasValue||a.HasValue&&Math.Abs(a.Value-b.Value)>=.00001;
+            return NumericDiffers(Number(current),Number(proposed));
         }
+        internal bool Differs(NativeStatsSnapshot current, NativeStatsSnapshot proposed,
+            double? currentNumber, double? proposedNumber)
+        {
+            if (proposed == null) return false;
+            return Text != null ? Differs(current, proposed) : NumericDiffers(currentNumber, proposedNumber);
+        }
+        static bool NumericDiffers(double? current, double? proposed)
+            => current.HasValue != proposed.HasValue || current.HasValue && Math.Abs(current.Value - proposed.Value) >= .00001;
         internal double Convert(double value,UnitPreferences units)=>NativeStatFormatting.Convert(Unit,value,units);
         internal string UnitLabel(UnitPreferences units)=>NativeStatFormatting.UnitLabel(Unit,units);
         internal string Value(NativeStatsSnapshot snapshot,UnitPreferences units)

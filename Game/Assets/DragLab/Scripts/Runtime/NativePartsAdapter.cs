@@ -19,18 +19,20 @@ namespace DragLab.Runtime
 
         CartQueryResult EvaluateCartQuery(string carId, CartQueryInput input, CartQueryPurpose purpose,
             CartQueryOutputRequest output, bool validateBlocks, bool includeOwnerReservation,
-            CartInspectionMemo inspectionMemo = null)
+            CartInspectionMemo inspectionMemo = null, bool useSparseTotalLedger = false)
         {
             var result = OrderedCartQueryProjection.Evaluate(profile, carId, input, CartReservationsForQuery(profile),
                 purpose, output, PricingPolicy, CartQueryClock(), validateBlocks, includeOwnerReservation,
-                includeReadProvenance: false, trustTypedVehicleListingsProof: true, inspectionMemo: inspectionMemo);
+                includeReadProvenance: false, trustTypedVehicleListingsProof: true, inspectionMemo: inspectionMemo,
+                useSparseTotalLedger: useSparseTotalLedger);
             if (result.RequestError != null) throw new InvalidOperationException(result.RequestError.ErrorMessage);
             return result;
         }
 
-        internal CartQueryTotalResult QueryCartTotal(string carId, CartQueryInput input, bool includeOwnerReservation = false)
+        internal CartQueryTotalResult QueryCartTotal(string carId, CartQueryInput input,
+            bool includeOwnerReservation = false, bool useSparseTotalLedger = false)
             => EvaluateCartQuery(carId, input, CartQueryPurpose.TotalOnly, CartQueryOutputRequest.None, true,
-                includeOwnerReservation).TotalResult;
+                includeOwnerReservation, useSparseTotalLedger: useSparseTotalLedger).TotalResult;
 
         internal CartQueryPhysicalResult QueryCartPhysical(string carId, CartQueryInput input, CartQueryOutputRequest output,
             CartInspectionMemo inspectionMemo = null)

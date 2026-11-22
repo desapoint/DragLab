@@ -146,10 +146,13 @@ namespace DragLab.Domain
             double? proposedNumber = numeric && proposed != null ? definition.Number(proposed) : null;
             string currentText = !numeric ? definition.Text(current) : null;
             string proposedText = !numeric && proposed != null && definition.Text != null ? definition.Text(proposed) : null;
-            string information = definition.InfoExplanation(current, proposed);
+            string information = numeric
+                ? NativeStatHelp.Explain(definition, current, proposed, currentNumber, proposedNumber)
+                : definition.InfoExplanation(current, proposed);
             return new InspectionStatRow(definition.Id, definition.Label, numeric, currentNumber, proposedNumber,
                 currentText, proposedText, definition.Minimum, definition.Maximum, definition.BenefitDirection,
-                definition.Unit, definition.Format, information, proposed != null && definition.Differs(current, proposed));
+                definition.Unit, definition.Format, information,
+                definition.Differs(current, proposed, currentNumber, proposedNumber));
         }
     }
 

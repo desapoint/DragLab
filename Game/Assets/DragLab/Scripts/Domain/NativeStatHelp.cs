@@ -143,9 +143,25 @@ namespace DragLab.Domain
         {
             var directions=Find(definition.Id);
             if(directions==null)return definition.Explanation(current); // Unrecognized extension retains its authored help.
-            string text="More: "+directions.More+"\n\nLess: "+directions.Less;
+            string text=DescribeRange(directions);
             if(proposed==null)return text;
-            var a=definition.Number(current);var b=definition.Number(proposed);string drawback;
+            return DescribeComparison(text,directions,definition.Number(current),definition.Number(proposed));
+        }
+
+        internal static string Explain(NativeStatDefinition definition, NativeStatsSnapshot current,
+            NativeStatsSnapshot proposed, double? currentNumber, double? proposedNumber)
+        {
+            var directions = Find(definition.Id);
+            if (directions == null) return definition.Explanation(current);
+            string text = DescribeRange(directions);
+            return proposed == null ? text : DescribeComparison(text, directions, currentNumber, proposedNumber);
+        }
+
+        static string DescribeRange(Directions directions) => "More: " + directions.More + "\n\nLess: " + directions.Less;
+
+        static string DescribeComparison(string text, Directions directions, double? a, double? b)
+        {
+            string drawback;
             if(!a.HasValue||!b.HasValue)drawback="This value is unavailable on one or both builds, so a higher/lower effect cannot be established. Check fitted hardware and completed test results.";
             else if(Math.Abs(b.Value-a.Value)<.00001)drawback="This stat is unchanged. It adds no new drawback to this comparison; other changed stats can still matter.";
             else {

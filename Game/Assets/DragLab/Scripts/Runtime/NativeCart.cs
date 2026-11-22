@@ -216,7 +216,7 @@ namespace DragLab.Runtime
         {
             CartQueryTotalResult total;
             using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.Total))
-                total=lines.Count==0?null:game.QueryCartTotal(car.instanceId,input);
+                total=lines.Count==0?null:game.QueryCartTotal(car.instanceId,input,useSparseTotalLedger:true);
             using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.FeeAndRowPrices))
             {
                 CartQueryFeeResult fallbackFee=null;

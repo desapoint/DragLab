@@ -152,6 +152,7 @@ namespace DragLab.Runtime
             var changedTune=car.tune.Copy();changedTune.finalDrive*=1.13f;
             var proposedBuild=InspectionBuild.Capture(profile,car,changedTune);
             var proposed=CarInspection.CalculatePrepared(proposedBuild,CarInspection.PrepareCar(proposedBuild),false);
+            CheckPreEvaluatedStatNumbers(trace, new NativeStatsSnapshot(current), new NativeStatsSnapshot(proposed));
             var unit=new UnitPreferences();
             var all=InspectionStatViews.All;
             var categories=new[]{PartCategory.Tires,PartCategory.Wheels,PartCategory.Gearbox,PartCategory.Exhaust,PartCategory.Induction};
@@ -254,6 +255,33 @@ namespace DragLab.Runtime
             if(current.curve.Count>1)current.curve.RemoveAt(current.curve.Count-1);
             var shortenedAxis=CartInspectionSnapshot.Capture(current);
             trace.Assert(shortenedAxis.RedlineRpm==redline&&shortenedAxis.Curve.Last().rpm<shortenedAxis.RedlineRpm,"dyno owns resolved redline independently of its last sampled curve RPM");
+        }
+
+        static void CheckPreEvaluatedStatNumbers(StatTrace trace, NativeStatsSnapshot current, NativeStatsSnapshot proposed)
+        {
+            var cases = new (double? Current, double? Proposed)[]
+            {
+                (null, null), (null, 0), (0, null), (0, -0.0), (0, .000009), (0, .00001),
+                (0, 1), (1, 0), (double.NaN, 0), (double.PositiveInfinity, double.PositiveInfinity),
+                (double.PositiveInfinity, double.NegativeInfinity)
+            };
+            var definition = new NativeStatDefinition { Id = "centerratiomin" };
+            foreach (var pair in cases)
+            {
+                definition.Number = snapshot => ReferenceEquals(snapshot, current) ? pair.Current : pair.Proposed;
+                string originalHelp = definition.InfoExplanation(current, proposed);
+                bool originalDifference = definition.Differs(current, proposed);
+                definition.Number = _ => throw new InvalidOperationException("Typed stat values must be reused.");
+                trace.Assert(originalHelp == NativeStatHelp.Explain(definition, current, proposed, pair.Current, pair.Proposed) &&
+                    originalDifference == definition.Differs(current, proposed, pair.Current, pair.Proposed),
+                    "typed help and difference reuse numbers without changing rules / " + pair);
+            }
+            definition.Id = "test:authored-detail";
+            definition.Detail = _ => "Extension help";
+            definition.Text = snapshot => ReferenceEquals(snapshot, current) ? "Before" : "After";
+            trace.Assert(NativeStatHelp.Explain(definition, current, proposed, 1, 1) == "Extension help" &&
+                definition.Differs(current, proposed, 1, 1) && !definition.Differs(current, null, 1, null),
+                "typed values keep authored detail, text comparison precedence and absent proposed behavior");
         }
 
         static void CompareGroupTrees(StatTrace trace,IEnumerable<InspectionStatGroup> actual,IEnumerable<FrozenStatGroup> expected,string path,UnitPreferences units,FrozenStatsSnapshot current,FrozenStatsSnapshot proposed)

@@ -3353,6 +3353,8 @@ namespace DragLab.Runtime
             L1DQueryLedgerConstructorFailure(trace, "reached-null-market-row", source,
                 profile => profile.inventory.market.parts = new System.Collections.Generic.List<NewPartStock>
                     { profile.inventory.market.parts[0], null });
+            L1DQueryLedgerConstructorFailure(trace, "unrelated-null-stock-alias", source,
+                profile => profile.inventory.market.parts.Last().definitions.Add(null));
 
             var empty = CartPreviewLiteralTestClone.Copy(source);
             empty.inventory.market.parts = new System.Collections.Generic.List<NewPartStock>();
@@ -3404,6 +3406,15 @@ namespace DragLab.Runtime
             if (productEquivalent && omittedActualAlias)
                 L1DQueryLedgerParityCase(trace, "equivalent-unstocked-product-alias", equivalentUnstocked,
                     requestIds.Concat(new[] { equivalentUnstockedId, firstId }).ToArray(), false, false);
+
+            var duplicateAlias = CartPreviewLiteralTestClone.Copy(source);
+            duplicateAlias.inventory.market.parts.Add(new NewPartStock
+            {
+                definitions = new List<string> { firstId }, units = firstRow.units + 1,
+                initialUnits = firstRow.units + 1, deliveryPercent = 10
+            });
+            L1DQueryLedgerParityCase(trace, "last-direct-alias-wins-in-scan-order", duplicateAlias,
+                new[] { firstId, firstId }, false, false);
 
             var reordered = CartPreviewLiteralTestClone.Copy(equivalentUnstocked);
             reordered.inventory.market.parts.Reverse();
@@ -3457,19 +3468,22 @@ namespace DragLab.Runtime
             string catalogIndexBefore = C0CatalogIndexSnapshot(candidate.catalog);
             object[] graphBefore = L1DCollectSourceObjectGraphReferences(candidate).ToArray();
             Exception expected = L1DQueryLedgerCaptureError(() => new LegacyScopedSupplyReference.Ledger(frozen, false));
-            Exception actual;
-            var scope = ScopedMarketReadSet.OpenBorrowed(candidate);
-            try { actual = L1DQueryLedgerCaptureError(() => scope.OpenDefaultLedger(false)); }
-            finally { scope.Dispose(); }
-            bool same = expected != null && actual != null && expected.GetType() == actual.GetType() &&
-                expected.Message == actual.Message && (expected as ArgumentException)?.ParamName ==
-                (actual as ArgumentException)?.ParamName;
+            bool SameError(Exception actual) => expected != null && actual != null &&
+                expected.GetType() == actual.GetType() && expected.Message == actual.Message &&
+                (expected as ArgumentException)?.ParamName == (actual as ArgumentException)?.ParamName;
+            Exception actual, sparse;
+            using (var scope = ScopedMarketReadSet.OpenBorrowed(candidate))
+                actual = L1DQueryLedgerCaptureError(() => scope.OpenDefaultLedger(false));
+            using (var scope = ScopedMarketReadSet.OpenBorrowed(candidate))
+                sparse = L1DQueryLedgerCaptureError(() => scope.OpenTotalLedger(
+                    CartQueryInput.Capture(Array.Empty<PartCartLine>()), false));
             bool sourceStable = sourceBefore == SourceSnapshot(candidate) && catalogBefore == CatalogSnapshot(candidate) &&
                 marketIndexBefore == C0MarketIndexSnapshot(candidate) &&
                 catalogIndexBefore == C0CatalogIndexSnapshot(candidate.catalog) &&
                 C0SameReferences(graphBefore, L1DCollectSourceObjectGraphReferences(candidate).ToArray());
-            trace.Assert(same && sourceStable, label + " / scoped and frozen ledger constructors preserve exact reached error and source/index/reference graph / legacy=" +
-                C0Error(expected) + ";scoped=" + C0Error(actual));
+            trace.Assert(SameError(actual) && SameError(sparse) && sourceStable,
+                label + " / both ledger constructors preserve the exact reached error and source/index/reference graph / legacy=" +
+                C0Error(expected) + ";scoped=" + C0Error(actual) + ";sparse=" + C0Error(sparse));
         }
 
         static Exception L1DQueryLedgerCaptureError(Action action)
@@ -3513,10 +3527,13 @@ namespace DragLab.Runtime
             string marketIndexBefore = C0MarketIndexSnapshot(candidate);
             string catalogIndexBefore = C0CatalogIndexSnapshot(candidate.catalog);
             object[] graphBefore = L1DCollectSourceObjectGraphReferences(candidate).ToArray();
-            bool parity = true;
-            using (var scope = ScopedMarketReadSet.OpenBorrowed(candidate))
+            var input = CartQueryInput.Capture(requestIds.Select(id => new PartCartLine
+                { action = CartAction.NewSet, definitionId = id }));
+            foreach (bool sparse in new[] { false, true })
             {
-                var actual = scope.OpenDefaultLedger(includeReserved);
+                bool parity = true;
+                using var scope = ScopedMarketReadSet.OpenBorrowed(candidate);
+                var actual = sparse ? scope.OpenTotalLedger(input, includeReserved) : scope.OpenDefaultLedger(includeReserved);
                 var expected = new LegacyScopedSupplyReference.Ledger(frozen, includeReserved);
                 foreach (var request in definitions)
                 {
@@ -3526,13 +3543,15 @@ namespace DragLab.Runtime
                     parity &= L1DQueryLedgerValuesMatch(actual, expected, actualDefinition, expectedDefinition,
                         1, Math.Max(0, actualDefinition.price), 1);
                 }
+                bool sourceStable = sourceBefore == SourceSnapshot(candidate) && catalogBefore == CatalogSnapshot(candidate) &&
+                    marketIndexBefore == C0MarketIndexSnapshot(candidate) &&
+                    catalogIndexBefore == C0CatalogIndexSnapshot(candidate.catalog) &&
+                    C0SameReferences(graphBefore, L1DCollectSourceObjectGraphReferences(candidate).ToArray());
+                trace.Assert(parity && sourceStable, label + " / " + (sparse ? "sparse" : "default") +
+                    " ledger initialization, aliases, sequential take, held totals and source/index/reference purity match frozen L1B / rows=" +
+                    baseline.inventory.market.parts.Count + ";includeReserved=" + includeReserved + ";requests=" +
+                    string.Join(",", requestIds) + ";sourceStable=" + sourceStable);
             }
-            bool sourceStable = sourceBefore == SourceSnapshot(candidate) && catalogBefore == CatalogSnapshot(candidate) &&
-                marketIndexBefore == C0MarketIndexSnapshot(candidate) &&
-                catalogIndexBefore == C0CatalogIndexSnapshot(candidate.catalog) &&
-                C0SameReferences(graphBefore, L1DCollectSourceObjectGraphReferences(candidate).ToArray());
-            trace.Assert(parity && sourceStable, label + " / default-ledger initialization, aliases, sequential take, held totals and source/index/reference purity match frozen L1B / rows=" +
-                baseline.inventory.market.parts.Count + ";includeReserved=" + includeReserved + ";requests=" + string.Join(",", requestIds) + ";sourceStable=" + sourceStable);
         }
 
         static bool L1DQueryLedgerValuesMatch(ScopedMarketReadSet.ScopedSupplyLedger actual, LegacyScopedSupplyReference.Ledger expected,
@@ -3636,6 +3655,13 @@ namespace DragLab.Runtime
             trace.Assert(activeHold, "reservation override fixture has an actual active held supply row");
             if (definition == null || !activeHold) { trace.Add("OPEN|borrowed-market-reservation-seam|actual authored active hold unavailable"); return; }
 
+            L1DQuerySparseTotalParity(trace, "sparse quote with active local supply reservation", source, carId, line, success: true);
+            var unrelated = source.inventory.market.parts.Last(row => !row.definitions.Contains(line.definitionId));
+            string unrelatedAlias = unrelated.definitions[0];
+            unrelated.definitions[0] = null;
+            try { L1DQuerySparseTotalParity(trace, "malformed unrequested alias precedes cart rows", source, carId, line, success: false); }
+            finally { unrelated.definitions[0] = unrelatedAlias; }
+
             foreach (bool ownerFlag in new[] { false, true })
             {
                 source.inventory.usingCartReservation = ownerFlag;
@@ -3676,6 +3702,31 @@ namespace DragLab.Runtime
                         cashReadUsesOnlySentinel + "|borrowedReaderAlive=" + borrowedReaderSurvived);
                 }
             }
+        }
+
+        static void L1DQuerySparseTotalParity(Trace trace, string label, PlayerProfile source, string carId,
+            PartCartLine line, bool success)
+        {
+            var input = CartQueryInput.Capture(new[] { line });
+            var reservations = L1DQueryEmptyReservations();
+            var policy = ValuationPolicy.Defaults();
+            var clock = new CartQueryClockInput(CartPreviewCharacterizationFixtures.FixedNowTicks);
+            var before = SourceSnapshot(source);
+            var stockBefore = C0MarketIndexSnapshot(source);
+            var full = L1DQueryInvoke(source, carId, input, reservations, CartQueryPurpose.TotalOnly,
+                CartQueryOutputRequest.None, policy, clock, true, false, trace, label + " / full",
+                includeReadProvenance: false)?.TotalResult;
+            var sparse = L1DQueryInvoke(source, carId, input, reservations, CartQueryPurpose.TotalOnly,
+                CartQueryOutputRequest.None, policy, clock, true, false, trace, label + " / sparse",
+                includeReadProvenance: false, useSparseTotalLedger: true)?.TotalResult;
+            trace.Assert(full?.Success == success && sparse?.Success == success &&
+                full.ErrorStage == sparse.ErrorStage && full.ErrorIndex == sparse.ErrorIndex &&
+                full.ErrorType == sparse.ErrorType && full.ErrorMessage == sparse.ErrorMessage &&
+                full.ErrorParameterName == sparse.ErrorParameterName &&
+                L1DPresentationValuesEqual(full, sparse) &&
+                (success ? full.PurchaseRows.Length > 0 : full.ErrorStage == CartQueryErrorStage.TotalSetup) &&
+                before == SourceSnapshot(source) && stockBefore == C0MarketIndexSnapshot(source),
+                label + " / exact pricing, supply or first error and owner/index purity");
         }
 
         static void L1DRunReservationScopeCase(Trace trace, PlayerProfile baseline, string carId, PartCartLine line,
@@ -4155,11 +4206,12 @@ namespace DragLab.Runtime
         static CartQueryResult L1DQueryInvoke(PlayerProfile owner, string carId, CartQueryInput input,
             ReservedBuildContext reservations, CartQueryPurpose purpose, CartQueryOutputRequest output,
             ValuationPolicy policy, CartQueryClockInput clock, bool validateBlocks, bool includeOwnerReservation,
-            Trace trace, string label, bool includeReadProvenance = true)
+            Trace trace, string label, bool includeReadProvenance = true, bool useSparseTotalLedger = false)
         {
             var randomBefore = UnityEngine.Random.state;
             var call = CartQueryReferenceInvoke(() => OrderedCartQueryProjection.Evaluate(owner, carId, input,
-                reservations, purpose, output, policy, clock, validateBlocks, includeOwnerReservation, includeReadProvenance));
+                reservations, purpose, output, policy, clock, validateBlocks, includeOwnerReservation, includeReadProvenance,
+                useSparseTotalLedger: useSparseTotalLedger));
             trace.Assert(call.Error == null, label + " / query returns typed result rather than throwing / " +
                 (call.Error == null ? "none" : C0Error(call.Error)));
             trace.Assert(call.JsonCalls == 0 && call.Identities != null && call.Identities.Closed &&

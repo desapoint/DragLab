@@ -50,7 +50,7 @@ namespace DragLab.Domain.Mechanics
             ReservedBuildContext reservations, CartQueryPurpose purpose, CartQueryOutputRequest output,
             ValuationPolicy policy, CartQueryClockInput clock, bool validateBlocks, bool includeOwnerReservation,
             bool includeReadProvenance = true, bool trustTypedVehicleListingsProof = false,
-            CartInspectionMemo inspectionMemo = null)
+            CartInspectionMemo inspectionMemo = null, bool useSparseTotalLedger = false)
         {
             var requestError = ValidateRequest(input, reservations, purpose, output, validateBlocks,
                 includeOwnerReservation);
@@ -63,7 +63,7 @@ namespace DragLab.Domain.Mechanics
                 {
                     case CartQueryPurpose.TotalOnly:
                         return new CartQueryResult(purpose, totalResult: EvaluateTotal(scope, carId, input,
-                            reservations, policy, clock, validateBlocks, includeOwnerReservation));
+                            reservations, policy, clock, validateBlocks, includeOwnerReservation, useSparseTotalLedger));
                     case CartQueryPurpose.FeeOnly:
                         return new CartQueryResult(purpose, feeResult: EvaluateFee(scope, carId, input));
                     case CartQueryPurpose.PhysicalOnly:
@@ -85,7 +85,8 @@ namespace DragLab.Domain.Mechanics
 
         internal static CartQueryTotalResult EvaluateTotal(CartQueryOperationScope scope, string carId,
             CartQueryInput input, ReservedBuildContext reservations, ValuationPolicy suppliedPolicy,
-            CartQueryClockInput clock, bool validateBlocks, bool includeOwnerReservation)
+            CartQueryClockInput clock, bool validateBlocks, bool includeOwnerReservation,
+            bool useSparseTotalLedger = false)
         {
             CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.Total);
             var stage = CartQueryErrorStage.TotalSetup;
@@ -142,7 +143,8 @@ namespace DragLab.Domain.Mechanics
                     ScopedMarketReadSet.ScopedSupplyLedger ledger;
                     using (CartQueryWorkTiming.Measure(QueryPhase.TotalMarketSetup))
                     {
-                        ledger = market.OpenDefaultLedger(useReserved);
+                        ledger = useSparseTotalLedger ? market.OpenTotalLedger(input, useReserved) :
+                            market.OpenDefaultLedger(useReserved);
                         scope.PinCatalog(fence);
                         fence.PinMarket(owner);
                     }
