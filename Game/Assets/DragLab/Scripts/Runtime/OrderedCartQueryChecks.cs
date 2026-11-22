@@ -62,6 +62,9 @@ namespace DragLab.Runtime
                     L1DQueryPhase(trace, "concrete fitted-state inspection");
                     L1DQueryConcreteFittedStateChecks(trace);
                     L1DQueryPhaseComplete(trace, "concrete fitted-state inspection");
+                    L1DQueryPhase(trace, "native Cart presentation parity");
+                    L1DQueryPresentationChecks(trace);
+                    L1DQueryPhaseComplete(trace, "native Cart presentation parity");
                     L1DQueryPhase(trace, "independent mode failures and operation order");
                     L1DQueryCombinedIsolationChecks(trace);
                     L1DQueryBranchLaziness(trace);
@@ -101,6 +104,8 @@ namespace DragLab.Runtime
                         () => { L1DQueryCombinedIsolationChecks(trace); L1DQueryBranchLaziness(trace); });
                     L1DQueryRunSelectedPhase(trace, selectedPhases, "physical", "physical Current/Proposed output diagnostics",
                         () => L1DQueryFourPurposeMatrix(trace, physicalOnly: true));
+                    L1DQueryRunSelectedPhase(trace, selectedPhases, "presentation", "native Cart presentation parity",
+                        () => L1DQueryPresentationChecks(trace));
                     L1DQueryRunSelectedPhase(trace, selectedPhases, "business", "inactive reservation and business-context matrices", () =>
                     { L1DQueryInactiveReservationChecks(trace); L1DQueryBusinessContextMatrix(trace); });
                     L1DQueryRunSelectedPhase(trace, selectedPhases, "scope", "sale validation and reservation working-set seams", () =>
@@ -146,7 +151,7 @@ namespace DragLab.Runtime
 
         static HashSet<string> OrderedCartQuerySelectedPhases()
         {
-            string[] allowed = { "guards", "input", "clock", "vectors", "historic", "fitted", "isolation", "physical", "business", "scope", "tire", "proof", "fresh", "source", "perf", "legacy" };
+            string[] allowed = { "guards", "input", "clock", "vectors", "historic", "fitted", "isolation", "physical", "presentation", "business", "scope", "tire", "proof", "fresh", "source", "perf", "legacy" };
             string[] args = Environment.GetCommandLineArgs();
             int flagIndex = -1;
             for (int i = 0; i < args.Length; i++)
@@ -1244,6 +1249,176 @@ namespace DragLab.Runtime
                 trace.Assert(disabled.SequenceEqual(new[] { CartQueryCheckOperation.Total }),
                     "disabled block validation never resolves a readiness check");
             }
+        }
+
+        static void L1DQueryPresentationChecks(Trace trace)
+        {
+            CartPreviewCharacterizationFixtures.CreateNormalized(out var owner, out string carId, 20261118u);
+            var car = owner.SelectedCar;
+            var definition = FindOffer(owner, car, PartCategory.HeadIntake, false);
+            trace.Assert(definition != null, "presentation fixture uses an actual stocked compatible part");
+            if (definition == null) return;
+
+            string looseId = PartOperations.Buy(owner, owner.catalog, carId, definition.id, false);
+            var fitted = WpmInstalledPart(owner, car, PartCategory.HeadIntake);
+            fitted.condition.leakSeverity = .12;
+            var pistons = WpmInstalledPart(owner, car, PartCategory.Pistons);
+            var pistonDefinition = owner.catalog.Find(pistons.definitionId);
+            string pistonRole = InventoryUnits.Roles(owner, car, pistonDefinition).First();
+            string pistonPosition = InventoryUnits.Positions(owner, car, pistonDefinition.id, pistonRole).First();
+            pistons.condition.elements[0].health = .82f;
+            var purchase = new PartCartLine { action = CartAction.NewSet, definitionId = definition.id, install = true };
+            var unit = new PartCartLine { action = CartAction.NewUnits, definitionId = pistonDefinition.id, install = true,
+                role = pistonRole, positions = new List<string> { pistonPosition } };
+            var move = new PartCartLine { action = CartAction.Move, assetId = looseId,
+                destination = InventoryKind.Car, destinationId = carId };
+            var invalid = new PartCartLine { action = (CartAction)int.MaxValue, assetId = "missing/native-cart" };
+            var policy = ValuationPolicy.Defaults();
+            var clock = new CartQueryClockInput(CartPreviewCharacterizationFixtures.FixedNowTicks);
+            var reservations = L1DQueryEmptyReservations();
+
+            (CartQueryPhysicalResult Full, CartQueryPhysicalResult Compact) Evaluate(string label, IEnumerable<PartCartLine> rows,
+                bool compare = true, bool current = true, string target = null)
+            {
+                var input = CartQueryInput.Capture(rows);
+                var observed = new CartQueryPhysicalResult[2];
+                var operations = new CartQueryCheckOperation[2][];
+                for (int i = 0; i < observed.Length; i++)
+                {
+                    bool compact = i != 0;
+                    var output = new CartQueryOutputRequest(new[] { target ?? carId }, includeCurrent: current,
+                        includeProposed: compare, includeHealthyCurrent: compare && current,
+                        stats: compare && current ? new InspectionStatRequest(InspectionStatViews.PartSummary |
+                            InspectionStatViews.PartSpecific | InspectionStatViews.PartEffects) : null,
+                        inferStatCategories: compare && current, reuseCurrentForEmptyPlan: compare && current,
+                        presentationOnly: compact);
+                    operations[i] = L1DRecordCandidateOperations(() =>
+                        observed[i] = L1DQueryInvoke(owner, carId, input, reservations, CartQueryPurpose.PhysicalOnly,
+                            output, policy, clock, false, false, trace, label + (compact ? "/compact" : "/full"),
+                            includeReadProvenance: false)?.PhysicalResult);
+                }
+                trace.Assert(operations[0].SequenceEqual(operations[1]), label + " / runs the same physical operations in order");
+                return (observed[0], observed[1]);
+            }
+
+            CartQueryPhysicalResult Compare(string label, PartCartLine[] rows, bool compare = true)
+            {
+                var (full, compact) = Evaluate(label, rows, compare);
+                trace.Assert(full?.Success == true && compact?.Success == true &&
+                    full.ApplyResult?.Succeeded == true && compact.ApplyResult == null,
+                    label + " / successful compact output omits the Apply graph / " + L1DDescribeMode(compact));
+                trace.Assert(L1DPresentationPreviewsMatch(full?.Current, compact?.Current) &&
+                    L1DPresentationPreviewsMatch(full?.Proposed, compact?.Proposed) &&
+                    (compare
+                        ? L1DPresentationValuesEqual(full?.HealthyCurrent?.SingleOrDefault()?.Inspection,
+                            compact?.HealthyCurrent?.SingleOrDefault()?.Inspection) &&
+                            compact?.HealthyCurrent?.SingleOrDefault()?.TargetCarId == carId
+                        : full?.HealthyCurrent == null && compact?.HealthyCurrent == null) &&
+                    compact?.HealthyProposed == null,
+                    label + " / fitted payload is omitted and dyno curves, warnings and identity match");
+                trace.Assert(L1DPresentationValuesEqual(full?.Stats, compact?.Stats) &&
+                    (compare ? compact?.Stats?.SingleOrDefault()?.HasProposed == true : compact?.Stats == null),
+                    label + " / comparison stat sections, ordered groups, rows and explanations match");
+                return full;
+            }
+
+            void Reject(string label, IEnumerable<PartCartLine> rows, CartQueryErrorStage stage, int index,
+                string message, bool current = true, string target = null, string parameter = null)
+            {
+                var (full, compact) = Evaluate(label, rows, current: current, target: target);
+                trace.Assert(full?.Success == false && compact?.Success == false &&
+                    compact.ErrorStage == stage && full.ErrorStage == stage &&
+                    compact.ErrorIndex == index && full.ErrorIndex == index &&
+                    compact.ErrorType == full.ErrorType && compact.ErrorMessage == message &&
+                    full.ErrorMessage == message && compact.ErrorParameterName == parameter &&
+                    full.ErrorParameterName == parameter &&
+                    compact.Current == null && compact.Proposed == null && compact.HealthyCurrent == null &&
+                    compact.HealthyProposed == null && compact.Stats == null,
+                    label + " / exact first error and no partial output / " + L1DDescribeMode(compact));
+            }
+
+            var before = SourceSnapshot(owner);
+            var bought = Compare("presentation/installed new set", new[] { purchase });
+            trace.Assert(bought?.Proposed?.SingleOrDefault()?.Build?.Components.Any(component =>
+                    component.Category == PartCategory.HeadIntake && component.DefinitionId == definition.id && component.Identity.IsVirtual) == true &&
+                bought.Current.Single().Inspection.Warnings.Any(warning => warning.Title == "HeadIntake leak") &&
+                bought.Proposed.Single().Inspection.Warnings.All(warning => warning.Title != "HeadIntake leak"),
+                "presentation fixture reaches a virtual installation and removes the fitted leak from the plan");
+            var moved = Compare("presentation/owned part moved onto the car", new[] { move });
+            trace.Assert(moved?.Proposed?.SingleOrDefault()?.Build?.Components.Any(component =>
+                    component.Category == PartCategory.HeadIntake && component.Identity == CartApplyIdentityRef.Existing(looseId)) == true,
+                "presentation move reaches the actual owned replacement identity");
+            var replaced = Compare("presentation/individual piston installation", new[] { unit });
+            trace.Assert(replaced?.ApplyResult?.Cars?.Any(snapshot => snapshot.InstanceId == CartApplyIdentityRef.Existing(carId)) == true,
+                "presentation fixture reaches affected-car bookkeeping for an individual install");
+            var empty = Compare("presentation/empty plan", Array.Empty<PartCartLine>());
+            trace.Assert(ReferenceEquals(empty?.Current?.SingleOrDefault(), empty?.Proposed?.SingleOrDefault()) &&
+                empty?.Current?.SingleOrDefault() != null, "empty plan reaches the shared Current and Proposed result");
+            Compare("presentation/Current-only fallback", Array.Empty<PartCartLine>(), compare: false);
+            Reject("presentation/row failure wins over proposed resolution", new[] { purchase, invalid },
+                CartQueryErrorStage.PhysicalRow, 1, "Used stock unavailable or invalid.", current: false, target: "missing/target");
+            Reject("presentation/proposed target failure", new[] { purchase },
+                CartQueryErrorStage.PhysicalResolve, -1, "Owned car no longer exists.", current: false, target: "missing/target");
+            const string enumeratorError = "presentation fixture stops on its second captured row";
+            Reject("presentation/captured enumerator failure",
+                new CartQueryCountingRows(new[] { purchase, move }, 1, enumeratorError),
+                CartQueryErrorStage.PhysicalRow, 1, enumeratorError);
+            trace.Assert(before == SourceSnapshot(owner), "full and compact previews leave owner, catalogue and market state untouched");
+
+            owner.parts.Add(null);
+            try { Compare("presentation/trailing malformed source row", Array.Empty<PartCartLine>(), compare: false); }
+            finally { owner.parts.RemoveAt(owner.parts.Count - 1); }
+
+            uint dealerSeed = 20261122u;
+            var dealerA = CartPreviewCharacterizationFixtures.AddUsedPart(owner, "presentation-duplicate/a", ref dealerSeed);
+            var dealerB = CartPreviewCharacterizationFixtures.AddUsedPart(owner, "presentation-duplicate/b", ref dealerSeed);
+            dealerB.part.instanceId = dealerA.part.instanceId;
+            var buyUsed = new PartCartLine { action = CartAction.BuyUsed, assetId = dealerA.Id, definitionId = dealerA.DefinitionId };
+            var (fullDuplicate, compactDuplicate) = Evaluate("presentation/duplicate changed identity", new[] { buyUsed, buyUsed });
+            trace.Assert(fullDuplicate?.Success == false && compactDuplicate?.Success == false &&
+                fullDuplicate.ErrorStage == CartQueryErrorStage.PhysicalResolve && fullDuplicate.ErrorIndex == -1 &&
+                fullDuplicate.ErrorType == typeof(ArgumentException).FullName &&
+                compactDuplicate.ErrorStage == fullDuplicate.ErrorStage && compactDuplicate.ErrorIndex == fullDuplicate.ErrorIndex &&
+                compactDuplicate.ErrorType == fullDuplicate.ErrorType && compactDuplicate.ErrorMessage == fullDuplicate.ErrorMessage &&
+                compactDuplicate.ErrorParameterName == fullDuplicate.ErrorParameterName && compactDuplicate.Proposed == null,
+                "presentation retains the exact duplicate changed identity error after proposed inspection");
+
+            pistons.condition.elements = Array.Empty<EngineElement>();
+            Reject("presentation/current fitted-state failure wins over row failure", new[] { invalid },
+                CartQueryErrorStage.PhysicalResolve, -1, "Inspection cannot initialize missing fitted Pistons members.");
+        }
+
+        static bool L1DPresentationPreviewsMatch(CartPhysicalPreview[] full, CartPhysicalPreview[] compact)
+        {
+            if (full == null || compact == null) return full == null && compact == null;
+            return full.Length == compact.Length && full.Length > 0 && full.Zip(compact, (a, b) =>
+                a != null && b != null && a.TargetCarId == b.TargetCarId && a.CarIdentity == b.CarIdentity &&
+                a.EngineIdentity == b.EngineIdentity && a.Build != null && b.Build == null &&
+                b.StartingFuel == null && b.StartingFluids == null && b.Inspection?.Curve?.Length > 0 &&
+                L1DPresentationValuesEqual(a.Inspection, b.Inspection)).All(value => value);
+        }
+
+        // The Unity-serialized canonical form skips readonly result fields. Compare
+        // the immutable data actually returned, including private owned arrays.
+        static bool L1DPresentationValuesEqual(object full, object compact)
+        {
+            if (ReferenceEquals(full, compact)) return true;
+            if (full == null || compact == null || full.GetType() != compact.GetType()) return false;
+            if (full is Array a && compact is Array b)
+            {
+                if (a.Length != b.Length) return false;
+                for (int i = 0; i < a.Length; i++)
+                    if (!L1DPresentationValuesEqual(a.GetValue(i), b.GetValue(i))) return false;
+                return true;
+            }
+            if (full is double x && compact is double y)
+                return BitConverter.DoubleToInt64Bits(x) == BitConverter.DoubleToInt64Bits(y);
+            var type = full.GetType();
+            if (type.IsPrimitive || type.IsEnum || full is string) return full.Equals(compact);
+            const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            return type.GetFields(fields).All(field =>
+                L1DPresentationValuesEqual(field.GetValue(full), field.GetValue(compact)));
         }
 
         static void L1DQueryConcreteFittedStateChecks(Trace trace)
@@ -3980,11 +4155,11 @@ namespace DragLab.Runtime
         static CartQueryResult L1DQueryInvoke(PlayerProfile owner, string carId, CartQueryInput input,
             ReservedBuildContext reservations, CartQueryPurpose purpose, CartQueryOutputRequest output,
             ValuationPolicy policy, CartQueryClockInput clock, bool validateBlocks, bool includeOwnerReservation,
-            Trace trace, string label)
+            Trace trace, string label, bool includeReadProvenance = true)
         {
             var randomBefore = UnityEngine.Random.state;
             var call = CartQueryReferenceInvoke(() => OrderedCartQueryProjection.Evaluate(owner, carId, input,
-                reservations, purpose, output, policy, clock, validateBlocks, includeOwnerReservation));
+                reservations, purpose, output, policy, clock, validateBlocks, includeOwnerReservation, includeReadProvenance));
             trace.Assert(call.Error == null, label + " / query returns typed result rather than throwing / " +
                 (call.Error == null ? "none" : C0Error(call.Error)));
             trace.Assert(call.JsonCalls == 0 && call.Identities != null && call.Identities.Closed &&

@@ -528,6 +528,7 @@ namespace DragLab.Domain.Mechanics
                 fence.PinValue("car", "instance-id", () => requestedCar.instanceId);
                 fence.PinValue("car", "vehicle-id", () => requestedCar.vehicleId);
                 state = scope.OpenState();
+                state.CaptureRowEffects = !output.PresentationOnly;
                 scope.PinCatalog(fence);
                 if (state.FindCarState(carId) == null)
                     throw new InvalidOperationException("Owned car no longer exists.");
@@ -566,7 +567,7 @@ namespace DragLab.Domain.Mechanics
                             current[targetIndex] = CapturePhysicalPreview(owner, state, target,
                                 catalog, output.RunUnassistedProbe, facts, out var inspection,
                                 desktop, DesktopInspectionSide.Current, scope, inspectionMemo, numberFormat,
-                                readChangedParts: () => null);
+                                readChangedParts: () => null, presentationOnly: output.PresentationOnly);
                             if (currentInspections != null) currentInspections[targetIndex] = inspection;
                         }
                         if (output.IncludeHealthyCurrent) healthyCurrent[targetIndex] = CaptureHealthyPreview(
@@ -579,18 +580,29 @@ namespace DragLab.Domain.Mechanics
 
                 stage = CartQueryErrorStage.PhysicalRow;
                 state.InitializePreviewCash(int.MaxValue / 2);
-                OrderedCartApplyResult applyResult;
+                OrderedCartApplyResult applyResult = null;
+                CartApplyPartSnapshot[] presentationPartMetadata = null;
                 try
                 {
                     using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalTransition))
                         OrderedCartApplyTransition.ApplyRows(state, carId, EnumerateRows(input), true, policy);
                     using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalSnapshot))
                     using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalApplySnapshot))
-                        applyResult = new OrderedCartApplyResult(true, state.HasCashRead, state.CashBeforeValue,
-                            state.CashAfterValue, state.CashDeltaValue, state.Effects,
-                            state.ChangedPartSnapshots(), state.ChangedEngineSnapshots(), state.ChangedUnitSnapshots(),
-                            state.ChangedDealerSnapshots(), state.ChangedCarSnapshots(), state.ChangedOwnerSnapshots(),
-                            state.SupplyDeltas(), state.IdentityMap());
+                    {
+                        if (output.PresentationOnly)
+                        {
+                            presentationPartMetadata = state.ChangedPartSnapshots(includeValues: false);
+                            state.PrepareAffectedBuildReads();
+                        }
+                        else
+                        {
+                            applyResult = new OrderedCartApplyResult(true, state.HasCashRead, state.CashBeforeValue,
+                                state.CashAfterValue, state.CashDeltaValue, state.Effects,
+                                state.ChangedPartSnapshots(), state.ChangedEngineSnapshots(), state.ChangedUnitSnapshots(),
+                                state.ChangedDealerSnapshots(), state.ChangedCarSnapshots(), state.ChangedOwnerSnapshots(),
+                                state.SupplyDeltas(), state.IdentityMap());
+                        }
+                    }
                 }
                 catch (Exception error)
                 {
@@ -605,7 +617,7 @@ namespace DragLab.Domain.Mechanics
                     state.SetUsingCartReservation(false);
                 }
 
-                if (!applyResult.Succeeded)
+                if (applyResult?.Succeeded == false)
                     return new CartQueryPhysicalResult(
                         new CartQueryFailure(CartQueryErrorStage.PhysicalRow, applyResult.ErrorType,
                             applyResult.ErrorMessage, applyResult.ErrorParameterName, applyResult.ErrorIndex),
@@ -638,7 +650,7 @@ namespace DragLab.Domain.Mechanics
                         {
                             // Keep duplicate-identity validation after the first successful
                             // proposed inspection, at the original snapshot boundary.
-                            changedParts = IndexChangedParts(applyResult.Parts);
+                            changedParts = IndexChangedParts(presentationPartMetadata ?? applyResult.Parts);
                             indexedChangedParts = true;
                         }
                         return changedParts;
@@ -652,7 +664,8 @@ namespace DragLab.Domain.Mechanics
                         {
                             proposed[targetIndex] = CapturePhysicalPreview(owner, state, target,
                                 catalog, output.RunUnassistedProbe, facts, out var inspection,
-                                desktop, DesktopInspectionSide.Proposed, readChangedParts: ReadChangedParts);
+                                desktop, DesktopInspectionSide.Proposed, readChangedParts: ReadChangedParts,
+                                presentationOnly: output.PresentationOnly);
                             if (proposedInspections != null) proposedInspections[targetIndex] = inspection;
                         }
                         if (output.IncludeHealthyProposed) healthyProposed[targetIndex] = CaptureHealthyPreview(
@@ -751,7 +764,8 @@ namespace DragLab.Domain.Mechanics
             out CarInspection calculated, DesktopInspectionPreparation desktop = null,
             DesktopInspectionSide side = DesktopInspectionSide.Current, CartQueryOperationScope scope = null,
             CartInspectionMemo inspectionMemo = null, NumberFormatInfo numberFormat = null,
-            Func<Dictionary<CartApplyIdentityRef, CartApplyPartSnapshot>> readChangedParts = null)
+            Func<Dictionary<CartApplyIdentityRef, CartApplyPartSnapshot>> readChangedParts = null,
+            bool presentationOnly = false)
         {
             calculated = CalculateInspection(state, catalog, runUnassistedProbe, facts,
                 healthy: false, out var build, desktop, side, scope, inspectionMemo, numberFormat);
@@ -759,8 +773,11 @@ namespace DragLab.Domain.Mechanics
             using var buildMeasure = CartQueryWorkTiming.Measure(QueryPhase.PhysicalBuildSnapshot);
             var changedParts = readChangedParts == null
                 ? IndexChangedParts(state.ChangedPartSnapshots()) : readChangedParts();
-            var capture = new CartApplyCaptureContext();
-            var components = new List<CartBuildComponentSnapshot>();
+            var capture = presentationOnly ? null : new CartApplyCaptureContext();
+            var components = presentationOnly ? null : new List<CartBuildComponentSnapshot>();
+            // The ordinal value is unused in presentation. Retain the original
+            // sequential lookup for malformed sources that could throw there.
+            bool needsSourceOrdinals = !presentationOnly || owner.parts == null || owner.parts.Exists(part => part == null);
             foreach (var component in facts.Components)
             {
                 var part = component.Part;
@@ -768,25 +785,27 @@ namespace DragLab.Domain.Mechanics
                 var identity = state.IdentityFromOwnedField(component.BindingId);
                 CartApplyPartSnapshot changed = null;
                 changedParts?.TryGetValue(identity, out changed);
-                int sourceOrdinal = changed?.SourceOrdinal ?? owner.parts.FindIndex(
-                    source => source.instanceId == component.BindingId);
+                int sourceOrdinal = changed?.SourceOrdinal ?? (needsSourceOrdinals ? owner.parts.FindIndex(
+                    source => source.instanceId == component.BindingId) : -1);
                 int insertionOrdinal = changed?.InsertionOrdinal ?? -1;
                 bool deleted = changed?.Deleted ?? false;
-                var partSnapshot = new CartApplyPartSnapshot(identity, deleted, sourceOrdinal,
+                var partSnapshot = presentationOnly ? null : new CartApplyPartSnapshot(identity, deleted, sourceOrdinal,
                     insertionOrdinal, part, state.IdentityFromOwnedField, capture);
-                var definition = catalog.FindDefinition(part.definitionId);
-                components.Add(new CartBuildComponentSnapshot(component.Slot, part.definitionId,
-                    definition.category, identity, partSnapshot));
+                // Keep the same definition check even for virtual parts whose
+                // detailed record is omitted from this output.
+                var category = catalog.FindDefinition(part.definitionId).category;
+                components?.Add(new CartBuildComponentSnapshot(component.Slot, part.definitionId,
+                    category, identity, partSnapshot));
             }
-            var buildSnapshot = new CartBuildSnapshot(build.build.Drivable, build.build.errors,
+            var buildSnapshot = presentationOnly ? null : new CartBuildSnapshot(build.build.Drivable, build.build.errors,
                 build.build.warnings, build.build.safeRpm, build.build.safeTorqueNm, components);
             CartApplyIdentityRef? engineIdentity = string.IsNullOrEmpty(facts.Car.EngineAssemblyId)
                 ? (CartApplyIdentityRef?)null
                 : state.IdentityFromOwnedField(facts.Car.EngineAssemblyId);
             return new CartPhysicalPreview(targetCarId, state.IdentityFromOwnedField(facts.Car.Id),
                 engineIdentity, buildSnapshot,
-                build.startingFuel == null ? null : new CartApplyFuelSnapshot(build.startingFuel),
-                build.startingFluids == null ? null : new CartApplyFluidSnapshot(build.startingFluids),
+                presentationOnly || build.startingFuel == null ? null : new CartApplyFuelSnapshot(build.startingFuel),
+                presentationOnly || build.startingFluids == null ? null : new CartApplyFluidSnapshot(build.startingFluids),
                 CartInspectionSnapshot.Capture(calculated));
         }
 
@@ -978,6 +997,8 @@ namespace DragLab.Domain.Mechanics
                 return new ArgumentNullException("output");
             if ((purpose == CartQueryPurpose.TotalOnly || purpose == CartQueryPurpose.FeeOnly) && !output.IsCanonicalNone)
                 return new ArgumentException("Output request is not supported for query purpose.", "output");
+            if (output.PresentationOnly && (purpose != CartQueryPurpose.PhysicalOnly || output.RunUnassistedProbe))
+                return new ArgumentException("Presentation output requires PhysicalOnly without a driving probe.", "output");
             if (output.Stats != null && (output.Stats.Views & ~InspectionStatViews.All) != 0)
                 return new ArgumentException("Stats request contains unsupported views.", "output");
             if (output.Stats != null && !output.Stats.IsEmpty && !output.IncludeCurrent)

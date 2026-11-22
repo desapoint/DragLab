@@ -338,13 +338,13 @@ namespace DragLab.Runtime
             var comparison = new CartQueryOutputRequest(target, includeCurrent: true, includeProposed: true,
                 includeHealthyCurrent: true,
                 stats: new InspectionStatRequest(InspectionStatViews.PartSummary | InspectionStatViews.PartSpecific | InspectionStatViews.PartEffects),
-                inferStatCategories: true, reuseCurrentForEmptyPlan: true);
+                inferStatCategories: true, reuseCurrentForEmptyPlan: true, presentationOnly: true);
             CartQueryPhysicalResult plan,actual;
             using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PhysicalQuery))
             {
                 plan=request.Quote.PreviewPlan?game.QueryCartPhysical(carId,input,comparison,cartInspectionMemo):null;
                 actual=plan?.Success==true?plan:game.QueryCartPhysical(carId,empty,
-                    new CartQueryOutputRequest(target,includeCurrent:true),cartInspectionMemo);
+                    new CartQueryOutputRequest(target,includeCurrent:true,presentationOnly:true),cartInspectionMemo);
             }
             using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewUi))
             {

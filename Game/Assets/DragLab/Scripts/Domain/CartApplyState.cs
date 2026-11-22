@@ -32,6 +32,7 @@ namespace DragLab.Domain.Mechanics
         public int ErrorIndex => errorIndex;
         public IReadOnlyList<CartApplyRowEffect> Effects => emptyEffects;
         public bool CaptureEffects => false;
+        public bool TrackAffectedBuilds => false;
         public IEnumerable<PartInstance> PartsInOrder { get { Check(); return SourceProfile.parts; } }
         public IEnumerable<LooseEngineElement> UnitsInOrder { get { Check(); return SourceProfile.looseEngineElements; } }
         public IEnumerable<CartApplyDealerRead> DealerInOrder
@@ -191,7 +192,9 @@ namespace DragLab.Domain.Mechanics
         public int Cash { get { cashRead=true;if(!hasCashScalar){cashScalar=SourceProfile.cash;cashBefore=cashScalar;hasCashScalar=true;}return cashScalar;} set {cashRead=true;cashScalar=value;hasCashScalar=true;} }
         public int Reputation=>SourceProfile.reputation;
         public PartMoveMemberPolicy MemberPolicy=>PartMoveMemberPolicy.ProjectionRequireExisting;
-        public bool CaptureEffects=>true;
+        internal bool CaptureRowEffects { get; set; } = true;
+        public bool CaptureEffects=>CaptureRowEffects;
+        public bool TrackAffectedBuilds=>true;
         public int ErrorIndex=>errorIndex;
         public IReadOnlyList<CartApplyRowEffect> Effects=>effects;
         internal bool IsDisposed=>disposed;
@@ -297,8 +300,44 @@ namespace DragLab.Domain.Mechanics
         }
         internal CartApplyIdentity[] IdentityMap()=>identityList.ToArray();
         internal CartApplySupplyDelta[] SupplyDeltas()=>allDeltas.ToArray();
-        internal CartApplyPartSnapshot[] ChangedPartSnapshots()
-        {var rows=new List<CartApplyPartSnapshot>(partWriteOrder.Count);int insertion=0;for(int i=0;i<partWriteOrder.Count;i++){var key=partWriteOrder[i];bool added=partAdds.Contains(key),deleted=partDeletes.Contains(key);if(added&&deleted)continue;var value=added?key:ReadCurrentPart(key);rows.Add(new CartApplyPartSnapshot(IdentityFromOwnedField(key.instanceId),deleted,added?-1:SourcePartOrdinal(key),added?insertion++:-1,deleted?null:value,IdentityFromOwnedField,captureContext));}return rows.ToArray();}
+        internal CartApplyPartSnapshot[] ChangedPartSnapshots(bool includeValues=true)
+        {
+            var rows=new List<CartApplyPartSnapshot>(partWriteOrder.Count);
+            int insertion=0;
+            foreach(var key in partWriteOrder)
+            {
+                bool added=partAdds.Contains(key),deleted=partDeletes.Contains(key);
+                if(added&&deleted)continue;
+                var value=includeValues?(added?key:ReadCurrentPart(key)):null;
+                rows.Add(new CartApplyPartSnapshot(IdentityFromOwnedField(key.instanceId),deleted,added||!includeValues?-1:SourcePartOrdinal(key),
+                    added?insertion++:-1,deleted?null:value,IdentityFromOwnedField,captureContext));
+            }
+            return rows.ToArray();
+        }
+
+        // Snapshot copying normally initializes these lazy working-set reads.
+        // Keep their validation point before proposed physics for display queries.
+        internal void PrepareAffectedBuildReads()
+        {
+            foreach(var engine in ChangedEngines)
+            {
+                _=engine.Bindings;
+                _=engine.Fluids;
+                _=engine.Tune;
+            }
+            foreach(var car in AffectedCars)
+            {
+                if(car.Source?.installed!=null)_=car.Bindings;
+                _=car.Fuel;
+                _=car.Fluids;
+                _=car.Tune;
+            }
+            foreach(var owner in AffectedOwners)
+            {
+                if(owner.Car!=null)_=owner.Car.Bindings;
+                else _=owner.Engine.Bindings;
+            }
+        }
         int SourcePartOrdinal(PartInstance source)=>SourceProfile?.parts==null?-1:SourceProfile.parts.FindIndex(p=>ReferenceEquals(p,source));
         internal CartApplyUnitSnapshot[] ChangedUnitSnapshots()
         {var rows=new List<CartApplyUnitSnapshot>(unitWriteOrder.Count);int insertion=0;for(int i=0;i<unitWriteOrder.Count;i++){var key=unitWriteOrder[i];bool added=unitAdds.Contains(key),deleted=unitDeletes.Contains(key);if(added&&deleted)continue;var value=added?key:unitEdits.TryGetValue(key,out var edit)?edit:key;rows.Add(new CartApplyUnitSnapshot(IdentityFromOwnedField(key.element?.id),deleted,added?-1:SourceUnitOrdinal(key),added?insertion++:-1,deleted?null:value,IdentityFromOwnedField,captureContext));}return rows.ToArray();}

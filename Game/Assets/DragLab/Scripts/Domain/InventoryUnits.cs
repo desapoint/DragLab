@@ -153,7 +153,7 @@ namespace DragLab.Domain.Mechanics
             if(state.Catalog.FindDefinition(unit.definitionId)?.category==PartCategory.Wheels)
             {
                 WheelFitments.Install(state,car,unit,unitIdentity,position,rowIndex,quantityOrdinal,memberPolicy);
-                if(state.CaptureEffects)state.MarkAffectedCar(car);
+                if(state.TrackAffectedBuilds)state.MarkAffectedCar(car);
                 return;
             }
             var pack=car.Bindings.Select(binding=>binding==null?null:state.FindPart(state.IdentityFromOwnedField(binding.partInstanceId)))
@@ -164,7 +164,7 @@ namespace DragLab.Domain.Mechanics
             if(unit.tire==null)
             {
                 EngineElementService.Replace(state,carId,pack,position,unit,unitIdentity,rowIndex,quantityOrdinal,memberPolicy,useProjectedPosition);
-                if(state.CaptureEffects)state.MarkAffectedCar(car);
+                if(state.TrackAffectedBuilds)state.MarkAffectedCar(car);
                 return;
             }
             if(!Positions(state,car,unit.definitionId,"tire").Contains(position))throw new InvalidOperationException("Choose a valid tire position.");
@@ -194,7 +194,7 @@ namespace DragLab.Domain.Mechanics
             var next=unit.tire.Copy();next.id=state.OwnedFieldValue(unitIdentity);next.definitionId=unit.definitionId;next.lastContactWorkJ=0;pack.condition.elements[index]=next;
             state.RemoveUnit(unit);
             TireDynamics.SyncSummary(pack.condition);
-            if(state.CaptureEffects)state.MarkAffectedCar(car);
+            if(state.TrackAffectedBuilds)state.MarkAffectedCar(car);
         }
         // Call from MechanicsTransactions.Try (or a validated cart preview).
         // The complete selection is validated against the original inventory before

@@ -133,6 +133,7 @@ namespace DragLab.Domain.Mechanics
         ICartIdentityAllocator Identities { get; }
         int ErrorIndex { get; }
         bool CaptureEffects { get; }
+        bool TrackAffectedBuilds { get; }
         IReadOnlyList<CartApplyRowEffect> Effects { get; }
         IEnumerable<PartInstance> PartsInOrder { get; }
         IEnumerable<LooseEngineElement> UnitsInOrder { get; }
@@ -295,15 +296,18 @@ namespace DragLab.Domain.Mechanics
         internal readonly bool IncludeHealthyCurrent, IncludeHealthyProposed;
         internal readonly bool InferStatCategories;
         internal readonly bool ReuseCurrentForEmptyPlan;
+        // Presentation consumers need inspections and stats, not the successful Apply/build graph.
+        internal readonly bool PresentationOnly;
         internal readonly InspectionStatRequest Stats;
         internal static readonly CartQueryOutputRequest None = new CartQueryOutputRequest(null, false, false, false);
         internal string[] TargetCarIds => targetCarIds == null ? null : (string[])targetCarIds.Clone();
-        internal bool IsCanonicalNone => targetCarIds == null && !IncludeCurrent && !IncludeProposed && !RunUnassistedProbe && !IncludeHealthyCurrent && !IncludeHealthyProposed && Stats == null && !InferStatCategories && !ReuseCurrentForEmptyPlan;
+        internal bool IsCanonicalNone => targetCarIds == null && !IncludeCurrent && !IncludeProposed && !RunUnassistedProbe && !IncludeHealthyCurrent && !IncludeHealthyProposed && Stats == null && !InferStatCategories && !ReuseCurrentForEmptyPlan && !PresentationOnly;
 
         internal CartQueryOutputRequest(string[] targetCarIds, bool includeCurrent = false,
             bool includeProposed = false, bool runUnassistedProbe = false,
             bool includeHealthyCurrent = false, bool includeHealthyProposed = false,
-            InspectionStatRequest stats = null, bool inferStatCategories = false, bool reuseCurrentForEmptyPlan = false)
+            InspectionStatRequest stats = null, bool inferStatCategories = false, bool reuseCurrentForEmptyPlan = false,
+            bool presentationOnly = false)
         {
             this.targetCarIds = targetCarIds == null ? null : (string[])targetCarIds.Clone();
             IncludeCurrent = includeCurrent; IncludeProposed = includeProposed; RunUnassistedProbe = runUnassistedProbe;
@@ -311,6 +315,7 @@ namespace DragLab.Domain.Mechanics
             Stats = stats;
             InferStatCategories = inferStatCategories;
             ReuseCurrentForEmptyPlan = reuseCurrentForEmptyPlan;
+            PresentationOnly = presentationOnly;
         }
     }
 
