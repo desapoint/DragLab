@@ -13,9 +13,13 @@ namespace DragLab.Runtime
     {
         bool cartPageOpen;
         string cartPageOwner,cartPageRequestedOwner;
+        long cartPageOwnerEpoch;
         CartRowsSnapshot cartPageKey;
         readonly CartInspectionMemo cartInspectionMemo = new CartInspectionMemo();
         CartInspectionRequest pendingCartInspection;
+        float? cartPreviewScrollToRestore;
+        float cartPreviewScrollBeforeRestore;
+        int cartPreviewRestoreFrame = -1;
         PrototypeGame.CartPreviewSources cartPageSources;
         long cartPageRevision;
         int cartPageCash;
@@ -83,12 +87,29 @@ namespace DragLab.Runtime
         void OpenNativeCart()
         {
             using var cartTiming = FramePacingProbe.Measure(FramePacingProbe.NativeCartSlot);
-            if(ModalOpen)CloseDialog();game.PrepareNativeCart();if(cartPageOwner!=game.Profile.SelectedCar?.instanceId)cartReceipt=null;cartPageOwner=game.Profile.SelectedCar?.instanceId;cartPageOpen=true;RefreshNativeCart("Parts");partsPage.AddToClassList("hidden");
+            if(ModalOpen)CloseDialog();game.PrepareNativeCart();SetCartPageOwner(game.Profile.SelectedCar?.instanceId);cartPageOpen=true;RefreshNativeCart("Parts");partsPage.AddToClassList("hidden");
         }
         void BackFromNativeCart()
         {
-            CancelPendingCartInspection();
+            ResetCartPreviewScroll();
             cartPageOpen=false;cartPage.AddToClassList("hidden");RefreshParts("Parts");
+        }
+        void SetCartPageOwner(string owner)
+        {
+            long epoch = ProfileStore.OwnerEpoch;
+            if (cartPageOwner == owner && cartPageOwnerEpoch == epoch) return;
+            ResetCartPreviewScroll();
+            cartPageKey = null;
+            cartReceipt = null;
+            cartPageOwner = owner;
+            cartPageOwnerEpoch = epoch;
+        }
+        void ResetCartPreviewScroll()
+        {
+            InvalidatePendingCartInspection();
+            cartPreviewScrollToRestore = null;
+            cartPreviewRestoreFrame = -1;
+            cartPreviewScroll.scrollOffset = Vector2.zero;
         }
         void EditCartPurchase(PartCartLine line)
         {
@@ -104,10 +125,15 @@ namespace DragLab.Runtime
             bool current;
             using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.SourceFreshness))
             {
-            if(route=="Parts"&&cartPageRequestedOwner!=null){cartPageOwner=cartPageRequestedOwner;cartPageOpen=cartPageOwner==game.Profile.SelectedCar?.instanceId;cartPageRequestedOwner=null;}
+            if(route=="Parts"&&cartPageRequestedOwner!=null){SetCartPageOwner(cartPageRequestedOwner);cartPageOpen=cartPageOwner==game.Profile.SelectedCar?.instanceId;cartPageRequestedOwner=null;}
             else if(route!="Garage"&&route!="Parts")cartPageRequestedOwner=null;
-            if(route!="Parts"&&route!="Settings")cartPageOpen=false;
-            if(cartPageOpen&&cartPageOwner!=game.Profile.SelectedCar?.instanceId)cartPageOpen=false;
+            if(route!="Parts"&&route!="Settings"&&cartPageOpen)
+            {
+                ResetCartPreviewScroll();
+                cartPageOpen=false;
+            }
+            if((cartPageOpen||cartPageOwner!=null)&&cartPageOwner!=game.Profile.SelectedCar?.instanceId){SetCartPageOwner(null);cartPageOpen=false;}
+            else if (cartPageOpen && cartPageOwnerEpoch != ProfileStore.OwnerEpoch) SetCartPageOwner(cartPageOwner);
             cartPage.EnableInClassList("hidden",route!="Parts"||!cartPageOpen);
             if(route!="Parts"||!cartPageOpen)
             {
@@ -121,10 +147,11 @@ namespace DragLab.Runtime
             }
             if(current)
             {
-                PublishPendingCartInspection(car, units);
+                if (pendingCartInspection != null) PublishPendingCartInspection(car, units);
+                else RestoreCartPreviewScroll();
                 return;
             }
-            PartCartLine[] lines;CartRowsSnapshot key;CartQueryInput input;var offset=Vector2.zero;var previewOffset=Vector2.zero;
+            PartCartLine[] lines;CartRowsSnapshot key;CartQueryInput input;var offset=Vector2.zero;
             using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.SourceCapture))
             {
             lines = game.CartLines.ToArray();
@@ -135,7 +162,9 @@ namespace DragLab.Runtime
             cartPageKey = key;
             cartPageSources = new PrototypeGame.CartPreviewSources(p, car, lines);
             offset=cartScroll.scrollOffset;
-            previewOffset=pendingCartInspection?.ScrollOffset ?? cartPreviewScroll.scrollOffset;
+            // The placeholder can shrink the scroller to zero before another refresh or route change.
+            cartPreviewScrollToRestore ??= cartPreviewScroll.scrollOffset.y;
+            cartPreviewRestoreFrame = -1;
             pendingCartInspection=null;
             }
             using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.RowAndFooterUi))
@@ -205,8 +234,9 @@ namespace DragLab.Runtime
                 {
                     cartWarnings.Q<Label>().text="Warnings · …";
                     cartPreview.Add(new Label(cartWarningUnavailable) { name="cartPreviewPending" });
-                    pendingCartInspection=new CartInspectionRequest(input,quote,previewOffset,Time.frameCount);
+                    pendingCartInspection=new CartInspectionRequest(input,quote,Time.frameCount);
                 }
+                else cartPreviewScrollToRestore = null;
             }
             ExcludeTabTraversal();
             cartScroll.schedule.Execute(()=>cartScroll.scrollOffset=offset);
@@ -263,23 +293,62 @@ namespace DragLab.Runtime
         {
             internal readonly CartQueryInput Input;
             internal readonly CartDisplayQuote Quote;
-            internal readonly Vector2 ScrollOffset;
             internal readonly int IssuedFrame;
 
-            internal CartInspectionRequest(CartQueryInput input, CartDisplayQuote quote, Vector2 scrollOffset, int issuedFrame)
+            internal CartInspectionRequest(CartQueryInput input, CartDisplayQuote quote, int issuedFrame)
             {
                 Input=input;
                 Quote=quote;
-                ScrollOffset=scrollOffset;
                 IssuedFrame=issuedFrame;
             }
         }
 
         void CancelPendingCartInspection()
         {
+            if (cartPageOpen && cartPreview.childCount > 0)
+            {
+                cartPreviewScrollToRestore ??= cartPreviewScroll.scrollOffset.y;
+                cartPreviewRestoreFrame = -1;
+            }
+            InvalidatePendingCartInspection();
+        }
+
+        void InvalidatePendingCartInspection()
+        {
             if(pendingCartInspection==null)return;
             pendingCartInspection=null;
             cartPageKey=null;
+        }
+
+        void RestoreCartPreviewScroll()
+        {
+            if (!cartPreviewScrollToRestore.HasValue) return;
+            if (cartPreviewScrollToRestore.Value <= 0f)
+            {
+                cartPreviewScrollToRestore = null;
+                return;
+            }
+            if (cartPreviewRestoreFrame < 0) ArmCartPreviewScrollRestore();
+            // UI Toolkit calculates the content and scroller range during layout after publication.
+            if (Time.frameCount == cartPreviewRestoreFrame || cartPreview.childCount == 0 ||
+                !(cartPreview[0].layout.height > 0f) || !(cartPreviewScroll.contentViewport.layout.height > 0f)) return;
+
+            float maximum = cartPreviewScroll.verticalScroller.highValue;
+            if (float.IsNaN(maximum) || float.IsInfinity(maximum)) return;
+            maximum = Mathf.Max(0f, maximum);
+            float liveOffset = cartPreviewScroll.scrollOffset.y;
+            float target = Mathf.Clamp(cartPreviewScrollToRestore.Value, 0f, maximum);
+            // A scroll made after publication takes precedence over the saved position.
+            if (Mathf.Approximately(liveOffset, Mathf.Clamp(cartPreviewScrollBeforeRestore, 0f, maximum)) &&
+                !Mathf.Approximately(liveOffset, target))
+                cartPreviewScroll.scrollOffset = new Vector2(0f, target);
+            cartPreviewScrollToRestore = null;
+        }
+
+        void ArmCartPreviewScrollRestore()
+        {
+            cartPreviewScrollBeforeRestore = cartPreviewScroll.scrollOffset.y;
+            cartPreviewRestoreFrame = Time.frameCount;
         }
 
         // Called only after the complete cart and owner fence was compared in
@@ -300,7 +369,6 @@ namespace DragLab.Runtime
                     return;
                 }
             }
-            var key=cartPageKey;
             pendingCartInspection=null;
             using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewUi))
             {
@@ -309,10 +377,7 @@ namespace DragLab.Runtime
             }
             RenderCartInspection(car,request,units);
             ExcludeTabTraversal();
-            cartPreviewScroll.schedule.Execute(()=>
-            {
-                if(cartPageOpen&&ReferenceEquals(cartPageKey,key))cartPreviewScroll.scrollOffset=request.ScrollOffset;
-            });
+            ArmCartPreviewScrollRestore();
         }
 
         void RenderCartInspection(OwnedCar car, CartInspectionRequest request, UnitPreferences units)

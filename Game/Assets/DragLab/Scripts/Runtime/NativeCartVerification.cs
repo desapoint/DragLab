@@ -17,6 +17,131 @@ namespace DragLab.Runtime
         {shell.Root.Q<ScrollView>("cartScroll").ScrollTo(shell.Root.Q(id));yield return new WaitForSecondsRealtime(.15f);yield return Click(input,id);}
         IEnumerator CartStatClick(WindowsKeyboardProbe input,string id)
         {var target=shell.Root.Q<NativeStatsPanel>("cartStats").Q(id);shell.Root.Q<ScrollView>("cartPreviewScroll").ScrollTo(target);yield return new WaitForSecondsRealtime(.15f);yield return Click(input,target);}
+
+        IEnumerator NativeCartPendingScrollChecks(WindowsKeyboardProbe input, PlayerProfile owner)
+        {
+            var preview = shell.Root.Q<ScrollView>("cartPreviewScroll");
+            float position = Mathf.Min(150, preview.verticalScroller.highValue / 2);
+            Check(position >= 25, "Cart scroll fixture has enough laid-out content to test restoration");
+            int cash = owner.cash;
+            string balance = shell.Root.Q<Label>("cartBalance").text;
+            var endOfFrame = new WaitForEndOfFrame();
+            bool Restored() => Mathf.Abs(preview.scrollOffset.y - position) < 1;
+            bool BeginPendingRefresh()
+            {
+                preview.scrollOffset = new Vector2(0, position);
+                if (!Restored()) return false;
+                owner.cash = cash + 1;
+                shell.Refresh();
+                return shell.Root.Q("cartPreviewPending") != null;
+            }
+            try
+            {
+                bool settingsPending = BeginPendingRefresh();
+                game.QueueNativeNavigation("Settings");
+                yield return WaitPurchaseState(() => game.ScreenName == "Settings", "Settings opens while a scrolled preview is pending");
+                owner.cash = cash;
+                yield return Click(input, "cancelSettings");
+                yield return WaitPurchaseState(() => game.ScreenName == "Parts" && shell.Root.Q("cartDyno") != null,
+                    "Cart rebuilds its scrolled preview after returning from Settings");
+                yield return endOfFrame;
+                yield return endOfFrame;
+                Check(settingsPending && Restored(), "Pending preview resumes at the same scroll position after Settings");
+
+                yield return null;
+                bool comparisonPending = BeginPendingRefresh();
+                yield return endOfFrame;
+                comparisonPending &= shell.Root.Q("cartPreviewPending") != null && preview.scrollOffset.y < position;
+                // Switch the route immediately so the open request is cancelled
+                // before the next LateUpdate can publish it.
+                InterfaceComparison.SetReplacement("Parts", false);
+                shell.Refresh();
+                yield return endOfFrame;
+                bool comparisonHidden = !shell.Visible && shell.CartPageOpen;
+                owner.cash = cash;
+                yield return Key(input, 0x77);
+                yield return WaitPurchaseState(() => shell.Visible && shell.Root.Q("cartDyno") != null,
+                    "Cart rebuilds its scrolled preview after F8");
+                yield return endOfFrame;
+                yield return endOfFrame;
+                Check(comparisonPending && comparisonHidden && Restored(),
+                    "Pending preview resumes at the same scroll position after F8");
+
+                bool movedPending = BeginPendingRefresh();
+                yield return WaitPurchaseState(() => shell.Root.Q("cartDyno") != null,
+                    "Cart publishes a replacement for the viewport input check");
+                float newerPosition = position / 3;
+                preview.scrollOffset = new Vector2(0, newerPosition);
+                yield return endOfFrame;
+                yield return endOfFrame;
+                Check(movedPending && Mathf.Abs(preview.scrollOffset.y - newerPosition) < 1,
+                    "A viewport scroll after preview publication takes precedence over restoration");
+                owner.cash = cash;
+                yield return WaitPurchaseState(() => shell.Root.Q("cartDyno") != null &&
+                    shell.Root.Q<Label>("cartBalance").text == balance,
+                    "Cart returns to the original balance after the viewport input check");
+
+                bool shorterPending = BeginPendingRefresh();
+                var listing = owner.vehicleStock.listings.First();
+                int price = listing.price;
+                try
+                {
+                    listing.price = 0;
+                    yield return WaitPurchaseState(() => shell.Root.Q("cartPreviewPending") == null &&
+                        shell.Root.Q<Label>("cartError").text == "Invalid vehicle listing.", "Repriced Cart shows the shorter unavailable preview");
+                    yield return endOfFrame;
+                    yield return endOfFrame;
+                    Check(shorterPending && preview.verticalScroller.highValue < position &&
+                        Mathf.Abs(preview.scrollOffset.y - Mathf.Max(0, preview.verticalScroller.highValue)) < 1,
+                        "Restoration clamps to the shorter preview's actual scroll range");
+                }
+                finally { listing.price = price; }
+                owner.cash = cash;
+                yield return WaitPurchaseState(() => shell.Root.Q("cartDyno") != null, "Cart restores its comparison after repair");
+                yield return endOfFrame;
+                yield return endOfFrame;
+                Check(preview.scrollOffset.y < 1, "A settled shorter preview releases the old scroll position");
+
+                bool epochPending = BeginPendingRefresh();
+                // Re-select the current disposable slot to change the save-owner
+                // epoch without replacing its car identity or writing the save.
+                ProfileStore.UseSlot(ProfileStore.SelectedSlot);
+                owner.cash = cash;
+                yield return WaitPurchaseState(() => shell.Root.Q("cartDyno") != null,
+                    "Cart rebuilds its preview under the changed save binding");
+                yield return endOfFrame;
+                yield return endOfFrame;
+                Check(epochPending && preview.scrollOffset.y < 1, "A new save binding does not inherit the same car ID's Cart offset");
+
+                preview.scrollOffset = new Vector2(0, position);
+                yield return Click(input, "cartBack");
+                yield return Click(input, "partsCart");
+                yield return WaitPurchaseState(() => shell.CartPageOpen && shell.Root.Q("cartDyno") != null,
+                    "Cart opens a fresh preview from Build");
+                yield return endOfFrame;
+                Check(preview.scrollOffset.y < 1, "A fresh Cart opened from Build starts its preview at the top");
+
+                preview.scrollOffset = new Vector2(0, position);
+                yield return Click(input, "navBuild");
+                Check(!shell.CartPageOpen, "Build navigation returns to its default page");
+                yield return Click(input, "partsCart");
+                yield return WaitPurchaseState(() => shell.CartPageOpen && shell.Root.Q("cartDyno") != null,
+                    "Cart reopens after explicit Build navigation");
+                yield return endOfFrame;
+                Check(preview.scrollOffset.y < 1, "Build navigation resets Cart preview scroll for the next visit");
+
+                var engine = shell.Root.Q<NativeStatsPanel>("cartStats").Q("statsBody:Engine");
+                Check(engine.ClassListContains("hidden"), "Fresh Build navigation also restores the default stat disclosure");
+                // Later row edits exercise retention of an already open group.
+                yield return CartStatClick(input, "statsGroup:Engine");
+            }
+            finally
+            {
+                owner.cash = cash;
+                preview.scrollOffset = Vector2.zero;
+            }
+        }
+
         void CheckCartDeliveryFee(bool requireExpress=false)
         {
             var input=CartQueryInput.Capture(game.CartLines);
@@ -131,6 +256,7 @@ namespace DragLab.Runtime
             int captures=shell.CartPreviewBuildCount,models=shell.PartBrowserBuildCount;yield return new WaitForSecondsRealtime(.5f);Check(shell.CartPreviewBuildCount==captures&&shell.PartBrowserBuildCount==models,"Idle cart does not recalculate previews or evaluate hidden shop offers");yield return Capture("cart-page");
             yield return Key(input,0x77);yield return Key(input,0x77);Check(shell.CartPageOpen&&game.CartLines.Count==4,"F8 preserves the complete cart page and the same transaction plan");
             string settingsCart=JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});yield return Click(input,"settingsButton");yield return Click(input,"tabSound");shell.Root.Q<Slider>("masterVolume").value=.63f;yield return Click(input,"navBuild");Check(shell.ModalOpen&&shell.SettingsDirty,"Build navigation from cart Settings still protects unapplied preferences");yield return Click(input,"dialogStay");yield return Click(input,"cancelSettings");Check(shell.CartPageOpen&&game.ScreenName=="Parts"&&settingsCart==JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()}),"Settings cancellation returns to the same cart without changing its plan");
+            if (verifyFreshness) yield return NativeCartPendingScrollChecks(input, p);
             var line=game.CartLines.First(l=>l.definitionId==definition&&l.action==CartAction.NewSet);var original=CartRowsSnapshot.Capture(game.CartLines);string signature=JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});
             yield return CartClick(input,"cartEdit:"+NativeMenuShell.NativeCartRowKey(line));Check(shell.Root.Q<FloatField>("partQuantity").value==3&&shell.Root.Q<Button>("partPurchaseDestination:Install").ClassListContains("selected"),"Cart Edit initializes the shared replacement dialog from the row, not the last shop draft");
             yield return PartDialogClick(input,"partPurchaseMode:Individual");yield return PartDialogClick(input,"purchasePosition:"+second);yield return PartDialogClick(input,"partQuantityPlus");yield return Capture("cart-edit-pistons");yield return Click(input,"modalClose");
