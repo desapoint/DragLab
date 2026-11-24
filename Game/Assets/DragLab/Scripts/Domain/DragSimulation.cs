@@ -130,6 +130,8 @@ namespace DragLab.Domain
             copy.frontDifferential = frontDifferential == null ? new DifferentialSpec() : frontDifferential.Copy();
             copy.rearDifferential = rearDifferential == null ? new DifferentialSpec() : rearDifferential.Copy();
             copy.fittedParts = fittedParts == null ? new Mechanics.PartDefinition[0] : Array.ConvertAll(fittedParts, p => p.Copy());
+            copy.flywheelLookupOwner = null;
+            copy.fittedFlywheel = null;
             return copy;
         }
         public TorquePoint[] torque = {

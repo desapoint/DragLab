@@ -65,6 +65,9 @@ namespace DragLab.Runtime
                     L1DQueryPhase(trace, "native Cart presentation parity");
                     L1DQueryPresentationChecks(trace);
                     L1DQueryPhaseComplete(trace, "native Cart presentation parity");
+                    L1DQueryPhase(trace, "detached Cart physical presentation");
+                    L1DQueryPreparedPhysicalChecks(trace);
+                    L1DQueryPhaseComplete(trace, "detached Cart physical presentation");
                     L1DQueryPhase(trace, "independent mode failures and operation order");
                     L1DQueryCombinedIsolationChecks(trace);
                     L1DQueryBranchLaziness(trace);
@@ -106,6 +109,8 @@ namespace DragLab.Runtime
                         () => L1DQueryFourPurposeMatrix(trace, physicalOnly: true));
                     L1DQueryRunSelectedPhase(trace, selectedPhases, "presentation", "native Cart presentation parity",
                         () => L1DQueryPresentationChecks(trace));
+                    L1DQueryRunSelectedPhase(trace, selectedPhases, "prepared", "detached Cart physical presentation",
+                        () => L1DQueryPreparedPhysicalChecks(trace));
                     L1DQueryRunSelectedPhase(trace, selectedPhases, "business", "inactive reservation and business-context matrices", () =>
                     { L1DQueryInactiveReservationChecks(trace); L1DQueryBusinessContextMatrix(trace); });
                     L1DQueryRunSelectedPhase(trace, selectedPhases, "scope", "sale validation and reservation working-set seams", () =>
@@ -151,7 +156,7 @@ namespace DragLab.Runtime
 
         static HashSet<string> OrderedCartQuerySelectedPhases()
         {
-            string[] allowed = { "guards", "input", "clock", "vectors", "historic", "fitted", "isolation", "physical", "presentation", "business", "scope", "tire", "proof", "fresh", "source", "perf", "legacy" };
+            string[] allowed = { "guards", "input", "clock", "vectors", "historic", "fitted", "isolation", "physical", "presentation", "prepared", "business", "scope", "tire", "proof", "fresh", "source", "perf", "legacy" };
             string[] args = Environment.GetCommandLineArgs();
             int flagIndex = -1;
             for (int i = 0; i < args.Length; i++)
@@ -1397,6 +1402,193 @@ namespace DragLab.Runtime
                 b.StartingFuel == null && b.StartingFluids == null && b.Inspection?.Curve?.Length > 0 &&
                 L1DPresentationValuesEqual(a.Inspection, b.Inspection)).All(value => value);
         }
+
+        static void L1DQueryPreparedPhysicalChecks(Trace trace)
+        {
+            CartPreviewCharacterizationFixtures.CreateNormalized(out var owner, out string carId, 20261118u);
+            var car = owner.SelectedCar;
+            var offer = FindOffer(owner, car, PartCategory.HeadIntake, false);
+            trace.Assert(offer != null, "detached preparation fixture has a real compatible engine offer");
+            if (offer == null) return;
+
+            var fitted = WpmInstalledPart(owner, car, PartCategory.HeadIntake);
+            fitted.condition.leakSeverity = .12;
+            var pistons = WpmInstalledPart(owner, car, PartCategory.Pistons);
+            var pistonDefinition = owner.catalog.Find(pistons.definitionId);
+            string role = InventoryUnits.Roles(owner, car, pistonDefinition).First();
+            string position = InventoryUnits.Positions(owner, car, pistonDefinition.id, role).First();
+            pistons.condition.elements[0].health = .82f;
+            var install = new PartCartLine { action = CartAction.NewSet, definitionId = offer.id, install = true };
+            var replaceMember = new PartCartLine { action = CartAction.NewUnits, definitionId = pistons.definitionId,
+                install = true, role = role, positions = new List<string> { position } };
+            string loose = PartOperations.Buy(owner, owner.catalog, carId, offer.id, false);
+            var move = new PartCartLine { action = CartAction.Move, assetId = loose,
+                destination = InventoryKind.Car, destinationId = carId };
+            var invalid = new PartCartLine { action = (CartAction)int.MaxValue, assetId = "missing/prepared-cart" };
+            var policy = ValuationPolicy.Defaults();
+            var reservations = L1DQueryEmptyReservations();
+            var clock = new CartQueryClockInput(CartPreviewCharacterizationFixtures.FixedNowTicks);
+            var empty = Array.Empty<PartCartLine>();
+            var comparison = new CartQueryOutputRequest(new[] { carId }, includeCurrent: true, includeProposed: true,
+                includeHealthyCurrent: true, stats: new InspectionStatRequest(InspectionStatViews.PartSummary |
+                    InspectionStatViews.PartSpecific | InspectionStatViews.PartEffects),
+                inferStatCategories: true, reuseCurrentForEmptyPlan: true, presentationOnly: true);
+            var currentOnly = new CartQueryOutputRequest(new[] { carId }, includeCurrent: true, presentationOnly: true);
+
+            CartQueryPhysicalResult Reference(CartQueryInput input, CartQueryOutputRequest output, string label)
+                => L1DQueryInvoke(owner, carId, input, reservations, CartQueryPurpose.PhysicalOnly, output,
+                    policy, clock, false, false, trace, label + " / synchronous", includeReadProvenance: false)?.PhysicalResult;
+
+            CartQueryPhysicalResult CheckPreparation(string label, IEnumerable<PartCartLine> rows, bool success = true,
+                CartQueryOutputRequest output = null)
+            {
+                output ??= comparison;
+                var input = CartQueryInput.Capture(rows);
+                var expected = Reference(input, output, label);
+                var original = SourceSnapshot(owner);
+                var random = UnityEngine.Random.state;
+                var before = System.Diagnostics.Stopwatch.StartNew();
+                var capture = CartQueryReferenceInvoke(() => OrderedCartQueryProjection.PreparePhysicalPresentation(
+                    owner, carId, input, reservations, output, policy));
+                before.Stop();
+                var preparation = capture.Value as OrderedCartQueryProjection.PreparedCartPhysicalWork;
+                trace.Assert(capture.Error == null && preparation != null,
+                    label + " / scoped preparation returns a detached calculation packet");
+                if (preparation == null) return null;
+                var worker = System.Diagnostics.Stopwatch.StartNew();
+                var actual = preparation.StartCalculation().GetAwaiter().GetResult();
+                worker.Stop();
+                trace.Assert(expected?.Success == success && SamePreparedPhysical(expected, actual),
+                    label + " / exact detached result, including ordered failure, identities, dyno, warnings and stats / " +
+                    L1DDescribeMode(actual));
+                trace.Assert(capture.JsonCalls == 0 && capture.Identities?.Count == 0 && capture.Identities.Closed,
+                    label + " / owner preparation requires no JSON or gameplay identity");
+                trace.Assert(random.Equals(UnityEngine.Random.state) && original == SourceSnapshot(owner),
+                    label + " / calculation and preparation preserve the owner and Unity RNG");
+                trace.Add("PREPARED_PHYSICAL|" + label + "|ownerMs=" +
+                    before.Elapsed.TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture) + "|workerWaitMs=" +
+                    worker.Elapsed.TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture));
+                return actual;
+            }
+
+            CheckPreparation("prepared/new set", new[] { install });
+            var individual = CheckPreparation("prepared/individual replacement", new[] { replaceMember });
+            trace.Assert(individual?.Stats?.SingleOrDefault()?.Sections.Any(section => section.View == InspectionStatViews.PartSpecific) == true,
+                "individual wear change retains component-specific comparison");
+            CheckPreparation("prepared/owned move", new[] { move });
+            var noRows = CheckPreparation("prepared/empty plan", empty);
+            trace.Assert(noRows?.Current?.SingleOrDefault() != null &&
+                ReferenceEquals(noRows.Current.Single(), noRows.Proposed.Single()),
+                "detached empty plan reuses one Current and Proposed snapshot");
+            CheckPreparation("prepared/Current-only fallback", empty, output: currentOnly);
+            CheckPreparation("prepared/null captured source", null, success: false);
+            CheckPreparation("prepared/invalid row after current", new[] { invalid }, success: false);
+            CheckPreparation("prepared/captured sequence failure",
+                new CartQueryCountingRows(new[] { install, move }, 1, "detached capture stops on row one"), success: false);
+
+            var invalidInput = CartQueryInput.Capture(new[] { invalid });
+            var deferredFailure = OrderedCartQueryProjection.PreparePhysicalPresentation(
+                owner, carId, invalidInput, reservations, comparison, policy);
+            // Corrupt only the first detached job after owner preparation. No
+            // authored or fitted value changes to synthesize the worker fault.
+            const System.Reflection.BindingFlags instanceFields = System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            var deferredJobs = (System.Collections.IList)deferredFailure.GetType().GetField("jobs", instanceFields).GetValue(deferredFailure);
+            var firstJob = deferredJobs[0];
+            var detachedBuild = (InspectionBuild)firstJob.GetType().GetField("Build", instanceFields).GetValue(firstJob);
+            detachedBuild.build.spec.gears = null;
+            var workerFailure = deferredFailure.StartCalculation().GetAwaiter().GetResult();
+            trace.Assert(workerFailure?.Success == false && workerFailure.ErrorStage == CartQueryErrorStage.PhysicalResolve &&
+                workerFailure.ErrorType == typeof(ArgumentNullException).FullName && workerFailure.ErrorParameterName == "source" &&
+                workerFailure.ErrorIndex == -1 && workerFailure.Current == null && workerFailure.Proposed == null &&
+                workerFailure.HealthyCurrent == null && workerFailure.Stats == null && workerFailure.ApplyResult == null,
+                "earlier detached calculation failure wins over captured later row failure without publishing partial values");
+
+            var warmedSpec = InspectionBuild.Capture(owner, car).build.spec;
+            var warmedFlywheel = warmedSpec.FittedFlywheel;
+            var copiedSpec = warmedSpec.Copy();
+            var cachedOwner = typeof(VehicleSpec).GetField("flywheelLookupOwner", instanceFields);
+            var cachedFlywheel = typeof(VehicleSpec).GetField("fittedFlywheel", instanceFields);
+            trace.Assert(warmedFlywheel != null && cachedOwner.GetValue(copiedSpec) == null &&
+                cachedFlywheel.GetValue(copiedSpec) == null &&
+                ReferenceEquals(copiedSpec.FittedFlywheel, copiedSpec.fittedParts.Single(part => part.category == PartCategory.Flywheel)) &&
+                !ReferenceEquals(warmedFlywheel, copiedSpec.FittedFlywheel),
+                "copying a warmed specification releases the source flywheel cache and binds only copied definitions");
+
+            foreach (var unsupported in new[]
+            {
+                new CartQueryOutputRequest(new[] { carId }, includeCurrent: true),
+                new CartQueryOutputRequest(new[] { carId, "another-car" }, includeCurrent: true, presentationOnly: true),
+                new CartQueryOutputRequest(new[] { carId }, includeCurrent: true, runUnassistedProbe: true, presentationOnly: true)
+            })
+            {
+                var rejected = CartQueryReferenceInvoke(() => OrderedCartQueryProjection.PreparePhysicalPresentation(
+                    owner, carId, invalidInput, reservations, unsupported, policy));
+                trace.Assert(rejected.Error is ArgumentException && rejected.Value == null,
+                    "detached preparation rejects an unsupported raw, multi-target or driving-probe request");
+            }
+
+            var fittedMembers = pistons.condition.elements;
+            pistons.condition.elements = Array.Empty<EngineElement>();
+            try
+            {
+                var badCurrent = CheckPreparation("prepared/invalid current before invalid row", new[] { invalid }, success: false);
+                trace.Assert(badCurrent?.ErrorStage == CartQueryErrorStage.PhysicalResolve && badCurrent.ErrorIndex == -1 &&
+                    badCurrent.ErrorMessage == "Inspection cannot initialize missing fitted Pistons members.",
+                    "detached capture still reports the earlier current fitted failure");
+            }
+            finally { pistons.condition.elements = fittedMembers; }
+
+            double originalOil = car.fluids.oilLitres;
+            try
+            {
+                car.fluids.oilLitres = double.NaN;
+                var badFluids = CheckPreparation("prepared/invalid captured fluids before invalid row", new[] { invalid }, success: false);
+                trace.Assert(badFluids?.ErrorStage == CartQueryErrorStage.PhysicalResolve && badFluids.ErrorIndex == -1 &&
+                    badFluids.ErrorMessage == "Invalid fluid state.",
+                    "simulation preparation remains an owner-thread step with the earlier fluid error");
+            }
+            finally { car.fluids.oilLitres = originalOil; }
+
+            var previousCulture = CultureInfo.CurrentCulture;
+            var originalPower = offer.power;
+            var originalLeak = fitted.condition.leakSeverity;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-CA");
+                var input = CartQueryInput.Capture(new[] { install });
+                var expected = Reference(input, comparison, "prepared/detached-culture");
+                var preparation = OrderedCartQueryProjection.PreparePhysicalPresentation(
+                    owner, carId, input, reservations, comparison, policy);
+
+                fitted.condition.leakSeverity = .45;
+                offer.power *= 1.1f;
+                var changed = Reference(input, comparison, "prepared/changed source control");
+                trace.Assert(changed?.Success == true && expected?.Success == true &&
+                    !SamePreparedPhysical(expected, changed), "live edits would change a freshly evaluated comparison");
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+                var actual = preparation.StartCalculation().GetAwaiter().GetResult();
+                trace.Assert(SamePreparedPhysical(expected, actual),
+                    "worker keeps the captured culture, worn condition and fitted authored values after live edits");
+                trace.Assert(CultureInfo.CurrentCulture.Name == "en-US", "worker does not change the owner culture");
+                var repeated = CartQueryReferenceInvoke(() => preparation.StartCalculation());
+                trace.Assert(repeated.Error is InvalidOperationException,
+                    "an already handed-off preparation cannot launch its mutable simulation twice");
+            }
+            finally
+            {
+                offer.power = originalPower;
+                fitted.condition.leakSeverity = originalLeak;
+                CultureInfo.CurrentCulture = previousCulture;
+            }
+        }
+
+        static bool SamePreparedPhysical(CartQueryPhysicalResult expected, CartQueryPhysicalResult actual)
+            => expected != null && actual != null && expected.Success == actual.Success &&
+                expected.ErrorStage == actual.ErrorStage && expected.ErrorIndex == actual.ErrorIndex &&
+                expected.ErrorType == actual.ErrorType && expected.ErrorMessage == actual.ErrorMessage &&
+                expected.ErrorParameterName == actual.ErrorParameterName &&
+                L1DPresentationValuesEqual(expected, actual);
 
         // The Unity-serialized canonical form skips readonly result fields. Compare
         // the immutable data actually returned, including private owned arrays.
