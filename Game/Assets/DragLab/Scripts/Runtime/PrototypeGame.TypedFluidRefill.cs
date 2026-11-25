@@ -117,7 +117,12 @@ namespace DragLab.Runtime
                 }
                 drivingPreferencesDirty = false;
             }
-            if (!manualRefillPilot.TryRecover(out var recovered, out var error))
+            PlayerProfile recovered;
+            string error;
+            bool success;
+            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.RefillRecovery))
+                success = manualRefillPilot.TryRecover(out recovered, out error);
+            if (!success)
             {
                 notice = manualRefillFacadeError = error;
                 return false;

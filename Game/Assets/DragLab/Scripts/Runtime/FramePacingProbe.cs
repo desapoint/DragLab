@@ -19,12 +19,20 @@ namespace DragLab.Runtime
         static readonly string[] Names = { "raceUpdate", "benchUpdate", "simulation", "checkpoint", "raceGUI", "benchGUI", "scenarioPreparation", "export", "importAndVerification", "nativeOwned", "nativeParts", "nativeCart", "nativeOtherMenus", "nativeSurfaces" };
         internal const int NativeCartSlot = 11;
         internal enum CartPhase { SourceFreshness, SourceCapture, Total, FeeAndRowPrices, RowAndFooterUi, PhysicalQuery, PreviewUi }
+        internal enum OwnedPhase { GridBuild, BuildResolve, CardInspection, Preview, DetailBuild, DetailStatsAndDyno, RatingPreparation, RefillRecovery, Count }
         static readonly string[] CartPhaseNames={"sourceFreshness","sourceCapture","total","feeAndRowPrices","rowAndFooterUi","physicalQuery","previewUi"};
-        readonly double[] costs = new double[Names.Length];
+        readonly double[] costs = new double[Names.Length+(int)OwnedPhase.Count];
         struct Row { public int frame,gc; public string phase; public double ms,a,b,c,d,e,f,g,h,i,j,k,l,m,n; public long bytes,unityBytes; }
         struct CartDetailRow { public int frame;public string phase;public double sourceFreshness,sourceCapture,total,feeAndRowPrices,rowAndFooterUi,physicalQuery,previewUi;public long listingProofHits,listingValidationRuns; }
+        struct OwnedDetailRow
+        {
+            public int frame;
+            public string phase;
+            public double gridBuild,buildResolve,cardInspection,preview,detailBuild,detailStatsAndDyno,ratingPreparation,refillRecovery;
+        }
         readonly List<Row> rows = new List<Row>(100000);
         readonly List<CartDetailRow> cartDetailRows = new List<CartDetailRow>(4096);
+        readonly List<OwnedDetailRow> ownedDetailRows = new List<OwnedDetailRow>(128);
         readonly List<(int Frame,long[] Ticks)> cartQueryRows = new List<(int,long[])>();
         readonly double[] cartPhaseCosts=new double[CartPhaseNames.Length];
         readonly long[] cartQueryTicks=new long[(int)CartQueryWorkTiming.Phase.Count];
@@ -77,6 +85,7 @@ namespace DragLab.Runtime
             public void Dispose() { if(owner!=null&&slot==NativeCartSlot&&owner.cartRefreshDepth>0)owner.cartRefreshDepth--;if (start != 0 && ReferenceEquals(instance,owner)) owner.costs[slot] += (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency; }
         }
         public static Scope Measure(int slot) { return new Scope(slot); }
+        internal static Scope MeasureOwnedPhase(OwnedPhase phase) => new Scope(Names.Length+(int)phase);
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Attach()
         {
@@ -100,6 +109,7 @@ namespace DragLab.Runtime
                 rows.Add(new Row{frame=frame,phase=phase,ms=(now-last)*1000.0/Stopwatch.Frequency,a=costs[0],b=costs[1],c=costs[2],d=costs[3],e=costs[4],f=costs[5],g=costs[6],h=costs[7],i=costs[8],j=costs[9],k=costs[10],l=costs[11],m=costs[12],n=costs[13],bytes=bytes-allocated,gc=gc-collections,unityBytes=gcAllocated.Valid?gcAllocated.LastValue:-1});
                 if(cartPhaseCosts[0]+cartPhaseCosts[1]+cartPhaseCosts[2]+cartPhaseCosts[3]+cartPhaseCosts[4]+cartPhaseCosts[5]+cartPhaseCosts[6]>0&&cartDetailRows.Count<100000)
                     cartDetailRows.Add(new CartDetailRow{frame=frame,phase=phase,sourceFreshness=cartPhaseCosts[0],sourceCapture=cartPhaseCosts[1],total=cartPhaseCosts[2],feeAndRowPrices=cartPhaseCosts[3],rowAndFooterUi=cartPhaseCosts[4],physicalQuery=cartPhaseCosts[5],previewUi=cartPhaseCosts[6],listingProofHits=cartListingProofHits,listingValidationRuns=cartListingValidationRuns});
+                CaptureOwnedDetailRow(frame,phase);
                 if(cartQueryMeasured&&cartQueryRows.Count<4096)
                     cartQueryRows.Add((frame,(long[])cartQueryTicks.Clone()));
             }
@@ -109,6 +119,21 @@ namespace DragLab.Runtime
             Array.Clear(cartPhaseCosts,0,cartPhaseCosts.Length);
             Array.Clear(costs,0,costs.Length); last=now; allocated=GC.GetAllocatedBytesForCurrentThread(); collections=gc;
         }
+        void CaptureOwnedDetailRow(int frame,string phase)
+        {
+            if(ownedDetailRows.Count>=4096) return;
+            double gridBuild=OwnedCost(OwnedPhase.GridBuild);
+            double detailBuild=OwnedCost(OwnedPhase.DetailBuild);
+            double refillRecovery=OwnedCost(OwnedPhase.RefillRecovery);
+            if(gridBuild==0&&detailBuild==0&&refillRecovery==0) return;
+            ownedDetailRows.Add(new OwnedDetailRow {
+                frame=frame,phase=phase,gridBuild=gridBuild,buildResolve=OwnedCost(OwnedPhase.BuildResolve),
+                cardInspection=OwnedCost(OwnedPhase.CardInspection),preview=OwnedCost(OwnedPhase.Preview),
+                detailBuild=detailBuild,detailStatsAndDyno=OwnedCost(OwnedPhase.DetailStatsAndDyno),
+                ratingPreparation=OwnedCost(OwnedPhase.RatingPreparation),refillRecovery=refillRecovery
+            });
+        }
+        double OwnedCost(OwnedPhase phase) => costs[Names.Length+(int)phase];
         void OnApplicationQuit()
         {
             if (folder == null) return;
@@ -120,6 +145,12 @@ namespace DragLab.Runtime
             if(cartDetailRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"cart-frame-detail.csv"),false,new UTF8Encoding(false))) {
                 writer.WriteLine("frame,phase,sourceFreshnessMs,sourceCaptureMs,totalMs,feeAndRowPricesMs,rowAndFooterUiMs,physicalQueryMs,previewUiMs,typedListingProofHits,typedListingValidationRuns");
                 foreach(var row in cartDetailRows)writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9},{10}",row.frame,row.phase,row.sourceFreshness,row.sourceCapture,row.total,row.feeAndRowPrices,row.rowAndFooterUi,row.physicalQuery,row.previewUi,row.listingProofHits,row.listingValidationRuns));
+            }
+            if(ownedDetailRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"owned-frame-detail.csv"),false,new UTF8Encoding(false))) {
+                writer.WriteLine("frame,phase,gridBuildMs,buildResolveMs,cardInspectionMs,previewMs,detailBuildMs,detailStatsAndDynoMs,ratingPreparationMs,refillRecoveryMs");
+                foreach(var row in ownedDetailRows)
+                    writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9:F3}",
+                        row.frame,row.phase,row.gridBuild,row.buildResolve,row.cardInspection,row.preview,row.detailBuild,row.detailStatsAndDyno,row.ratingPreparation,row.refillRecovery));
             }
             if(cartQueryRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"cart-query-work.csv"),false,new UTF8Encoding(false))) {
                 writer.Write("frame");

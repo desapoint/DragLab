@@ -133,6 +133,7 @@ namespace DragLab.Runtime
         }
         void BuildOwnedCars(PlayerProfile profile,TorqueUnit units)
         {
+            using var gridBuildPhase = FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.GridBuild);
             while(ownedRatingUpdates!=null&&ownedRatingUpdates.TryDequeue(out var update)){if(update.Value!=null)RememberOwnedRating(update.Key,update.Value);ownedPendingContexts.Remove(update.Key);}
             // A previous batch may have finished since the last UI refresh.
             // Retain its fully computed, signature-keyed results before replacing
@@ -161,15 +162,22 @@ namespace DragLab.Runtime
                 var visual = new VisualElement(); visual.AddToClassList("car-visual"); body.Add(visual);
                 var info = new VisualElement { name = "carSummary" }; info.AddToClassList("car-summary"); body.Add(info);
                 try {
-                    var build = MechanicsOwnership.Resolve(profile,car,profile.catalog);
-                    visual.Add(CarPreview(build,car.paintHex));
-                    var inspected=InspectOwned(car);
-                    var source=inspected==null?InspectionBuild.Capture(profile,car):inspected.Stats.source;
+                    BuildResolution build;
+                    using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
+                        build = MechanicsOwnership.Resolve(profile,car,profile.catalog);
+                    using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Preview))
+                        visual.Add(CarPreview(build,car.paintHex));
+                    OwnedInspection inspected;
+                    InspectionBuild source;
                     CarInspection stats;
-                    if(inspected!=null)stats=inspected.Stats;
-                    else {
-                        var simulation=CarInspection.PrepareCar(source);
-                        stats=CarInspection.CalculatePrepared(source,simulation,false,partPreviewCache.SteadyOutput(simulation.induction));
+                    using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.CardInspection)) {
+                        inspected=InspectOwned(car);
+                        source=inspected==null?InspectionBuild.Capture(profile,car):inspected.Stats.source;
+                        if(inspected!=null)stats=inspected.Stats;
+                        else {
+                            var simulation=CarInspection.PrepareCar(source);
+                            stats=CarInspection.CalculatePrepared(source,simulation,false,partPreviewCache.SteadyOutput(simulation.induction));
+                        }
                     }
                     ownedWarningSnapshots[car.instanceId]=stats.warnings.ToArray();
                     entry.Hp=stats.peakHp;entry.Torque=stats.peakTorque;entry.Weight=stats.vehicleMassKg;entry.Condition=stats.condition*100;entry.Drive=build.spec.drive.ToString();entry.Type=BodyName(build.spec.bodyType);entry.Gearbox=OwnedCarEntry.GearboxName(TransmissionDynamics.Configuration(build.spec,build.tune));entry.Induction=InductionName(new InductionProfile(build.spec,build.tune).type);entry.LockedCenter=build.spec.drive==DriveType.AWD&&AxleDriveDynamics.Configuration(build.spec,build.tune).mode==AwdMode.LockedCenter;
@@ -235,13 +243,16 @@ namespace DragLab.Runtime
             if(probes.Count>0) {
                 // Main-thread preparation is required only for genuinely new
                 // work. An identical in-flight batch can skip this entire cost.
-                var prepared=new List<Tuple<string,string,InspectionBuild,CarSimulation>>(probes.Count);
-                foreach(var probe in probes){
-                    try{prepared.Add(Tuple.Create(probe.Item1,probe.Item2,probe.Item3,CarInspection.PrepareCar(probe.Item3)));}
-                    catch(Exception){
-                        var label=ownedGrid.Q<Label>("carClass:"+probe.Item1);
-                        if(label!=null)label.text="Class unavailable · PP —";
-                        if(ownedEntries.TryGetValue(probe.Item1,out var entry))entry.RatingPending=false;
+                List<Tuple<string,string,InspectionBuild,CarSimulation>> prepared;
+                using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.RatingPreparation)) {
+                    prepared=new List<Tuple<string,string,InspectionBuild,CarSimulation>>(probes.Count);
+                    foreach(var probe in probes){
+                        try{prepared.Add(Tuple.Create(probe.Item1,probe.Item2,probe.Item3,CarInspection.PrepareCar(probe.Item3)));}
+                        catch(Exception){
+                            var label=ownedGrid.Q<Label>("carClass:"+probe.Item1);
+                            if(label!=null)label.text="Class unavailable · PP —";
+                            if(ownedEntries.TryGetValue(probe.Item1,out var entry))entry.RatingPending=false;
+                        }
                     }
                 }
                 if(prepared.Count==0)return;
@@ -315,6 +326,7 @@ namespace DragLab.Runtime
         void RefreshOwnedDetails()
         {
             if (ownedDetailId == null) return;
+            using var detailBuildPhase = FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailBuild);
             var profile = game.Profile;
             var car = profile.cars.Find(item => item.instanceId == ownedDetailId);
             var card = ownedGrid.Q("ownedCar:"+ownedDetailId);
@@ -332,11 +344,17 @@ namespace DragLab.Runtime
             if(comparing)ComparisonHeading(ownedDetailContent,VehicleCollection.DisplayName(profile.catalog,car));
             var body = new VisualElement { name = "ownedDetailsTopRow" }; body.AddToClassList("car-card-body"); body.AddToClassList("car-details-top"); ownedDetailContent.Add(body);
             var visual = new VisualElement(); visual.AddToClassList("car-visual"); body.Add(visual);
-            visual.Add(CarPreview(MechanicsOwnership.Resolve(profile,car,profile.catalog),car.paintHex));
+            BuildResolution detailBuild;
+            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
+                detailBuild = MechanicsOwnership.Resolve(profile,car,profile.catalog);
+            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Preview))
+                visual.Add(CarPreview(detailBuild,car.paintHex));
             body.Add(CopyCarSummary(card.Q("carSummary")));
             if(comparing)ComparisonSummary(body.Q(className:"car-summary"),selected,InspectOwned(car).Stats,ownedEntries[car.instanceId]);
-            body.Add(OwnedCarDyno(car,comparing?selected:null));
-            BuildOwnedStats(body,car,comparing?selected:null);
+            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailStatsAndDyno)) {
+                body.Add(OwnedCarDyno(car,comparing?selected:null));
+                BuildOwnedStats(body,car,comparing?selected:null);
+            }
             var summary=body.Q(className:"car-summary");
             var primaryActions=new VisualElement{name="ownedPrimaryActions"};primaryActions.AddToClassList("car-detail-actions");summary.Add(primaryActions);primaryActions.Add(summary.Q<Button>("ownedStatsToggle"));
             var fitted=new Button(()=>OpenFittedParts(car.installed.slots.Select(slot=>profile.parts.Single(part=>part.instanceId==slot.partInstanceId)),profile.catalog)){name="ownedFittedParts",text="Fitted parts",tabIndex=-1,focusable=false};
