@@ -49,7 +49,7 @@ namespace DragLab.Runtime
             Check(game.NativeRacePause&&shell.RacePausePage=="menu"&&SharedAudioSettings.MasterVolume==originalMaster,"Sound X discards the draft and returns to pause");
             Check(SharedAudioSettings.EngineVolume==originalEngine&&SharedAudioSettings.TireVolume==originalTires,"Sound X discards both category drafts");
             yield return Click(input,"pauseSound");master=shell.Root.Q<NativeTuningRange>("tuneRange:pauseMaster");master.Slider.value=58;shell.Root.Q<NativeTuningRange>("tuneRange:pauseOpponent").Slider.value=24;shell.Root.Q<NativeTuningRange>("tuneRange:pauseEngine").Slider.value=0;shell.Root.Q<NativeTuningRange>("tuneRange:pauseTires").Slider.value=80;
-            using(var locked=new FileStream(DrivingPreferences.FilePath,FileMode.Open,FileAccess.Read,FileShare.Read))
+            using(var locked=new FileStream(SharedAudioSettings.FilePath,FileMode.Open,FileAccess.Read,FileShare.Read))
             {
                 yield return Click(input,"dialogApply");
                 Check(shell.RacePausePage=="sound"&&SharedAudioSettings.MasterVolume==originalMaster&&!string.IsNullOrEmpty(shell.Root.Q<Label>("pauseSoundError").text)&&Math.Abs(master.Slider.value-58)<.01,"Failed preference save keeps sound drafts, applied audio and paused race intact");

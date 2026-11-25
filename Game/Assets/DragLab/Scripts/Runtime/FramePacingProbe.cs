@@ -21,8 +21,9 @@ namespace DragLab.Runtime
         internal enum CartPhase { SourceFreshness, SourceCapture, Total, FeeAndRowPrices, RowAndFooterUi, PhysicalQuery, PreviewUi }
         internal enum OwnedPhase { GridBuild, BuildResolve, CardInspection, Preview, DetailBuild, DetailStatsAndDyno, RatingPreparation, RefillRecovery, Count }
         static readonly string[] CartPhaseNames={"sourceFreshness","sourceCapture","total","feeAndRowPrices","rowAndFooterUi","physicalQuery","previewUi"};
-        readonly double[] costs = new double[Names.Length+(int)OwnedPhase.Count];
-        struct Row { public int frame,gc; public string phase; public double ms,a,b,c,d,e,f,g,h,i,j,k,l,m,n; public long bytes,unityBytes; }
+        static readonly int NativeSettingsApplySlot = Names.Length+(int)OwnedPhase.Count;
+        readonly double[] costs = new double[NativeSettingsApplySlot+1];
+        struct Row { public int frame,gc; public string phase; public double ms,a,b,c,d,e,f,g,h,i,j,k,l,m,n,settingsApply; public long bytes,unityBytes; }
         struct CartDetailRow { public int frame;public string phase;public double sourceFreshness,sourceCapture,total,feeAndRowPrices,rowAndFooterUi,physicalQuery,previewUi;public long listingProofHits,listingValidationRuns; }
         struct OwnedDetailRow
         {
@@ -86,6 +87,7 @@ namespace DragLab.Runtime
         }
         public static Scope Measure(int slot) { return new Scope(slot); }
         internal static Scope MeasureOwnedPhase(OwnedPhase phase) => new Scope(Names.Length+(int)phase);
+        internal static Scope MeasureNativeSettingsApply() => new Scope(NativeSettingsApplySlot);
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Attach()
         {
@@ -106,7 +108,7 @@ namespace DragLab.Runtime
             int gc = GC.CollectionCount(0);
             if (last != 0 && rows.Count < 100000) {
                 int frame=Time.frameCount;string phase=OverridePhase??Phase;
-                rows.Add(new Row{frame=frame,phase=phase,ms=(now-last)*1000.0/Stopwatch.Frequency,a=costs[0],b=costs[1],c=costs[2],d=costs[3],e=costs[4],f=costs[5],g=costs[6],h=costs[7],i=costs[8],j=costs[9],k=costs[10],l=costs[11],m=costs[12],n=costs[13],bytes=bytes-allocated,gc=gc-collections,unityBytes=gcAllocated.Valid?gcAllocated.LastValue:-1});
+                rows.Add(new Row{frame=frame,phase=phase,ms=(now-last)*1000.0/Stopwatch.Frequency,a=costs[0],b=costs[1],c=costs[2],d=costs[3],e=costs[4],f=costs[5],g=costs[6],h=costs[7],i=costs[8],j=costs[9],k=costs[10],l=costs[11],m=costs[12],n=costs[13],settingsApply=costs[NativeSettingsApplySlot],bytes=bytes-allocated,gc=gc-collections,unityBytes=gcAllocated.Valid?gcAllocated.LastValue:-1});
                 if(cartPhaseCosts[0]+cartPhaseCosts[1]+cartPhaseCosts[2]+cartPhaseCosts[3]+cartPhaseCosts[4]+cartPhaseCosts[5]+cartPhaseCosts[6]>0&&cartDetailRows.Count<100000)
                     cartDetailRows.Add(new CartDetailRow{frame=frame,phase=phase,sourceFreshness=cartPhaseCosts[0],sourceCapture=cartPhaseCosts[1],total=cartPhaseCosts[2],feeAndRowPrices=cartPhaseCosts[3],rowAndFooterUi=cartPhaseCosts[4],physicalQuery=cartPhaseCosts[5],previewUi=cartPhaseCosts[6],listingProofHits=cartListingProofHits,listingValidationRuns=cartListingValidationRuns});
                 CaptureOwnedDetailRow(frame,phase);
@@ -141,6 +143,11 @@ namespace DragLab.Runtime
             using(var writer=new StreamWriter(Path.Combine(folder,"frame-pacing.csv"),false,new UTF8Encoding(false))) {
                 writer.WriteLine("frame,phase,frameMs,"+string.Join("Ms,",Names,0,9)+"Ms,mainThreadAllocatedBytes,gc0,unityGCAllocatedBytes,"+string.Join("Ms,",Names,9,5)+"Ms");
                 foreach(var row in rows)writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9:F3},{10:F3},{11:F3},{12},{13},{14},{15:F3},{16:F3},{17:F3},{18:F3},{19:F3}",row.frame,row.phase,row.ms,row.a,row.b,row.c,row.d,row.e,row.f,row.g,row.h,row.i,row.bytes,row.gc,row.unityBytes,row.j,row.k,row.l,row.m,row.n));
+            }
+            if(rows.Exists(row=>row.settingsApply>0))using(var writer=new StreamWriter(Path.Combine(folder,"settings-frame-detail.csv"),false,new UTF8Encoding(false))) {
+                writer.WriteLine("frame,phase,nativeSettingsApplyMs");
+                foreach(var row in rows)
+                    if(row.settingsApply>0)writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3}",row.frame,row.phase,row.settingsApply));
             }
             if(cartDetailRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"cart-frame-detail.csv"),false,new UTF8Encoding(false))) {
                 writer.WriteLine("frame,phase,sourceFreshnessMs,sourceCaptureMs,totalMs,feeAndRowPricesMs,rowAndFooterUiMs,physicalQueryMs,previewUiMs,typedListingProofHits,typedListingValidationRuns");

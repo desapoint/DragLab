@@ -60,8 +60,8 @@ namespace DragLab.Runtime
         void ReadApplied()
         {
             baselineDriver = game.settings.Copy(); draftDriver = baselineDriver.Copy();
-            baselineUnits = JsonUtility.FromJson<UnitPreferences>(JsonUtility.ToJson(SharedUnitSettings.Current));
-            draftUnits = JsonUtility.FromJson<UnitPreferences>(JsonUtility.ToJson(baselineUnits));
+            baselineUnits = SharedUnitSettings.Current.Copy();
+            draftUnits = baselineUnits.Copy();
             baselineMaster = draftMaster = SharedAudioSettings.MasterVolume;
             baselineOpponent = draftOpponent = SharedAudioSettings.OpponentVolume;
             baselineCompressorNoise=draftCompressorNoise=SharedAudioSettings.CompressorNoise;

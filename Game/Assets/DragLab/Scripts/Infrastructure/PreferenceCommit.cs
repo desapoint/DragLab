@@ -47,11 +47,16 @@ namespace DragLab.Infrastructure
         }
         internal static bool TryApply(PlayerProfile candidate, UnitPreferences units, float master, float opponent, out string error, bool? reverseTouchShifting=null,bool? onboardingComplete=null,float? compressorNoise=null,float? engineVolume=null,float? tireVolume=null)
         {
+            return TryApply(candidate?.driving,candidate?.difficulty??1,units,master,opponent,out error,reverseTouchShifting,onboardingComplete,compressorNoise,engineVolume,tireVolume);
+        }
+        internal static bool TryApply(DriverSettings driver,int difficulty,UnitPreferences units,float master,float opponent,out string error,bool? reverseTouchShifting=null,bool? onboardingComplete=null,float? compressorNoise=null,float? engineVolume=null,float? tireVolume=null)
+        {
             error = null;
             if (!Recover(out error)) return false;
             RaceCheckpointStore.Drain();
-            var paths = Paths; var journal = new Journal { entries = new Entry[paths.Length] };
-            bool prepared = false;string appliedDriving=null;
+            var paths = Paths; var outputs = new string[paths.Length];
+            var journal = new Journal { entries = new Entry[paths.Length] };
+            bool prepared = false; DrivingPreferences.Data drivingData=null;
             float noise=compressorNoise??SharedAudioSettings.CompressorNoise;
             float engine=engineVolume??SharedAudioSettings.EngineVolume,tires=tireVolume??SharedAudioSettings.TireVolume;
             try
@@ -60,14 +65,26 @@ namespace DragLab.Infrastructure
                     throw new InvalidDataException("Volume must be between 0 and 100%.");
                 if(float.IsNaN(noise)||float.IsInfinity(noise)||noise<0||noise>1)throw new InvalidDataException("Compressor noise must be between 0 and 100%.");
                 if(float.IsNaN(engine)||float.IsInfinity(engine)||engine<0||engine>1||float.IsNaN(tires)||float.IsInfinity(tires)||tires<0||tires>1)throw new InvalidDataException("Sound categories must be between 0 and 100%.");
-                for (int i = 0; i < paths.Length; i++) journal.entries[i] = new Entry { exists = File.Exists(paths[i]), text = File.Exists(paths[i]) ? File.ReadAllText(paths[i], Encoding.UTF8) : null };
-                Atomic(JournalPath, JsonUtility.ToJson(journal)); prepared = true;
-                appliedDriving=DrivingPreferences.Encode(candidate.driving,candidate.difficulty,reverseTouchShifting,onboardingComplete);
-                Atomic(DrivingPreferences.FilePath,appliedDriving);
-                Atomic(SharedAudioSettings.FilePath, JsonUtility.ToJson(new Audio { masterVolume = master, opponentVolume = opponent, compressorNoise=noise, engineVolume=engine, tireVolume=tires }, true));
-                Atomic(SharedUnitSettings.FilePath, JsonUtility.ToJson(units, true));
-                // Settings never serialize or commit progression/database state.
-                journal.committed = true; Atomic(JournalPath, JsonUtility.ToJson(journal));
+                drivingData=DrivingPreferences.CreateData(driver,difficulty,reverseTouchShifting,onboardingComplete);
+                outputs[0]=DrivingPreferences.Encode(drivingData);
+                outputs[1]=JsonUtility.ToJson(new Audio { masterVolume = master, opponentVolume = opponent, compressorNoise=noise, engineVolume=engine, tireVolume=tires }, true);
+                outputs[2]=JsonUtility.ToJson(units, true);
+                int changedCount=0,changedIndex=-1;
+                for (int i = 0; i < paths.Length; i++)
+                {
+                    bool exists=File.Exists(paths[i]);
+                    string original=exists?File.ReadAllText(paths[i],Encoding.UTF8):null;
+                    journal.entries[i]=new Entry{exists=exists,text=original};
+                    if(!journal.entries[i].exists||!string.Equals(journal.entries[i].text,outputs[i],StringComparison.Ordinal)){changedCount++;changedIndex=i;}
+                }
+                if(changedCount==1) Atomic(paths[changedIndex],outputs[changedIndex]);
+                else if(changedCount>1)
+                {
+                    Atomic(JournalPath, JsonUtility.ToJson(journal)); prepared = true;
+                    for(int i=0;i<paths.Length;i++) Atomic(paths[i],outputs[i]);
+                    // Settings never serialize or commit progression/database state.
+                    journal.committed = true; Atomic(JournalPath, JsonUtility.ToJson(journal));
+                }
             }
             catch (Exception e)
             {
@@ -77,8 +94,8 @@ namespace DragLab.Infrastructure
             }
             // Once the durable marker is written, cleanup failure cannot turn a
             // successfully committed change into an apparent failure.
-            try { File.Delete(JournalPath); } catch (Exception) { }
-            DrivingPreferences.PublishControls(appliedDriving); SharedAudioSettings.Reload(); SharedUnitSettings.Reload(); return true;
+            if(prepared)try { File.Delete(JournalPath); } catch (Exception) { }
+            DrivingPreferences.PublishControls(drivingData); SharedAudioSettings.Reload(); SharedUnitSettings.Reload(); return true;
         }
     }
 }

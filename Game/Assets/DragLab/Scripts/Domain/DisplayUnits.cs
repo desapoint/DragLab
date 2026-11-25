@@ -11,6 +11,7 @@ namespace DragLab.Domain
         public SpeedUnit speed;
         public PressureUnit pressure;
         public TorqueUnit torque;
+        internal UnitPreferences Copy() => (UnitPreferences)MemberwiseClone();
         public void Sanitize()
         {
             if (!Enum.IsDefined(typeof(SpeedUnit), speed)) speed = SpeedUnit.KilometresPerHour;

@@ -16,6 +16,8 @@ namespace DragLab.Runtime
     internal sealed partial class NativeMenuVerification
     {
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
+        [Serializable] sealed class AudioSettingsProof { public float masterVolume; }
+
         PlayerProfile ReloadVerifiedNativeProfile()
         {
             var loaded=ProfileStore.Load();
@@ -272,7 +274,33 @@ namespace DragLab.Runtime
                 volumeDraft.value=appliedVolumeDraft;
                 yield return Click(input,"applySettings");
                 Check(shell.ModalOpen,"native Settings change opens its real confirmation while refill publication is pending");
-                yield return Click(input,"dialogApply");
+                if(!File.Exists(DrivingPreferences.FilePath)||!File.Exists(SharedUnitSettings.FilePath)||!File.Exists(SharedAudioSettings.FilePath))
+                    throw new InvalidOperationException("The isolated refill fixture must already contain driving, unit, and audio preference files before the Settings confirmation.");
+                byte[] priorDrivingBytes=File.ReadAllBytes(DrivingPreferences.FilePath);
+                byte[] priorUnitBytes=File.ReadAllBytes(SharedUnitSettings.FilePath);
+                string settingsJournal=Path.Combine(Path.GetDirectoryName(ProfileStore.FilePath),"settings-commit.json");
+                if(File.Exists(settingsJournal))throw new InvalidOperationException("The isolated refill fixture unexpectedly has a pending settings journal before confirmation.");
+                string previousPhase=FramePacingProbe.OverridePhase;
+                using(var drivingReadLock=new FileStream(DrivingPreferences.FilePath,FileMode.Open,FileAccess.Read,FileShare.Read))
+                using(var unitReadLock=new FileStream(SharedUnitSettings.FilePath,FileMode.Open,FileAccess.Read,FileShare.Read))
+                {
+                    try
+                    {
+                        FramePacingProbe.OverridePhase="typed-refill/native-settings-confirm-pending";
+                        yield return Click(input,"dialogApply");
+                    }
+                    finally { FramePacingProbe.OverridePhase=previousPhase; }
+                    Check(ExactBytesMatch(priorDrivingBytes,File.ReadAllBytes(DrivingPreferences.FilePath))&&
+                        ExactBytesMatch(priorUnitBytes,File.ReadAllBytes(SharedUnitSettings.FilePath)),
+                        "audio-only Settings Apply leaves the exact driving and unit preference bytes unchanged while refill publication is pending");
+                }
+                Check(!File.Exists(settingsJournal),"audio-only Settings Apply leaves no multi-file settings journal");
+                string savedAudioJson=File.ReadAllText(SharedAudioSettings.FilePath,Encoding.UTF8);
+                var savedAudio=JsonUtility.FromJson<AudioSettingsProof>(savedAudioJson);
+                SharedAudioSettings.Reload();
+                Check(savedAudio!=null&&Math.Abs(savedAudio.masterVolume-appliedVolumeDraft/100f)<.001f&&
+                    Math.Abs(SharedAudioSettings.MasterVolume-appliedVolumeDraft/100f)<.001f,
+                    "audio-only Settings Apply persists the changed audio JSON value and reloads it");
                 Check(!shell.ModalOpen&&ReferenceEquals(game.Profile,profileBeforeApply)&&game.ManualRefillPending&&
                     game.Profile.cash==cash&&car.fluids.oilLitres==oil&&
                     Math.Abs(SharedAudioSettings.MasterVolume-appliedVolumeDraft/100f)<.001f,
@@ -341,6 +369,13 @@ namespace DragLab.Runtime
             Check(ProfileStore.TrySavePreferences(game.Profile,out var restoreError),"native verification restores the isolated profile's original driving preference: "+restoreError);
             SharedAudioSettings.SetMasterVolume(originalAppliedMaster,true);
             FramePacingProbe.OverridePhase=null;
+        }
+
+        static bool ExactBytesMatch(byte[] left,byte[] right)
+        {
+            if(left==null||right==null||left.Length!=right.Length)return false;
+            for(int i=0;i<left.Length;i++)if(left[i]!=right[i])return false;
+            return true;
         }
 #endif
     }
