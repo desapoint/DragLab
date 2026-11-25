@@ -4017,12 +4017,14 @@ namespace DragLab.Runtime
             PartCartLine line = null;
             bool activeHold = false;
             var vehicleSpec = source.catalog.Spec(source.cars.Find(value => value.instanceId == carId).vehicleId);
-            foreach (var candidate in source.catalog.parts.Where(value => value != null && value.price >= 0)
+            foreach (var candidate in source.catalog.parts.Where(value => value != null && value.price > 0)
                 .OrderBy(value => value.id, StringComparer.Ordinal))
             {
                 if (!source.catalog.Fits(vehicleSpec, candidate)) continue;
-                if (!source.inventory.market.parts.Any(value => value != null && value.units > 0 &&
-                    value.definitions != null && value.definitions.Contains(candidate.id))) continue;
+                var candidateStock = source.inventory.market.parts.FirstOrDefault(value => value != null && value.units > 0 &&
+                    value.definitions != null && value.definitions.Contains(candidate.id) &&
+                    value.definitions.Any(alias => alias != candidate.id && source.catalog.Find(alias) != null));
+                if (candidateStock == null) continue;
                 var trial = CartPreviewLiteralTestClone.Copy(source);
                 trial.inventory.cart = null;
                 var trialLine = new PartCartLine { action = CartAction.NewSet, definitionId = candidate.id, quantity = 1 };
@@ -4036,7 +4038,94 @@ namespace DragLab.Runtime
             trace.Assert(activeHold, "reservation override fixture has an actual active held supply row");
             if (definition == null || !activeHold) { trace.Add("OPEN|borrowed-market-reservation-seam|actual authored active hold unavailable"); return; }
 
-            L1DQuerySparseTotalParity(trace, "sparse quote with active local supply reservation", source, carId, line, success: true);
+            L1DQuerySparseTotalParity(trace, "sparse quote with active local supply reservation", source, carId, line, success: true,
+                expectReservationCapture: true);
+
+            // Keep a real active reservation, but split its held quantity across
+            // the current and a prior market generation and key one row by an
+            // authored alias from the same stock identity.
+            var heldStock = source.inventory.market.parts.First(row => row.definitions.Contains(line.definitionId));
+            string heldAlias = heldStock.definitions.FirstOrDefault(id => id != line.definitionId && source.catalog.Find(id) != null);
+            if (heldAlias != null)
+            {
+                // Pin a warm index before adding a duplicate shelf alias: the
+                // cold legacy index builder rejects duplicate keys by design.
+                PartsMarket.Stock(source, definition);
+                var capturedSupply = source.inventory.cart.supply;
+                int originalGeneration = source.inventory.market.generation;
+                int originalStockUnits = heldStock.units;
+                int originalLineQuantity = line.quantity;
+                int originalReservedQuantity = source.inventory.cart.lines[0].quantity;
+                int originalDefinitionCount = heldStock.definitions.Count;
+                try
+                {
+                    if (source.inventory.market.generation == 0) source.inventory.market.generation = 1;
+                    heldStock.units = 1;
+                    line.quantity = 3;
+                    source.inventory.cart.lines[0].quantity = 3;
+                    source.inventory.cart.supply = new List<ReservedPartSupply>
+                    {
+                        new ReservedPartSupply { definitionId = line.definitionId, units = 1,
+                            generation = source.inventory.market.generation },
+                        new ReservedPartSupply { definitionId = heldAlias, units = 1,
+                            generation = source.inventory.market.generation - 1 }
+                    };
+                    L1DQuerySparseTotalParity(trace, "sparse quote with mixed-generation alias holds", source, carId, line,
+                        success: true, expectReservationCapture: true, expectedAvailableBefore: 2);
+                    // The repeated shelf alias must not make its single keyed
+                    // reservation count more than once.
+                    heldStock.definitions.Add(heldAlias);
+                    L1DQuerySparseTotalParity(trace, "sparse quote with duplicate shelf alias", source, carId, line,
+                        success: true, expectReservationCapture: true, expectedAvailableBefore: 2);
+                }
+                finally
+                {
+                    while (heldStock.definitions.Count > originalDefinitionCount)
+                        heldStock.definitions.RemoveAt(heldStock.definitions.Count - 1);
+                    source.inventory.market.generation = originalGeneration;
+                    heldStock.units = originalStockUnits;
+                    line.quantity = originalLineQuantity;
+                    source.inventory.cart.lines[0].quantity = originalReservedQuantity;
+                    source.inventory.cart.supply = capturedSupply;
+                }
+            }
+            else trace.Add("OPEN|sparse-alias-hold|no authored alias in selected market identity");
+
+            // A cold index exercises the ordered shelf scan; a deliberately stale
+            // warm entry verifies parity when the legacy anchor lookup points at a
+            // different row than the current ordered shelf contents.
+            var savedIndex = source.inventory.market.index;
+            source.inventory.market.index = null;
+            try { L1DQuerySparseTotalParity(trace, "sparse quote with cold stock index", source, carId, line, success: true,
+                expectReservationCapture: true); }
+            finally { source.inventory.market.index = savedIndex; }
+            var otherStock = source.inventory.market.parts.FirstOrDefault(row => row != heldStock && row.units > 0);
+            if (otherStock != null)
+            {
+                var warmIndex = source.inventory.market.index == null
+                    ? new Dictionary<string, NewPartStock>(StringComparer.Ordinal)
+                    : new Dictionary<string, NewPartStock>(source.inventory.market.index, StringComparer.Ordinal);
+                warmIndex[heldStock.definitions[0]] = otherStock;
+                source.inventory.market.index = warmIndex;
+                try { L1DQuerySparseTotalParity(trace, "sparse quote with stale warm anchor index", source, carId, line, success: true,
+                    expectReservationCapture: true); }
+                finally { source.inventory.market.index = savedIndex; }
+            }
+
+            var originalSupply = source.inventory.cart.supply;
+            source.inventory.cart.supply = new List<ReservedPartSupply>(originalSupply) { null };
+            try { L1DQuerySparseTotalParity(trace, "null reservation entry preserves setup failure order", source, carId, line, success: false); }
+            finally { source.inventory.cart.supply = originalSupply; }
+
+            int generation = source.inventory.market.generation;
+            source.inventory.cart.supply = new List<ReservedPartSupply>
+            {
+                new ReservedPartSupply { definitionId = line.definitionId, generation = generation, units = int.MaxValue },
+                new ReservedPartSupply { definitionId = line.definitionId, generation = generation, units = 1 }
+            };
+            try { L1DQuerySparseTotalParity(trace, "overflowing matching holds preserve the checked setup exception", source, carId, line, success: false); }
+            finally { source.inventory.cart.supply = originalSupply; }
+
             var unrelated = source.inventory.market.parts.Last(row => !row.definitions.Contains(line.definitionId));
             string unrelatedAlias = unrelated.definitions[0];
             unrelated.definitions[0] = null;
@@ -4086,7 +4175,7 @@ namespace DragLab.Runtime
         }
 
         static void L1DQuerySparseTotalParity(Trace trace, string label, PlayerProfile source, string carId,
-            PartCartLine line, bool success)
+            PartCartLine line, bool success, bool expectReservationCapture = false, int? expectedAvailableBefore = null)
         {
             var input = CartQueryInput.Capture(new[] { line });
             var reservations = L1DQueryEmptyReservations();
@@ -4097,16 +4186,26 @@ namespace DragLab.Runtime
             var full = L1DQueryInvoke(source, carId, input, reservations, CartQueryPurpose.TotalOnly,
                 CartQueryOutputRequest.None, policy, clock, true, false, trace, label + " / full",
                 includeReadProvenance: false)?.TotalResult;
-            var sparse = L1DQueryInvoke(source, carId, input, reservations, CartQueryPurpose.TotalOnly,
-                CartQueryOutputRequest.None, policy, clock, true, false, trace, label + " / sparse",
-                includeReadProvenance: false, useSparseTotalLedger: true)?.TotalResult;
+            var timing = new long[(int)CartQueryWorkTiming.Phase.Count];
+            CartQueryTotalResult sparse;
+            using (CartQueryWorkTiming.Attach(timing))
+                sparse = L1DQueryInvoke(source, carId, input, reservations, CartQueryPurpose.TotalOnly,
+                    CartQueryOutputRequest.None, policy, clock, true, false, trace, label + " / sparse",
+                    includeReadProvenance: false, useSparseTotalLedger: true)?.TotalResult;
+            bool reservationCapture = timing[(int)CartQueryWorkTiming.Phase.TotalReservationCapture] > 0;
+            bool expectedQuote = !expectedAvailableBefore.HasValue ||
+                full?.PurchaseRows.FirstOrDefault()?.AvailableBefore == expectedAvailableBefore.Value &&
+                sparse?.PurchaseRows.FirstOrDefault()?.AvailableBefore == expectedAvailableBefore.Value &&
+                full.PurchaseRows.Any(row => row.ExpressUnits > 0 && row.Fee > 0) &&
+                sparse.PurchaseRows.Any(row => row.ExpressUnits > 0 && row.Fee > 0);
             trace.Assert(full?.Success == success && sparse?.Success == success &&
                 full.ErrorStage == sparse.ErrorStage && full.ErrorIndex == sparse.ErrorIndex &&
                 full.ErrorType == sparse.ErrorType && full.ErrorMessage == sparse.ErrorMessage &&
                 full.ErrorParameterName == sparse.ErrorParameterName &&
                 L1DPresentationValuesEqual(full, sparse) &&
                 (success ? full.PurchaseRows.Length > 0 : full.ErrorStage == CartQueryErrorStage.TotalSetup) &&
-                before == SourceSnapshot(source) && stockBefore == C0MarketIndexSnapshot(source),
+                before == SourceSnapshot(source) && stockBefore == C0MarketIndexSnapshot(source) &&
+                (!expectReservationCapture || reservationCapture) && expectedQuote,
                 label + " / exact pricing, supply or first error and owner/index purity");
         }
 

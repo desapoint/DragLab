@@ -14,7 +14,7 @@ namespace DragLab.Domain.Mechanics
             SourceHeader, SourceAssets, SourceBuilds, SourceDefinitions, SourceStock, SourceJobs, SourceQueryInput,
             PhysicalApplySnapshot, PhysicalBuildSnapshot, PhysicalHealthySnapshot,
             PartsMarketShelfValidation, PartsMarketReservationValidation, PartsMarketIdentityValidation,
-            PartsMarketEngineValidation, PartsMarketShelfIndexed, Count
+            PartsMarketEngineValidation, PartsMarketShelfIndexed, TotalReservationCapture, Count
         }
 
         [ThreadStatic] static long[] current;

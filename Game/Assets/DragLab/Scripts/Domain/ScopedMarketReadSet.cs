@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace DragLab.Domain.Mechanics
 {
-    // Dormant owner-thread projection of the current stock/reservation algorithms.
+    // Owner-thread projection of the current stock/reservation algorithms.
     // It borrows the source graph only while open and never publishes mutations.
     internal sealed class ScopedMarketReadSet : IDisposable
     {
@@ -347,6 +347,8 @@ namespace DragLab.Domain.Mechanics
             parent = scope; owner = profile;
             this.directAliases = directAliases;
             bool reserved = CartReservations.Active(profile);
+            bool captureHolds = reserved && directAliases != null;
+            Dictionary<string, (int Current, int All)> heldByAlias = null;
             foreach (var stock in profile.inventory.market.parts)
             {
                 int initialUnits=stock.units;
@@ -356,14 +358,78 @@ namespace DragLab.Domain.Mechanics
                 if (reserved)
                 {
                     var definition = scope.FindDefinitionValue(stock.definitions[0]);
-                    var heldNow = Held(definition, true);
-                    remaining[group] = Math.Max(0, initialUnits - heldNow) + (includeReserved ? Held(definition) : 0);
+                    if (captureHolds)
+                    {
+                        captureHolds = false;
+                        if (definition != null) heldByAlias = CaptureLedgerHolds();
+                    }
+                    if (heldByAlias != null && definition != null && TryReadLedgerHolds(definition, heldByAlias, includeReserved, out var held))
+                        remaining[group] = Math.Max(0, initialUnits - held.Current) + (includeReserved ? held.All : 0);
+                    else
+                    {
+                        var heldNow = Held(definition, true);
+                        remaining[group] = Math.Max(0, initialUnits - heldNow) + (includeReserved ? Held(definition) : 0);
+                    }
                 }
                 // Preserve the whole ordered shelf scan and the dictionary's
                 // null-key failure, even for rows Total does not price.
                 foreach (string id in stock.definitions)
                     if (directAliases == null || id == null || directAliases.Contains(id)) stocks[id] = stock;
             }
+        }
+
+        Dictionary<string, (int Current, int All)> CaptureLedgerHolds()
+        {
+            // This optimization requires the owner-thread Total reader without a
+            // definition observer. Leave custom readers on the ordered reads.
+            if (parent.browserReservationCleared || parent.sharedCatalog is not CartQueryDeferredCatalogRead reader ||
+                !reader.TryBorrowDefinitionOrdinals(out _, out _)) return null;
+            var supply = owner.inventory.cart.supply;
+            if (supply == null) return null;
+            using var timing = CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.TotalReservationCapture);
+            var totals = new Dictionary<string, (int Current, int All)>(StringComparer.Ordinal);
+            int generation = owner.inventory.market.generation;
+            int allUnits = 0;
+            foreach (var hold in supply)
+            {
+                if (hold?.definitionId == null) return null;
+                int units = parent.CurrentHold(hold);
+                // Stay within the entire domain of the original checked sums.
+                // Malformed or unbounded input follows their exact error order.
+                if (units < 0 || units > int.MaxValue - allUnits) return null;
+                allUnits += units;
+                totals.TryGetValue(hold.definitionId, out var prior);
+                totals[hold.definitionId] = (prior.Current + (hold.generation == generation ? units : 0), prior.All + units);
+            }
+            return totals;
+        }
+
+        bool TryReadLedgerHolds(PartDefinition request, Dictionary<string, (int Current, int All)> totals, bool includeReserved,
+            out (int Current, int All) held)
+        {
+            // Resolve through the same market index and product fallback as Held.
+            // The ledger's separate alias map can select a different source row.
+            var row = parent.ResolveStockRow(request);
+            parent.RegisterStockReferenceGroup(row);
+            totals.TryGetValue(request.id, out held);
+            if (row == null)
+            {
+                // A miss is not cached. The first product search may repair its
+                // private catalogue index before the second legacy stock read.
+                if (includeReserved) held.All = Held(request);
+                return true;
+            }
+            var aliases = row.definitions;
+            if (aliases == null) return false;
+            for (int index = 0; index < aliases.Count; index++)
+            {
+                string alias = aliases[index];
+                if (alias == null || alias == request.id || !totals.TryGetValue(alias, out var value) ||
+                    aliases.IndexOf(alias) != index) continue;
+                held.Current += value.Current;
+                held.All += value.All;
+            }
+            return true;
         }
 
         internal int Held(PartDefinition request, bool currentOnly = false)
