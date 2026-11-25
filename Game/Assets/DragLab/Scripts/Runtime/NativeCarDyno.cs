@@ -8,7 +8,7 @@ namespace DragLab.Runtime
 {
     internal sealed partial class NativeMenuShell
     {
-        VisualElement OwnedCarDyno(OwnedCar car,CarInspection comparedTo=null)
+        VisualElement OwnedCarDyno(OwnedCar car,ref OwnedInspection viewedInspection,CarInspection comparedTo=null)
         {
             var panel = new VisualElement { name = "ownedCarDyno", pickingMode = PickingMode.Ignore };
             panel.AddToClassList("car-dyno");
@@ -16,10 +16,10 @@ namespace DragLab.Runtime
                 var missing = new Label("No engine attached"); missing.AddToClassList("car-warning"); panel.Add(missing); return panel;
             }
             try {
-                var cached=InspectOwned(car);if(cached==null)throw new InvalidOperationException("Inspection unavailable");
+                var cached=viewedInspection??=InspectOwned(car);if(cached==null)throw new InvalidOperationException("Inspection unavailable");
                 var stats=cached.Stats;
                 if(comparedTo!=null){panel.Add(ComparisonDyno(comparedTo,stats,"ownedDynoPlot"));return panel;}
-                var healthy=OwnedHealthy(car);
+                var healthy=OwnedHealthy(car,cached);
                 TorqueUnit units = SharedUnitSettings.Current.torque;
                 panel.Add(new NativeDynoPanel(new[] {
                     new NativeDynoSeries("Current","Current",stats,NativeDynoStyle.Primary),

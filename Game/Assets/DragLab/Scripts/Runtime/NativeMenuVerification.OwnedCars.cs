@@ -73,6 +73,41 @@ namespace DragLab.Runtime
                 foreach(var car in cars){
                     game.QueueNativeNavigation("Garage",true);yield return new WaitForSecondsRealtime(.4f);shell.InvalidateOwnedGrid();shell.Refresh();yield return null;
                     shell.Root.Q<ScrollView>("ownedCars").ScrollTo(shell.Root.Q("ownedCar:"+car.instanceId));yield return new WaitForSecondsRealtime(.15f);yield return Click(input,"ownedCar:"+car.instanceId);
+                    if(car==cars[0]){
+                        var refresh=typeof(NativeMenuShell).GetMethod("RefreshOwnedDetails",BindingFlags.Instance|BindingFlags.NonPublic);
+                        Check(refresh!=null,"Same-render owned-detail refresh entry point is available to the focused verification");
+                        var initialDyno=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                        Check(initialDyno!=null&&initialDyno.Series!=null&&initialDyno.Series.Count>=2,"Ordinary owned details expose current and no-wear inspections before the reuse check");
+                        if(refresh==null||initialDyno==null||initialDyno.Series==null||initialDyno.Series.Count<2){yield break;}
+                        var initialCurrent=initialDyno.Series[0].Inspection;var initialHealthy=initialDyno.Series[1].Inspection;
+                        Check(shell.Root.Q<NativeStatsPanel>("ownedCarStats")==null,"Closed Stats has not materialized before the warm inspection reuse check");
+                        int legacyBefore=NativePartPreviewCache.LegacyCarSignatureJsonCount;
+                        refresh.Invoke(shell,null);
+                        var warmDyno=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                        int expectedSignatures=ReferenceEquals(car,fixture.SelectedCar)||string.IsNullOrEmpty(fixture.SelectedCar?.engineAssemblyId)?1:2;
+                        Check(NativePartPreviewCache.LegacyCarSignatureJsonCount-legacyBefore==expectedSignatures,"Same-render detail refresh computes only the required current/viewed legacy car signatures");
+                        Check(warmDyno!=null&&ReferenceEquals(warmDyno.Series[0].Inspection,initialCurrent)&&ReferenceEquals(warmDyno.Series[1].Inspection,initialHealthy),"Same-render detail refresh reuses the warm current and no-wear inspection references");
+                        if(warmDyno==null||warmDyno.Series==null||warmDyno.Series.Count<2){yield break;}
+
+                        double originalFuel=car.fuel.litres;long sameRevision=fixture.revision;
+                        double capacity=fixture.catalog.Spec(car.vehicleId).fuel.capacityLitres;
+                        double changedFuel=originalFuel>.25?originalFuel-.25:Math.Min(capacity,originalFuel+.25);
+                        var originalDyno=warmDyno;
+                        try{
+                            car.fuel.litres=changedFuel;
+                            refresh.Invoke(shell,null);
+                            var changedDyno=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                            Check(fixture.revision==sameRevision&&changedFuel!=originalFuel&&changedDyno!=null&&changedDyno.Series.Count>=2
+                                &&!ReferenceEquals(changedDyno.Series[0].Inspection,originalDyno.Series[0].Inspection)
+                                &&!ReferenceEquals(changedDyno.Series[1].Inspection,originalDyno.Series[1].Inspection)
+                                &&Math.Abs(changedDyno.Series[0].Inspection.source.startingFuel.litres-changedFuel)<1e-9
+                                &&Math.Abs(changedDyno.Series[1].Inspection.source.startingFuel.litres-changedFuel)<1e-9,
+                                "Same-revision fuel change refreshes fresh current and no-wear inspections from the exact stored litres");
+                        }finally{
+                            car.fuel.litres=originalFuel;
+                            refresh.Invoke(shell,null);
+                        }
+                    }
                     var button=shell.Root.Q<Button>("ownedFittedParts");
                     Check(button!=null&&button.Q<FilledMenuIcon>()!=null&&!button.focusable&&button.tabIndex==-1,"Owned details expose the shared fitted-parts action: "+car.instanceId);
                     if(car==cars[0])foreach(int width in new[]{1024,1280}){

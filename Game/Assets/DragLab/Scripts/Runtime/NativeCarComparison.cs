@@ -52,8 +52,10 @@ namespace DragLab.Runtime
             return cached.Driving;
         }
         CarInspection OwnedHealthy(OwnedCar car)
+            =>OwnedHealthy(car,InspectOwned(car));
+        CarInspection OwnedHealthy(OwnedCar car,OwnedInspection cached)
         {
-            var cached=InspectOwned(car);if(cached==null)throw new InvalidOperationException("Inspection unavailable");
+            if(cached==null)throw new InvalidOperationException("Inspection unavailable");
             if(cached.Healthy==null){var source=InspectionBuild.Capture(game.Profile,car,healthy:true);cached.Healthy=NativePartBrowser.Inspect(source,partPreviewCache);}
             return cached.Healthy;
         }

@@ -14,9 +14,8 @@ namespace DragLab.Runtime
         readonly HashSet<string> ownedStatsShown=new HashSet<string>();
         readonly Dictionary<string,bool> ownedStatsCollapsed=new Dictionary<string,bool>();
         readonly List<RacingSurface> ownedStatsSurfaces=new List<RacingSurface>();
-        void BuildOwnedStats(VisualElement top,OwnedCar car,CarInspection comparedTo=null)
+        void BuildOwnedStats(VisualElement top,OwnedCar car,CarInspection inspection,CarInspection comparedTo=null)
         {
-            var inspection=InspectOwned(car)?.Stats;
             BuildInspectionStats(top,ownedDetailContent,inspection,comparedTo,car.instanceId,"ownedStatsToggle","ownedCarStats",ownedStatsShown,ownedStatsCollapsed,DecorateOwnedStats,()=>OwnedDriving(car),()=>OwnedDriving(game.Profile.SelectedCar),deferPanelCreation:comparedTo==null);
         }
         void BuildInspectionStats(VisualElement top,VisualElement content,CarInspection inspection,CarInspection comparedTo,string id,string toggleName,string panelName,

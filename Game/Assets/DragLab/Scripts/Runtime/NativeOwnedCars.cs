@@ -337,9 +337,12 @@ namespace DragLab.Runtime
             ClearOwnedDetailContent(); ownedDetailContent.tooltip = car.instanceId;
             var identity = new Label("#"+car.instanceId.Substring(Math.Max(0,car.instanceId.Length-6))); identity.AddToClassList("car-identity"); ownedDetailContent.Add(identity);
             bool current=car.instanceId==profile.selectedOwnedVehicleId;
-            var selected=InspectOwned(profile.SelectedCar)?.Stats;
-            bool comparing=!current&&comparingOwnedId==ownedDetailId&&selected!=null&&InspectOwned(car)!=null;
-            ownedCompare.EnableInClassList("hidden",current);ownedCompare.SetEnabled(!current&&selected!=null&&InspectOwned(car)!=null);ownedCompare.EnableInClassList("selected",comparing);
+            var selectedCar=profile.SelectedCar;
+            var selectedInspection=InspectOwned(selectedCar);
+            var selected=selectedInspection?.Stats;
+            OwnedInspection viewedInspection=ReferenceEquals(car,selectedCar)?selectedInspection:null;
+            bool comparing=!current&&comparingOwnedId==ownedDetailId&&selected!=null&&(viewedInspection??=InspectOwned(car))!=null;
+            ownedCompare.EnableInClassList("hidden",current);ownedCompare.SetEnabled(!current&&selected!=null&&(viewedInspection??=InspectOwned(car))!=null);ownedCompare.EnableInClassList("selected",comparing);
             ownedCompare.tooltip=ownedCompare.enabledSelf?"Compare with the selected car":"Comparison unavailable: engine or build data missing";
             if(comparing)ComparisonHeading(ownedDetailContent,VehicleCollection.DisplayName(profile.catalog,car));
             var body = new VisualElement { name = "ownedDetailsTopRow" }; body.AddToClassList("car-card-body"); body.AddToClassList("car-details-top"); ownedDetailContent.Add(body);
@@ -350,10 +353,10 @@ namespace DragLab.Runtime
             using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Preview))
                 visual.Add(CarPreview(detailBuild,car.paintHex));
             body.Add(CopyCarSummary(card.Q("carSummary")));
-            if(comparing)ComparisonSummary(body.Q(className:"car-summary"),selected,InspectOwned(car).Stats,ownedEntries[car.instanceId]);
+            if(comparing)ComparisonSummary(body.Q(className:"car-summary"),selected,viewedInspection.Stats,ownedEntries[car.instanceId]);
             using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailStatsAndDyno)) {
-                body.Add(OwnedCarDyno(car,comparing?selected:null));
-                BuildOwnedStats(body,car,comparing?selected:null);
+                body.Add(OwnedCarDyno(car,ref viewedInspection,comparing?selected:null));
+                BuildOwnedStats(body,car,(viewedInspection??=InspectOwned(car))?.Stats,comparing?selected:null);
             }
             var summary=body.Q(className:"car-summary");
             var primaryActions=new VisualElement{name="ownedPrimaryActions"};primaryActions.AddToClassList("car-detail-actions");summary.Add(primaryActions);primaryActions.Add(summary.Q<Button>("ownedStatsToggle"));
