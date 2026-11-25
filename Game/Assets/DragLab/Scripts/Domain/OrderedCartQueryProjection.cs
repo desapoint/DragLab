@@ -666,7 +666,7 @@ namespace DragLab.Domain.Mechanics
                         {
                             proposed[targetIndex] = CapturePhysicalPreview(owner, state, target,
                                 catalog, output.RunUnassistedProbe, facts, out var inspection,
-                                desktop, DesktopInspectionSide.Proposed, readChangedParts: ReadChangedParts,
+                                desktop, DesktopInspectionSide.Proposed, scope: scope, readChangedParts: ReadChangedParts,
                                 presentationOnly: output.PresentationOnly, prepared: prepared);
                             if (proposedInspections != null) proposedInspections[targetIndex] = inspection;
                         }
@@ -805,7 +805,9 @@ namespace DragLab.Domain.Mechanics
                     insertionOrdinal, part, state.IdentityFromOwnedField, capture);
                 // Keep the same definition check even for virtual parts whose
                 // detailed record is omitted from this output.
-                var category = catalog.FindDefinition(part.definitionId).category;
+                var definition = catalog.FindDefinition(part.definitionId);
+                prepared?.RecordDefinition(part.definitionId, definition);
+                var category = definition.category;
                 components?.Add(new CartBuildComponentSnapshot(component.Slot, part.definitionId,
                     category, identity, partSnapshot));
             }
@@ -851,6 +853,7 @@ namespace DragLab.Domain.Mechanics
             CartQueryOperationScope scope = null, CartInspectionMemo inspectionMemo = null,
             NumberFormatInfo numberFormat = null, PreparedCartPhysicalWork prepared = null)
         {
+            prepared?.BeginInspection(side, facts.Input, ReadInspectionIdentities(state, facts));
             CartInspectionMemo.DefinitionReads reads;
             MechanicalCatalog sourceCatalog;
             int revision;
@@ -870,11 +873,13 @@ namespace DragLab.Domain.Mechanics
                     }
                 }
                 sourceCatalog = null;
-                var reader = inspectionMemo == null ? null : scope.GetInspectionMemoReader(out sourceCatalog);
+                var reader = inspectionMemo == null && prepared == null ? null : scope.GetInspectionMemoReader(out sourceCatalog);
                 revision = sourceCatalog?.AuthoringRevision ?? 0;
                 var cached = inspectionMemo?.Find(sourceCatalog, reader, facts.Input, healthy, numberFormat);
-                reads = reader != null && cached == null ? new CartInspectionMemo.DefinitionReads() : null;
-                if (reads != null) reader.ObserveDefinition = reads.Record;
+                reads = inspectionMemo != null && cached == null ? new CartInspectionMemo.DefinitionReads() : null;
+                var previousObserver = reader?.ObserveDefinition;
+                if (prepared != null) reader.ObserveDefinition = prepared.RecordDefinition;
+                else if (reads != null) reader.ObserveDefinition = reads.Record;
                 try
                 {
                     build = cached?.source ?? facts.Input.Inspection(catalog, healthy);
@@ -885,7 +890,7 @@ namespace DragLab.Domain.Mechanics
                 }
                 finally
                 {
-                    if (reads != null) reader.ObserveDefinition = null;
+                    if (reader != null) reader.ObserveDefinition = previousObserver;
                 }
                 if (cached != null) return cached;
             }
@@ -906,6 +911,28 @@ namespace DragLab.Domain.Mechanics
             if (reads != null) inspectionMemo.Store(sourceCatalog, revision, facts.Input, healthy, numberFormat, reads, result);
             desktop?.Add(side, result, build);
             return result;
+        }
+
+        static CartApplyIdentityRef[] ReadInspectionIdentities(CartApplyWorkingSet state, QueryBuildFacts facts)
+        {
+            var identities = new List<CartApplyIdentityRef>
+            {
+                state.IdentityFromOwnedField(facts.Car.Id),
+                state.IdentityFromOwnedField(facts.Car.EngineAssemblyId)
+            };
+            foreach (var component in facts.Components)
+            {
+                identities.Add(state.IdentityFromOwnedField(component.BindingId));
+                var part = component.Part;
+                if (part == null) continue;
+                identities.Add(state.IdentityFromOwnedField(part.instanceId));
+                identities.Add(state.IdentityFromOwnedField(part.ownerId));
+                identities.Add(state.IdentityFromOwnedField(part.storageId));
+                if (part.condition?.elements == null) continue;
+                foreach (var member in part.condition.elements)
+                    identities.Add(state.IdentityFromOwnedField(member?.id));
+            }
+            return identities.ToArray();
         }
 
         // Simulation initializes fresh parts. An inspection of existing fitted hardware

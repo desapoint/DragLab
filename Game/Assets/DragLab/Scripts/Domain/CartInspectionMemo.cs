@@ -36,6 +36,17 @@ namespace DragLab.Domain.Mechanics
                     definitions.Add(id, definition?.Copy());
             }
 
+            internal bool RecordExact(string id, PartDefinition definition)
+            {
+                if (id == null) return definition == null;
+                if (!definitions.TryGetValue(id, out var captured))
+                {
+                    definitions.Add(id, definition?.Copy());
+                    return true;
+                }
+                return captured == null ? definition == null : MarketCatalogLayout.SameAuthoredDefinition(captured, definition);
+            }
+
             internal bool Matches(ICartCatalogRead reader)
             {
                 foreach (var pair in definitions)
@@ -44,6 +55,18 @@ namespace DragLab.Domain.Mechanics
                     if (pair.Value == null ? current != null :
                         !MarketCatalogLayout.SameAuthoredDefinition(current, pair.Value))
                         return false;
+                }
+                return true;
+            }
+
+            internal bool SameCaptured(DefinitionReads other)
+            {
+                if (other == null || definitions.Count != other.definitions.Count) return false;
+                foreach (var pair in definitions)
+                {
+                    if (!other.definitions.TryGetValue(pair.Key, out var captured)) return false;
+                    if (pair.Value == null ? captured != null :
+                        !MarketCatalogLayout.SameAuthoredDefinition(pair.Value, captured)) return false;
                 }
                 return true;
             }

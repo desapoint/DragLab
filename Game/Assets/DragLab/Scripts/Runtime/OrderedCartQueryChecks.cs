@@ -1481,6 +1481,7 @@ namespace DragLab.Runtime
                 ReferenceEquals(noRows.Current.Single(), noRows.Proposed.Single()),
                 "detached empty plan reuses one Current and Proposed snapshot");
             CheckPreparation("prepared/Current-only fallback", empty, output: currentOnly);
+            L1DQueryPreparedReadProofChecks(trace, owner, carId, install, replaceMember, comparison, policy, reservations);
             CheckPreparation("prepared/null captured source", null, success: false);
             CheckPreparation("prepared/invalid row after current", new[] { invalid }, success: false);
             CheckPreparation("prepared/captured sequence failure",
@@ -1580,6 +1581,173 @@ namespace DragLab.Runtime
                 offer.power = originalPower;
                 fitted.condition.leakSeverity = originalLeak;
                 CultureInfo.CurrentCulture = previousCulture;
+            }
+        }
+
+        static void L1DQueryPreparedReadProofChecks(Trace trace, PlayerProfile owner, string carId, PartCartLine install,
+            PartCartLine replaceMember, CartQueryOutputRequest output, ValuationPolicy policy, ReservedBuildContext reservations)
+        {
+            var car = owner.SelectedCar;
+            var catalog = owner.catalog;
+            var spec = catalog.Spec(car.vehicleId);
+            var input = CartQueryInput.Capture(new[] { install });
+            var unitInput = CartQueryInput.Capture(new[] { replaceMember });
+            var emptyInput = CartQueryInput.Capture(Array.Empty<PartCartLine>());
+            var oldCulture = CultureInfo.CurrentCulture;
+            var oldUiCulture = CultureInfo.CurrentUICulture;
+            var culture = CultureInfo.GetCultureInfo("fr-CA");
+            try
+            {
+                CultureInfo.CurrentCulture = culture;
+                CultureInfo.CurrentUICulture = culture;
+                OrderedCartQueryProjection.PreparedCartPhysicalWork Prepare(CartQueryInput rows)
+                    => OrderedCartQueryProjection.PreparePhysicalPresentation(owner, carId, rows, reservations, output, policy);
+                var original = Prepare(input);
+                var currentReplay = Prepare(input);
+                trace.Assert(original.MatchesPreparation(currentReplay) && !original.MatchesPreparation(original),
+                    "equal live replay proves the same prepared comparison and self-comparison cannot stand in for it");
+                trace.Assert(!System.Threading.Tasks.Task.Run(() => original.MatchesPreparation(currentReplay)).GetAwaiter().GetResult(),
+                    "physical read proof is unavailable away from its capture thread");
+                const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+                var proofRows = (System.Collections.IList)original.GetType().GetField("proofJobs", fields).GetValue(original);
+                var identitiesField = proofRows[0].GetType().GetField("Identities", fields);
+                var installedIdentities = (CartApplyIdentityRef[])identitiesField.GetValue(proofRows[0]);
+                var plannedIdentities = (CartApplyIdentityRef[])identitiesField.GetValue(proofRows[proofRows.Count - 1]);
+                trace.Assert(installedIdentities.All(id => !id.IsVirtual) && plannedIdentities.Any(id => id.IsVirtual),
+                    "fitted identity proof retains existing and virtual namespaces through the ordered transition");
+                var worker = original.StartCalculation();
+                trace.Assert(original.MatchesPreparation(Prepare(input)) && worker.GetAwaiter().GetResult().Success,
+                    "owner retains the comparison proof after handing off both jobs and simulation metadata");
+                trace.Assert(!original.MatchesPreparation(Prepare(CartQueryInput.Capture(new[] { install }))),
+                    "proof is bound to the original immutable Cart request");
+                var differentOwner = CartPreviewLiteralTestClone.Copy(owner);
+                var differentOwnerPreparation = OrderedCartQueryProjection.PreparePhysicalPresentation(differentOwner, carId,
+                    input, reservations, output, policy);
+                trace.Assert(!original.MatchesPreparation(differentOwnerPreparation),
+                    "equivalent values from a different owner do not admit the prior worker result");
+
+                long revision = owner.revision;
+                int authoring = catalog.AuthoringRevision;
+                void Reject(string label, Action change, Action restore, CartQueryInput rows = null)
+                {
+                    rows ??= input;
+                    var before = Prepare(rows);
+                    try
+                    {
+                        change();
+                        trace.Assert(!before.MatchesPreparation(Prepare(rows)), label);
+                    }
+                    finally { restore(); }
+                    trace.Assert(before.MatchesPreparation(Prepare(rows)), label + " / value restoration matches again");
+                }
+                double fuel = car.fuel.litres, oil = car.fluids.oilLitres;
+                float cam = car.tune.camTimingDegrees;
+                Reject("fuel changed at the same owner revision", () => car.fuel.litres -= .1, () => car.fuel.litres = fuel);
+                Reject("oil changed at the same owner revision", () => car.fluids.oilLitres -= .1, () => car.fluids.oilLitres = oil);
+                Reject("tune changed at the same owner revision", () => car.tune.camTimingDegrees += 1, () => car.tune.camTimingDegrees = cam);
+                var piston = WpmInstalledPart(owner, car, PartCategory.Pistons).condition.elements[0];
+                float pistonHealth = piston.health;
+                Reject("wear changed on a single fitted member", () => piston.health *= .9f, () => piston.health = pistonHealth, unitInput);
+                var invalidRows = CartQueryInput.Capture(new[] { new PartCartLine
+                    { action = (CartAction)int.MaxValue, assetId = "prepared-proof/invalid" } });
+                var invalidBefore = Prepare(invalidRows);
+                trace.Assert(invalidBefore.MatchesPreparation(Prepare(invalidRows)) &&
+                    invalidBefore.StartCalculation().GetAwaiter().GetResult().ErrorStage == CartQueryErrorStage.PhysicalRow,
+                    "equivalent comparison failures retain the reached job prefix and later row error");
+                Reject("different reached Current inputs invalidate even the same later row error",
+                    () => piston.health *= .9f, () => piston.health = pistonHealth, invalidRows);
+                try
+                {
+                    car.fluids.oilLitres = double.NaN;
+                    var failedResolve = Prepare(invalidRows);
+                    trace.Assert(failedResolve.MatchesPreparation(Prepare(invalidRows)) &&
+                        failedResolve.StartCalculation().GetAwaiter().GetResult().ErrorStage == CartQueryErrorStage.PhysicalResolve,
+                        "equal reached values can admit the same original failed simulation preparation");
+                    Reject("changed fitted facts invalidate even the same early resolve error",
+                        () => piston.health *= .9f, () => piston.health = pistonHealth, invalidRows);
+                }
+                finally { car.fluids.oilLitres = oil; }
+
+                var fittedHead = WpmInstalledPart(owner, car, PartCategory.HeadIntake);
+                var factoryHead = catalog.Find(catalog.Recipe(car.vehicleId)[PartCategory.HeadIntake]);
+                string originalHead = fittedHead.definitionId;
+                fittedHead.definitionId = catalog.parts.First(part => part.category == PartCategory.HeadIntake &&
+                    part.id != factoryHead.id && catalog.Fits(spec, part)).id;
+                try
+                {
+                    var readOem = Prepare(emptyInput);
+                    float mass = factoryHead.massKg;
+                    Reject("unfitted OEM reference changed in place", () => factoryHead.massKg += 5,
+                        () => factoryHead.massKg = mass, emptyInput);
+                    trace.Assert(readOem.StartCalculation().GetAwaiter().GetResult().Success,
+                        "OEM reference fixture reaches a successful fitted comparison");
+                }
+                finally { fittedHead.definitionId = originalHead; }
+
+                var tirePack = WpmInstalledPart(owner, car, PartCategory.Tires);
+                var tire = tirePack.condition.tires[0];
+                var cornerDefinition = catalog.parts.First(part => part.category == PartCategory.Tires &&
+                    part.id != tirePack.definitionId && catalog.Fits(spec, part));
+                string originalTire = tire.definitionId;
+                tire.definitionId = cornerDefinition.id;
+                try
+                {
+                    float grip = cornerDefinition.grip;
+                    Reject("authored tire override changed at one fitted corner", () => cornerDefinition.grip += .03f,
+                        () => cornerDefinition.grip = grip);
+                    int ordinal = catalog.parts.IndexOf(cornerDefinition);
+                    var otherDefinition = cornerDefinition.Copy();
+                    otherDefinition.id = "prepared-proof/unreached-tire";
+                    Reject("a reached corner definition disappeared",
+                        () => catalog.parts[ordinal] = otherDefinition, () => catalog.parts[ordinal] = cornerDefinition);
+                }
+                finally { tire.definitionId = originalTire; }
+                var wheelPack = WpmInstalledPart(owner, car, PartCategory.Wheels);
+                var wheel = wheelPack.condition.elements[0];
+                var cornerWheel = catalog.parts.First(part => part.category == PartCategory.Wheels &&
+                    part.id != wheelPack.definitionId && catalog.Fits(spec, part));
+                string originalWheel = wheel.definitionId;
+                wheel.definitionId = cornerWheel.id;
+                try
+                {
+                    float mass = cornerWheel.massKg;
+                    Reject("authored wheel override changed at one fitted corner", () => cornerWheel.massKg += 1,
+                        () => cornerWheel.massKg = mass);
+                }
+                finally { wheel.definitionId = originalWheel; }
+                trace.Assert(owner.revision == revision && catalog.AuthoringRevision == authoring,
+                    "proof mutation controls do not depend on a save or catalog revision increment");
+
+                var engineSlots = MechanicalCatalog.EngineSlots;
+                PartCategory first = engineSlots[0], second = engineSlots[1];
+                Reject("global engine-slot order changed",
+                    () => { engineSlots[0] = second; engineSlots[1] = first; },
+                    () => { engineSlots[0] = first; engineSlots[1] = second; });
+
+                var listing = owner.vehicleStock.listings.First();
+                int listingPrice = listing.price;
+                try
+                {
+                    var prior = Prepare(input);
+                    listing.price = 0;
+                    trace.Assert(prior.MatchesPreparation(Prepare(input)),
+                        "physical proof deliberately leaves unrelated sale-listing freshness to exact repricing");
+                }
+                finally { listing.price = listingPrice; }
+
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+                trace.Assert(!original.MatchesPreparation(Prepare(input)), "a different formatting culture requires a new calculation");
+                CultureInfo.CurrentCulture = (CultureInfo)culture.Clone();
+                CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator = "?";
+                var customCulture = Prepare(input);
+                trace.Assert(!original.MatchesPreparation(customCulture) && !customCulture.MatchesPreparation(Prepare(input)),
+                    "proof makes no reusable claim for caller-mutable culture settings");
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = oldCulture;
+                CultureInfo.CurrentUICulture = oldUiCulture;
             }
         }
 

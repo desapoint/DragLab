@@ -29,17 +29,49 @@ namespace DragLab.Domain.Mechanics
                 }
             }
 
+            sealed class ProofJob
+            {
+                internal readonly DesktopInspectionSide Side;
+                internal readonly ConcreteInstalledBuildInput Input;
+                internal readonly CartApplyIdentityRef[] Identities;
+                internal bool PreparedSimulation, CaptureSnapshot;
+                internal ProofJob(DesktopInspectionSide side, ConcreteInstalledBuildInput input, CartApplyIdentityRef[] identities)
+                { Side = side; Input = input; Identities = identities; }
+            }
+
             readonly CartQueryOutputRequest output;
+            readonly CartQueryInput input;
+            readonly WeakReference<PlayerProfile> owner;
+            readonly WeakReference<MechanicalCatalog> catalog;
+            readonly int capturedThread, catalogRevision;
+            readonly long profileRevision, storageCommit;
+            readonly PartCategory[] engineSlots;
             readonly CultureInfo culture, uiCulture;
+            readonly CultureInfo originalCulture, originalUiCulture;
+            readonly bool cultureIdentitySupported;
             List<InspectionJob> jobs = new List<InspectionJob>(3);
+            readonly List<ProofJob> proofJobs = new List<ProofJob>(3);
             CartQueryPhysicalResult ownerResult;
+            readonly CartInspectionMemo.DefinitionReads definitionReads = new CartInspectionMemo.DefinitionReads();
+            bool definitionReadsConsistent = true;
             bool captureStats, reuseCurrentForStats;
 
-            PreparedCartPhysicalWork(CartQueryOutputRequest output)
+            PreparedCartPhysicalWork(PlayerProfile owner, MechanicalCatalog catalog, CartQueryInput input, CartQueryOutputRequest output)
             {
                 this.output = output;
-                culture = CultureInfo.ReadOnly(CultureInfo.CurrentCulture);
-                uiCulture = CultureInfo.ReadOnly(CultureInfo.CurrentUICulture);
+                this.input = input;
+                this.owner = new WeakReference<PlayerProfile>(owner);
+                this.catalog = catalog == null ? null : new WeakReference<MechanicalCatalog>(catalog);
+                capturedThread = Thread.CurrentThread.ManagedThreadId;
+                profileRevision = owner?.revision ?? -1;
+                storageCommit = owner?.storageCommit ?? -1;
+                catalogRevision = catalog?.AuthoringRevision ?? -1;
+                engineSlots = (PartCategory[])MechanicalCatalog.EngineSlots.Clone();
+                originalCulture = CultureInfo.CurrentCulture;
+                originalUiCulture = CultureInfo.CurrentUICulture;
+                cultureIdentitySupported = originalCulture.IsReadOnly && originalUiCulture.IsReadOnly;
+                culture = CultureInfo.ReadOnly(originalCulture);
+                uiCulture = CultureInfo.ReadOnly(originalUiCulture);
             }
 
             internal static PreparedCartPhysicalWork Prepare(PlayerProfile owner, string carId, CartQueryInput input,
@@ -52,20 +84,111 @@ namespace DragLab.Domain.Mechanics
                     !output.PresentationOnly || output.IncludeHealthyProposed || output.RunUnassistedProbe)
                     throw new ArgumentException("Prepared Cart presentation requires a single Current target and supports only static Current, No wear, and Planned output.", nameof(output));
 
-                var work = new PreparedCartPhysicalWork(output);
+                var work = new PreparedCartPhysicalWork(owner, owner?.catalog, input, output);
                 using var scope = new CartQueryOperationScope(owner, includeReadProvenance: false);
                 work.ownerResult = EvaluatePhysical(scope, carId, input, reservations, output, policy, prepared: work);
                 return work;
             }
 
+            internal void BeginInspection(DesktopInspectionSide side, ConcreteInstalledBuildInput input, CartApplyIdentityRef[] identities)
+                => proofJobs.Add(new ProofJob(side, input, identities));
+
             internal void Add(DesktopInspectionSide side, InspectionBuild build, CarSimulation simulation)
-                => jobs.Add(new InspectionJob(side, build, simulation));
+            {
+                jobs.Add(new InspectionJob(side, build, simulation));
+                proofJobs[proofJobs.Count - 1].PreparedSimulation = true;
+            }
+
+            internal void RecordDefinition(string id, PartDefinition definition)
+            {
+                if (id == null) return;
+                if (!definitionReads.RecordExact(id, definition)) definitionReadsConsistent = false;
+            }
+
+            // Capture the second operand from the live owner at admission.
+            // The caller independently checks the view and the current quote.
+            internal bool MatchesPreparation(PreparedCartPhysicalWork other)
+            {
+                if (other == null || ReferenceEquals(this, other) || !cultureIdentitySupported || !other.cultureIdentitySupported ||
+                    Thread.CurrentThread.ManagedThreadId != capturedThread ||
+                    capturedThread != other.capturedThread || !ReferenceEquals(input, other.input) ||
+                    !ReferenceEquals(output, other.output) || profileRevision != other.profileRevision ||
+                    storageCommit != other.storageCommit || catalogRevision != other.catalogRevision ||
+                    !ReferenceEquals(originalCulture, other.originalCulture) ||
+                    !ReferenceEquals(originalUiCulture, other.originalUiCulture) ||
+                    !SameSlots(engineSlots, other.engineSlots) || proofJobs.Count != other.proofJobs.Count)
+                    return false;
+                if (catalog == null || other.catalog == null ||
+                    !owner.TryGetTarget(out var firstOwner) || !other.owner.TryGetTarget(out var secondOwner) ||
+                    !ReferenceEquals(firstOwner, secondOwner) || !catalog.TryGetTarget(out var firstCatalog) ||
+                    !other.catalog.TryGetTarget(out var secondCatalog) || !ReferenceEquals(firstCatalog, secondCatalog)) return false;
+                for (int i = 0; i < proofJobs.Count; i++)
+                {
+                    var a = proofJobs[i];
+                    var b = other.proofJobs[i];
+                    if (a.Side != b.Side || a.PreparedSimulation != b.PreparedSimulation ||
+                        a.CaptureSnapshot != b.CaptureSnapshot || !a.Identities.AsSpan().SequenceEqual(b.Identities) ||
+                        !a.Input.SameInspectionInputs(b.Input)) return false;
+                }
+                if (!definitionReadsConsistent || !other.definitionReadsConsistent ||
+                    !definitionReads.SameCaptured(other.definitionReads) ||
+                    ownerResult?.ErrorStage == CartQueryErrorStage.Freshness ||
+                    other.ownerResult?.ErrorStage == CartQueryErrorStage.Freshness) return false;
+                return SameMetadata(ownerResult, other.ownerResult) && captureStats == other.captureStats &&
+                    reuseCurrentForStats == other.reuseCurrentForStats;
+            }
+
+            static bool SameSlots(PartCategory[] a, PartCategory[] b)
+            {
+                if (a == null || b == null || a.Length != b.Length) return false;
+                for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+                return true;
+            }
+
+            static bool SameMetadata(CartQueryPhysicalResult a, CartQueryPhysicalResult b)
+            {
+                if (a == null || b == null || a.Success != b.Success || a.ErrorStage != b.ErrorStage ||
+                    a.ErrorType != b.ErrorType || a.ErrorMessage != b.ErrorMessage ||
+                    a.ErrorParameterName != b.ErrorParameterName || a.ErrorIndex != b.ErrorIndex) return false;
+                var aa = a.ApplyResult; var bb = b.ApplyResult;
+                if ((aa == null) != (bb == null)) return false;
+                if (aa != null && (aa.Succeeded != bb.Succeeded || aa.ErrorType != bb.ErrorType ||
+                    aa.ErrorMessage != bb.ErrorMessage || aa.ErrorParameterName != bb.ErrorParameterName ||
+                    aa.ErrorIndex != bb.ErrorIndex)) return false;
+                var ac = a.Current; var ap = a.Proposed; var bc = b.Current; var bp = b.Proposed;
+                bool aliasA = ac != null && ap != null && ac.Length == 1 && ap.Length == 1 && ReferenceEquals(ac[0], ap[0]);
+                bool aliasB = bc != null && bp != null && bc.Length == 1 && bp.Length == 1 && ReferenceEquals(bc[0], bp[0]);
+                return aliasA == aliasB && SamePreviewShape(ac, bc) && SamePreviewShape(ap, bp) &&
+                    SameHealthyShape(a.HealthyCurrent, b.HealthyCurrent);
+            }
+
+            static bool SamePreviewShape(CartPhysicalPreview[] a, CartPhysicalPreview[] b)
+            {
+                if ((a == null) != (b == null)) return false;
+                if (a == null) return true;
+                if (a.Length != b.Length) return false;
+                for (int i = 0; i < a.Length; i++)
+                    if (a[i] == null || b[i] == null || a[i].TargetCarId != b[i].TargetCarId ||
+                        !Nullable.Equals(a[i].EngineIdentity, b[i].EngineIdentity) ||
+                        !a[i].CarIdentity.Equals(b[i].CarIdentity)) return false;
+                return true;
+            }
+
+            static bool SameHealthyShape(CartHealthyInspectionPreview[] a, CartHealthyInspectionPreview[] b)
+            {
+                if ((a == null) != (b == null)) return false;
+                if (a == null) return true;
+                if (a.Length != b.Length) return false;
+                for (int i = 0; i < a.Length; i++) if (a[i] == null || b[i] == null || a[i].TargetCarId != b[i].TargetCarId) return false;
+                return true;
+            }
 
             internal void CaptureSnapshot(DesktopInspectionSide side)
             {
                 var job = jobs[jobs.Count - 1];
                 if (job.Side != side) throw new InvalidOperationException("Prepared Cart inspection sides are out of order.");
                 job.CaptureSnapshot = true;
+                proofJobs[proofJobs.Count - 1].CaptureSnapshot = true;
             }
 
             internal void CaptureStats(bool reuseCurrent)
@@ -76,10 +199,11 @@ namespace DragLab.Domain.Mechanics
 
             internal Task<CartQueryPhysicalResult> StartCalculation()
             {
+                if (Thread.CurrentThread.ManagedThreadId != capturedThread)
+                    throw new InvalidOperationException("Start prepared Cart work on its capture thread.");
                 var batch = Interlocked.Exchange(ref jobs, null);
                 if (batch == null) throw new InvalidOperationException("Prepared Cart inspection was already started.");
                 var metadata = ownerResult;
-                ownerResult = null;
                 var request = output;
                 var format = culture;
                 var errorFormat = uiCulture;
