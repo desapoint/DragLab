@@ -38,6 +38,16 @@ namespace DragLab.Runtime
             CartInspectionMemo inspectionMemo = null)
             => EvaluateCartQuery(carId, input, CartQueryPurpose.PhysicalOnly, output, false, false, inspectionMemo).PhysicalResult;
 
+        internal OrderedCartQueryProjection.PreparedCartPhysicalWork PrepareCartPhysicalPresentation(
+            string carId, CartQueryInput input, CartQueryOutputRequest output, CartInspectionMemo inspectionMemo = null)
+        {
+            NativePartsOwnerContext.AssertMainThread();
+            var owner = profile;
+            var reservations = CartReservationsForQuery(owner);
+            var policy = PricingPolicy;
+            return OrderedCartQueryProjection.PreparePhysicalPresentation(owner, carId, input, reservations, output, policy, inspectionMemo);
+        }
+
         internal CartQueryFeeResult QueryCartFee(string carId, CartQueryInput input)
             => EvaluateCartQuery(carId, input, CartQueryPurpose.FeeOnly, CartQueryOutputRequest.None, false, false).FeeResult;
 

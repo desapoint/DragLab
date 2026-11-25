@@ -22,6 +22,8 @@ namespace DragLab.Domain.Mechanics
             internal ConcreteInstalledBuildInput Input;
             internal DefinitionReads Reads;
             internal CarInspection Inspection;
+            internal PartCategory[] EngineSlots;
+            internal CultureInfo Culture, UICulture;
         }
 
         // Include lookups performed inside resolution, such as reference OEM
@@ -78,7 +80,11 @@ namespace DragLab.Domain.Mechanics
             var entry = entries[healthy ? 1 : 0];
             if (entry == null || !entry.Catalog.TryGetTarget(out var source) || !ReferenceEquals(source, catalog) ||
                 entry.Revision != catalog.AuthoringRevision || !ReferenceEquals(entry.Format, format) ||
-                !entry.Input.SameInspectionInputs(input) || !entry.Reads.Matches(reader))
+                !entry.Input.SameInspectionInputs(input) || !SameSlots(entry.EngineSlots, MechanicalCatalog.EngineSlots) ||
+                !ReferenceEquals(entry.Culture, CultureInfo.CurrentCulture) ||
+                !ReferenceEquals(entry.UICulture, CultureInfo.CurrentUICulture) ||
+                !CultureInfo.CurrentCulture.IsReadOnly || !CultureInfo.CurrentUICulture.IsReadOnly ||
+                !entry.Reads.Matches(reader))
                 return null;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             Hits++;
@@ -87,7 +93,8 @@ namespace DragLab.Domain.Mechanics
         }
 
         internal void Store(MechanicalCatalog catalog, int revision, ConcreteInstalledBuildInput input, bool healthy,
-            NumberFormatInfo format, DefinitionReads reads, CarInspection result)
+            NumberFormatInfo format, DefinitionReads reads, CarInspection result,
+            CultureInfo culture = null, CultureInfo uiCulture = null)
         {
             entries[healthy ? 1 : 0] = new Entry
             {
@@ -96,8 +103,18 @@ namespace DragLab.Domain.Mechanics
                 Format = format,
                 Input = input,
                 Reads = reads,
-                Inspection = result
+                Inspection = result,
+                EngineSlots = (PartCategory[])MechanicalCatalog.EngineSlots.Clone(),
+                Culture = culture ?? CultureInfo.CurrentCulture,
+                UICulture = uiCulture ?? CultureInfo.CurrentUICulture
             };
+        }
+
+        static bool SameSlots(PartCategory[] captured, PartCategory[] current)
+        {
+            if (captured == null || current == null || captured.Length != current.Length) return false;
+            for (int i = 0; i < captured.Length; i++) if (captured[i] != current[i]) return false;
+            return true;
         }
     }
 }

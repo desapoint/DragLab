@@ -26,11 +26,13 @@ namespace DragLab.Runtime
             int cash = owner.cash;
             string balance = shell.Root.Q<Label>("cartBalance").text;
             var endOfFrame = new WaitForEndOfFrame();
+            bool previousPublicationHold = shell.CartInspectionPublicationHeld;
             bool Restored() => Mathf.Abs(preview.scrollOffset.y - position) < 1;
             bool BeginPendingRefresh()
             {
                 preview.scrollOffset = new Vector2(0, position);
                 if (!Restored()) return false;
+                shell.CartInspectionPublicationHeld = true;
                 owner.cash = cash + 1;
                 shell.Refresh();
                 return shell.Root.Q("cartPreviewPending") != null;
@@ -38,10 +40,12 @@ namespace DragLab.Runtime
             try
             {
                 bool settingsPending = BeginPendingRefresh();
+                yield return WaitPurchaseState(() => shell.CartInspectionWorkReady, "Prepared Cart preview pauses before Settings navigation");
                 game.QueueNativeNavigation("Settings");
                 yield return WaitPurchaseState(() => game.ScreenName == "Settings", "Settings opens while a scrolled preview is pending");
                 owner.cash = cash;
                 yield return Click(input, "cancelSettings");
+                shell.CartInspectionPublicationHeld = false;
                 yield return WaitPurchaseState(() => game.ScreenName == "Parts" && shell.Root.Q("cartDyno") != null,
                     "Cart rebuilds its scrolled preview after returning from Settings");
                 yield return endOfFrame;
@@ -50,6 +54,7 @@ namespace DragLab.Runtime
 
                 yield return null;
                 bool comparisonPending = BeginPendingRefresh();
+                yield return WaitPurchaseState(() => shell.CartInspectionWorkReady, "Prepared Cart preview pauses before F8 comparison");
                 yield return endOfFrame;
                 comparisonPending &= shell.Root.Q("cartPreviewPending") != null && preview.scrollOffset.y < position;
                 // Switch the route immediately so the open request is cancelled
@@ -59,6 +64,7 @@ namespace DragLab.Runtime
                 yield return endOfFrame;
                 bool comparisonHidden = !shell.Visible && shell.CartPageOpen;
                 owner.cash = cash;
+                shell.CartInspectionPublicationHeld = false;
                 yield return Key(input, 0x77);
                 yield return WaitPurchaseState(() => shell.Visible && shell.Root.Q("cartDyno") != null,
                     "Cart rebuilds its scrolled preview after F8");
@@ -68,6 +74,8 @@ namespace DragLab.Runtime
                     "Pending preview resumes at the same scroll position after F8");
 
                 bool movedPending = BeginPendingRefresh();
+                yield return WaitPurchaseState(() => shell.CartInspectionWorkReady, "Prepared Cart preview pauses before viewport input");
+                shell.CartInspectionPublicationHeld = false;
                 yield return WaitPurchaseState(() => shell.Root.Q("cartDyno") != null,
                     "Cart publishes a replacement for the viewport input check");
                 float newerPosition = position / 3;
@@ -81,12 +89,91 @@ namespace DragLab.Runtime
                     shell.Root.Q<Label>("cartBalance").text == balance,
                     "Cart returns to the original balance after the viewport input check");
 
+                var fitted = owner.parts.Single(part => part.ownerId == owner.SelectedCar.instanceId &&
+                    part.slot == nameof(PartCategory.Tires));
+                var fittedElements = fitted.condition.tires;
+                Check(fittedElements != null && fittedElements.Length == 4,
+                    "Fitted-wear fixture has all four live tire conditions");
+                if (fittedElements != null && fittedElements.Length == 4)
+                {
+                    var fittedElement = fittedElements.OrderBy(element => element.health).First();
+                    float fittedHealth = fittedElement.health;
+                    long fittedRevision = owner.revision;
+                    try
+                    {
+                        bool wearPending = BeginPendingRefresh();
+                        yield return WaitPurchaseState(() => shell.CartInspectionWorkReady, "Prepared Cart preview pauses before fitted-wear change");
+                        int workerLaunches = shell.CartInspectionWorkerLaunchCount;
+                        fittedElement.health = 0;
+                        shell.Refresh();
+                        yield return WaitPurchaseState(() => shell.CartInspectionWorkerLaunchCount > workerLaunches &&
+                            shell.CartInspectionWorkReady, "Same-revision fitted wear schedules fresh physical work");
+                        Check(wearPending && owner.revision == fittedRevision && fittedElement.health < fittedHealth &&
+                            shell.Root.Q("cartPreviewPending") != null && shell.CartInspectionPublicationHeld,
+                            "In-place fitted wear invalidates pending Cart physical work without changing profile revision");
+                        shell.CartInspectionPublicationHeld = false;
+                        yield return WaitPurchaseState(() => shell.Root.Q("cartPreviewPending") == null && shell.Root.Q("cartDyno") != null,
+                            "Cart publishes physical output for the same-revision fitted wear");
+                        var published = shell.Root.Q<NativeDynoPlot>("cartDyno");
+                        Check(published.Series.Single(series => series.Id == "Current").CartInspection.LowestTireHealth == 0 &&
+                            published.Series.Single(series => series.Id == "Plan").CartInspection.LowestTireHealth == 0,
+                            "Published Current and Planned inspection inputs contain the new fitted tire wear");
+                    }
+                    finally
+                    {
+                        fittedElement.health = fittedHealth;
+                        owner.cash = cash;
+                        shell.CartInspectionPublicationHeld = previousPublicationHold;
+                        shell.Refresh();
+                    }
+                    yield return WaitPurchaseState(() => shell.Root.Q("cartPreviewPending") == null && shell.Root.Q("cartDyno") != null,
+                        "Cart republishes after fitted wear is restored");
+                }
+
+                var fittedHead = owner.componentsPart(PartCategory.HeadIntake);
+                var factoryHead = owner.catalog.Find(owner.catalog.Recipe(owner.SelectedCar.vehicleId)[PartCategory.HeadIntake]);
+                var spec = owner.catalog.Spec(owner.SelectedCar.vehicleId);
+                string originalHead = fittedHead.definitionId;
+                long oemRevision = owner.revision;
+                string alternateHead = owner.catalog.parts.First(part => part.category == PartCategory.HeadIntake &&
+                    part.id != factoryHead.id && owner.catalog.Fits(spec, part)).id;
+                fittedHead.definitionId = alternateHead;
+                float factoryMass = factoryHead.massKg;
+                try
+                {
+                    bool oemPending = BeginPendingRefresh();
+                    yield return WaitPurchaseState(() => shell.CartInspectionWorkReady, "Prepared Cart preview pauses before unfitted OEM reference change");
+                    int rejectedBefore = shell.CartInspectionStaleRejectCount;
+                    int launchedBefore = shell.CartInspectionWorkerLaunchCount;
+                    factoryHead.massKg += 5;
+                    shell.CartInspectionPublicationHeld = false;
+                    yield return WaitPurchaseState(() => shell.CartInspectionStaleRejectCount > rejectedBefore &&
+                        shell.CartInspectionWorkerLaunchCount > launchedBefore && shell.CartInspectionWorkReady,
+                        "Changed unfitted OEM reference rejects old physical proof and starts fresh work");
+                    Check(oemPending && owner.revision == oemRevision && fittedHead.definitionId == alternateHead,
+                        "Unfitted OEM reference proof rejects same-revision Cart work while the fitted aftermarket head stays unchanged");
+                    yield return WaitPurchaseState(() => shell.Root.Q("cartPreviewPending") == null && shell.Root.Q("cartDyno") != null,
+                        "Cart publishes after refreshing its unfitted OEM reference proof");
+                }
+                finally
+                {
+                    fittedHead.definitionId = originalHead;
+                    factoryHead.massKg = factoryMass;
+                    owner.cash = cash;
+                    shell.CartInspectionPublicationHeld = previousPublicationHold;
+                    shell.Refresh();
+                }
+                yield return WaitPurchaseState(() => shell.Root.Q("cartPreviewPending") == null && shell.Root.Q("cartDyno") != null,
+                    "Cart republishes after fitted and OEM references are restored");
+
                 bool shorterPending = BeginPendingRefresh();
+                yield return WaitPurchaseState(() => shell.CartInspectionWorkReady, "Prepared Cart preview pauses before shorter-preview invalidation");
                 var listing = owner.vehicleStock.listings.First();
                 int price = listing.price;
                 try
                 {
                     listing.price = 0;
+                    shell.CartInspectionPublicationHeld = false;
                     yield return WaitPurchaseState(() => shell.Root.Q("cartPreviewPending") == null &&
                         shell.Root.Q<Label>("cartError").text == "Invalid vehicle listing.", "Repriced Cart shows the shorter unavailable preview");
                     yield return endOfFrame;
@@ -97,16 +184,19 @@ namespace DragLab.Runtime
                 }
                 finally { listing.price = price; }
                 owner.cash = cash;
+                shell.CartInspectionPublicationHeld = false;
                 yield return WaitPurchaseState(() => shell.Root.Q("cartDyno") != null, "Cart restores its comparison after repair");
                 yield return endOfFrame;
                 yield return endOfFrame;
                 Check(preview.scrollOffset.y < 1, "A settled shorter preview releases the old scroll position");
 
                 bool epochPending = BeginPendingRefresh();
+                yield return WaitPurchaseState(() => shell.CartInspectionWorkReady, "Prepared Cart preview pauses before save-binding change");
                 // Re-select the current disposable slot to change the save-owner
                 // epoch without replacing its car identity or writing the save.
                 ProfileStore.UseSlot(ProfileStore.SelectedSlot);
                 owner.cash = cash;
+                shell.CartInspectionPublicationHeld = false;
                 yield return WaitPurchaseState(() => shell.Root.Q("cartDyno") != null,
                     "Cart rebuilds its preview under the changed save binding");
                 yield return endOfFrame;
@@ -137,6 +227,7 @@ namespace DragLab.Runtime
             }
             finally
             {
+                shell.CartInspectionPublicationHeld = previousPublicationHold;
                 owner.cash = cash;
                 preview.scrollOffset = Vector2.zero;
             }
@@ -253,7 +344,7 @@ namespace DragLab.Runtime
             CheckCartDeliveryFee();
             yield return NativeCartStatChecks(input);
             int expected=game.NativeCartTotal();Check(shell.Root.Q<Label>("cartTotal").text==DisplayUnits.Money(expected)&&shell.Root.Q<Label>("cartBalance").text==DisplayUnits.Money((long)p.cash-expected)&&shell.Root.Q<Label>("cartCredits").text==DisplayUnits.Money(game.NativeSalePrice(spare.element.id,true)),"Purchases, sale credits, net total and remaining cash use actual shared pricing");
-            int captures=shell.CartPreviewBuildCount,models=shell.PartBrowserBuildCount;yield return new WaitForSecondsRealtime(.5f);Check(shell.CartPreviewBuildCount==captures&&shell.PartBrowserBuildCount==models,"Idle cart does not recalculate previews or evaluate hidden shop offers");yield return Capture("cart-page");
+            int captures=shell.CartPreviewBuildCount,models=shell.PartBrowserBuildCount,workers=shell.CartInspectionWorkerLaunchCount;yield return new WaitForSecondsRealtime(.5f);Check(shell.CartPreviewBuildCount==captures&&shell.PartBrowserBuildCount==models&&shell.CartInspectionWorkerLaunchCount==workers,"Idle cart does not recalculate previews, launch workers or evaluate hidden shop offers");yield return Capture("cart-page");
             yield return Key(input,0x77);yield return Key(input,0x77);Check(shell.CartPageOpen&&game.CartLines.Count==4,"F8 preserves the complete cart page and the same transaction plan");
             string settingsCart=JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});yield return Click(input,"settingsButton");yield return Click(input,"tabSound");shell.Root.Q<Slider>("masterVolume").value=.63f;yield return Click(input,"navBuild");Check(shell.ModalOpen&&shell.SettingsDirty,"Build navigation from cart Settings still protects unapplied preferences");yield return Click(input,"dialogStay");yield return Click(input,"cancelSettings");Check(shell.CartPageOpen&&game.ScreenName=="Parts"&&settingsCart==JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()}),"Settings cancellation returns to the same cart without changing its plan");
             if (verifyFreshness) yield return NativeCartPendingScrollChecks(input, p);

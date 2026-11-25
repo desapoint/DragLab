@@ -9,8 +9,9 @@ namespace DragLab.Domain.Mechanics
     internal static partial class OrderedCartQueryProjection
     {
         internal static PreparedCartPhysicalWork PreparePhysicalPresentation(PlayerProfile owner, string carId,
-            CartQueryInput input, ReservedBuildContext reservations, CartQueryOutputRequest output, ValuationPolicy policy)
-            => PreparedCartPhysicalWork.Prepare(owner, carId, input, reservations, output, policy);
+            CartQueryInput input, ReservedBuildContext reservations, CartQueryOutputRequest output, ValuationPolicy policy,
+            CartInspectionMemo inspectionMemo = null)
+            => PreparedCartPhysicalWork.Prepare(owner, carId, input, reservations, output, policy, inspectionMemo);
 
         internal sealed class PreparedCartPhysicalWork
         {
@@ -19,13 +20,18 @@ namespace DragLab.Domain.Mechanics
                 internal readonly DesktopInspectionSide Side;
                 internal readonly InspectionBuild Build;
                 internal readonly CarSimulation Simulation;
+                internal readonly CarInspection CachedInspection;
+                internal readonly bool IsCached;
                 internal bool CaptureSnapshot;
 
-                internal InspectionJob(DesktopInspectionSide side, InspectionBuild build, CarSimulation simulation)
+                internal InspectionJob(DesktopInspectionSide side, InspectionBuild build, CarSimulation simulation,
+                    CarInspection cachedInspection = null)
                 {
                     Side = side;
                     Build = build;
                     Simulation = simulation;
+                    CachedInspection = cachedInspection;
+                    IsCached = cachedInspection != null;
                 }
             }
 
@@ -34,7 +40,9 @@ namespace DragLab.Domain.Mechanics
                 internal readonly DesktopInspectionSide Side;
                 internal readonly ConcreteInstalledBuildInput Input;
                 internal readonly CartApplyIdentityRef[] Identities;
+                internal readonly CartInspectionMemo.DefinitionReads Reads = new CartInspectionMemo.DefinitionReads();
                 internal bool PreparedSimulation, CaptureSnapshot;
+                internal bool CachedInspection;
                 internal ProofJob(DesktopInspectionSide side, ConcreteInstalledBuildInput input, CartApplyIdentityRef[] identities)
                 { Side = side; Input = input; Identities = identities; }
             }
@@ -48,18 +56,37 @@ namespace DragLab.Domain.Mechanics
             readonly PartCategory[] engineSlots;
             readonly CultureInfo culture, uiCulture;
             readonly CultureInfo originalCulture, originalUiCulture;
+            readonly NumberFormatInfo numberFormat;
             readonly bool cultureIdentitySupported;
+            readonly CartInspectionMemo inspectionMemo;
             List<InspectionJob> jobs = new List<InspectionJob>(3);
             readonly List<ProofJob> proofJobs = new List<ProofJob>(3);
             CartQueryPhysicalResult ownerResult;
             readonly CartInspectionMemo.DefinitionReads definitionReads = new CartInspectionMemo.DefinitionReads();
             bool definitionReadsConsistent = true;
             bool captureStats, reuseCurrentForStats;
+            Task<CartQueryPhysicalResult> completionTask;
+            readonly DetachedCompletionSlot completion = new DetachedCompletionSlot();
 
-            PreparedCartPhysicalWork(PlayerProfile owner, MechanicalCatalog catalog, CartQueryInput input, CartQueryOutputRequest output)
+            sealed class DetachedCompletionSlot
+            {
+                internal DetachedCompletion Value;
+            }
+
+            sealed class DetachedCompletion
+            {
+                internal readonly CartQueryPhysicalResult Result;
+                internal readonly CarInspection[] Inspections;
+                internal DetachedCompletion(CartQueryPhysicalResult result, CarInspection[] inspections)
+                { Result = result; Inspections = inspections; }
+            }
+
+            PreparedCartPhysicalWork(PlayerProfile owner, MechanicalCatalog catalog, CartQueryInput input, CartQueryOutputRequest output,
+                CartInspectionMemo inspectionMemo)
             {
                 this.output = output;
                 this.input = input;
+                this.inspectionMemo = inspectionMemo;
                 this.owner = new WeakReference<PlayerProfile>(owner);
                 this.catalog = catalog == null ? null : new WeakReference<MechanicalCatalog>(catalog);
                 capturedThread = Thread.CurrentThread.ManagedThreadId;
@@ -69,13 +96,15 @@ namespace DragLab.Domain.Mechanics
                 engineSlots = (PartCategory[])MechanicalCatalog.EngineSlots.Clone();
                 originalCulture = CultureInfo.CurrentCulture;
                 originalUiCulture = CultureInfo.CurrentUICulture;
+                numberFormat = NumberFormatInfo.CurrentInfo;
                 cultureIdentitySupported = originalCulture.IsReadOnly && originalUiCulture.IsReadOnly;
                 culture = CultureInfo.ReadOnly(originalCulture);
                 uiCulture = CultureInfo.ReadOnly(originalUiCulture);
             }
 
             internal static PreparedCartPhysicalWork Prepare(PlayerProfile owner, string carId, CartQueryInput input,
-                ReservedBuildContext reservations, CartQueryOutputRequest output, ValuationPolicy policy)
+                ReservedBuildContext reservations, CartQueryOutputRequest output, ValuationPolicy policy,
+                CartInspectionMemo inspectionMemo)
             {
                 var error = ValidateRequest(input, reservations, CartQueryPurpose.PhysicalOnly, output, false, false);
                 if (error != null) throw error;
@@ -84,9 +113,10 @@ namespace DragLab.Domain.Mechanics
                     !output.PresentationOnly || output.IncludeHealthyProposed || output.RunUnassistedProbe)
                     throw new ArgumentException("Prepared Cart presentation requires a single Current target and supports only static Current, No wear, and Planned output.", nameof(output));
 
-                var work = new PreparedCartPhysicalWork(owner, owner?.catalog, input, output);
+                var work = new PreparedCartPhysicalWork(owner, owner?.catalog, input, output, inspectionMemo);
                 using var scope = new CartQueryOperationScope(owner, includeReadProvenance: false);
-                work.ownerResult = EvaluatePhysical(scope, carId, input, reservations, output, policy, prepared: work);
+                work.ownerResult = EvaluatePhysical(scope, carId, input, reservations, output, policy, prepared: work,
+                    inspectionMemo: inspectionMemo);
                 return work;
             }
 
@@ -99,10 +129,18 @@ namespace DragLab.Domain.Mechanics
                 proofJobs[proofJobs.Count - 1].PreparedSimulation = true;
             }
 
+            internal void AddCached(DesktopInspectionSide side, CarInspection inspection)
+            {
+                jobs.Add(new InspectionJob(side, null, null, inspection));
+                proofJobs[proofJobs.Count - 1].CachedInspection = true;
+            }
+
             internal void RecordDefinition(string id, PartDefinition definition)
             {
                 if (id == null) return;
                 if (!definitionReads.RecordExact(id, definition)) definitionReadsConsistent = false;
+                if (proofJobs.Count > 0 && !proofJobs[proofJobs.Count - 1].Reads.RecordExact(id, definition))
+                    definitionReadsConsistent = false;
             }
 
             // Capture the second operand from the live owner at admission.
@@ -126,7 +164,7 @@ namespace DragLab.Domain.Mechanics
                 {
                     var a = proofJobs[i];
                     var b = other.proofJobs[i];
-                    if (a.Side != b.Side || a.PreparedSimulation != b.PreparedSimulation ||
+                    if (a.Side != b.Side || a.PreparedSimulation != b.PreparedSimulation || a.CachedInspection != b.CachedInspection ||
                         a.CaptureSnapshot != b.CaptureSnapshot || !a.Identities.AsSpan().SequenceEqual(b.Identities) ||
                         !a.Input.SameInspectionInputs(b.Input)) return false;
                 }
@@ -209,26 +247,53 @@ namespace DragLab.Domain.Mechanics
                 var errorFormat = uiCulture;
                 bool projectStats = captureStats;
                 bool shareCurrent = reuseCurrentForStats;
-                return Task.Run(() => Calculate(batch, metadata, request, format, errorFormat, projectStats, shareCurrent));
+                var slot = completion;
+                return completionTask = Task.Run(() =>
+                {
+                    var result = Calculate(batch, metadata, request, format, errorFormat, projectStats, shareCurrent);
+                    slot.Value = result;
+                    return result.Result;
+                });
             }
 
-            static CartQueryPhysicalResult Calculate(List<InspectionJob> batch, CartQueryPhysicalResult metadata,
+            internal void PublishMemo()
+            {
+                if (Thread.CurrentThread.ManagedThreadId != capturedThread || completionTask == null ||
+                    completionTask.Status != TaskStatus.RanToCompletion || completion.Value == null)
+                    throw new InvalidOperationException("Publish prepared Cart memo entries on the owner thread after calculation completes.");
+                var completed = completion.Value;
+                if (inspectionMemo == null || !cultureIdentitySupported || numberFormat?.IsReadOnly != true ||
+                    !completed.Result.Success || catalog == null ||
+                    !catalog.TryGetTarget(out var sourceCatalog)) return;
+                for (int index = 0; index < proofJobs.Count; index++)
+                {
+                    var proof = proofJobs[index];
+                    if (proof.Side == DesktopInspectionSide.Proposed) continue;
+                    var job = completed.Inspections[(int)proof.Side];
+                    if (job != null && !proof.CachedInspection)
+                        inspectionMemo.Store(sourceCatalog, catalogRevision, proof.Input,
+                            proof.Side == DesktopInspectionSide.Healthy, numberFormat, proof.Reads, job,
+                            originalCulture, originalUiCulture);
+                }
+            }
+
+            static DetachedCompletion Calculate(List<InspectionJob> batch, CartQueryPhysicalResult metadata,
                 CartQueryOutputRequest output, CultureInfo culture, CultureInfo uiCulture, bool captureStats,
                 bool reuseCurrentForStats)
             {
                 var priorCulture = CultureInfo.CurrentCulture;
                 var priorUiCulture = CultureInfo.CurrentUICulture;
+                var inspections = new CarInspection[3];
                 try
                 {
                     CultureInfo.CurrentCulture = culture;
                     CultureInfo.CurrentUICulture = uiCulture;
-                    var inspections = new CarInspection[3];
                     var snapshots = new CartInspectionSnapshot[3];
                     // Owner reads can discover a later failure before the deferred calculations run.
                     // Complete each reached calculation and its snapshot in original query order.
                     foreach (var job in batch)
                     {
-                        var inspection = CarInspection.CalculatePrepared(job.Build, job.Simulation, false);
+                        var inspection = job.IsCached ? job.CachedInspection : CarInspection.CalculatePrepared(job.Build, job.Simulation, false);
                         inspections[(int)job.Side] = inspection;
                         if (job.CaptureSnapshot)
                             snapshots[(int)job.Side] = CartInspectionSnapshot.Capture(inspection);
@@ -243,7 +308,7 @@ namespace DragLab.Domain.Mechanics
                         else if (output.IncludeProposed) after = new[] { inspections[(int)DesktopInspectionSide.Proposed] };
                         stats = CapturePhysicalStats(output.TargetCarIds, before, after, output);
                     }
-                    if (!metadata.Success) return metadata;
+                    if (!metadata.Success) return new DetachedCompletion(metadata, inspections);
 
                     var current = metadata.Current;
                     var proposed = metadata.Proposed;
@@ -257,12 +322,12 @@ namespace DragLab.Domain.Mechanics
                         healthy[0] = new CartHealthyInspectionPreview(healthy[0].TargetCarId,
                             snapshots[(int)DesktopInspectionSide.Healthy]);
 
-                    return new CartQueryPhysicalResult(applyResult: metadata.ApplyResult, current: current,
-                        proposed: proposed, healthyCurrent: healthy, dependencies: metadata.ReadProvenance, stats: stats);
+                    return new DetachedCompletion(new CartQueryPhysicalResult(applyResult: metadata.ApplyResult, current: current,
+                        proposed: proposed, healthyCurrent: healthy, dependencies: metadata.ReadProvenance, stats: stats), inspections);
                 }
                 catch (Exception error)
                 {
-                    return new CartQueryPhysicalResult(Failure(error, CartQueryErrorStage.PhysicalResolve, -1));
+                    return new DetachedCompletion(new CartQueryPhysicalResult(Failure(error, CartQueryErrorStage.PhysicalResolve, -1)), inspections);
                 }
                 finally
                 {

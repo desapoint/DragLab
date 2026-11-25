@@ -875,13 +875,14 @@ namespace DragLab.Domain.Mechanics
                 sourceCatalog = null;
                 var reader = inspectionMemo == null && prepared == null ? null : scope.GetInspectionMemoReader(out sourceCatalog);
                 revision = sourceCatalog?.AuthoringRevision ?? 0;
-                var cached = inspectionMemo?.Find(sourceCatalog, reader, facts.Input, healthy, numberFormat);
-                reads = inspectionMemo != null && cached == null ? new CartInspectionMemo.DefinitionReads() : null;
+                reads = inspectionMemo != null && prepared == null ? new CartInspectionMemo.DefinitionReads() : null;
                 var previousObserver = reader?.ObserveDefinition;
                 if (prepared != null) reader.ObserveDefinition = prepared.RecordDefinition;
                 else if (reads != null) reader.ObserveDefinition = reads.Record;
+                CarInspection cached;
                 try
                 {
+                    cached = inspectionMemo?.Find(sourceCatalog, reader, facts.Input, healthy, numberFormat);
                     build = cached?.source ?? facts.Input.Inspection(catalog, healthy);
                     if (!build.build.spec.hasInstalledParts || build.components == null)
                         throw new InvalidOperationException("Inspection requires a concrete installed build.");
@@ -892,7 +893,11 @@ namespace DragLab.Domain.Mechanics
                 {
                     if (reader != null) reader.ObserveDefinition = previousObserver;
                 }
-                if (cached != null) return cached;
+                if (cached != null)
+                {
+                    prepared?.AddCached(side, cached);
+                    return prepared == null ? cached : null;
+                }
             }
             CarSimulation simulation;
             using (CartQueryWorkTiming.Measure(QueryPhase.PhysicalPrepare))

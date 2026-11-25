@@ -1736,6 +1736,27 @@ namespace DragLab.Runtime
                 }
                 finally { listing.price = listingPrice; }
 
+                var memo = new CartInspectionMemo();
+                OrderedCartQueryProjection.PreparedCartPhysicalWork PrepareWithMemo(CartQueryInput rows)
+                    => OrderedCartQueryProjection.PreparePhysicalPresentation(owner, carId, rows, reservations, output, policy, memo);
+                var cold = PrepareWithMemo(input);
+                var coldResult = cold.StartCalculation().GetAwaiter().GetResult();
+                bool coldAdmitted = coldResult.Success && cold.MatchesPreparation(PrepareWithMemo(input));
+                trace.Assert(coldAdmitted, "memo fills only after the completed preparation still matches live owner reads");
+                if (coldAdmitted)
+                {
+                    cold.PublishMemo();
+                    int hits = memo.Hits;
+                    var warm = PrepareWithMemo(unitInput);
+                    trace.Assert(memo.Hits == hits + 2,
+                        "different planned rows reuse only Current and No wear inspections after publication");
+                    var warmCalculation = warm.StartCalculation();
+                    var freshResult = Prepare(unitInput).StartCalculation().GetAwaiter().GetResult();
+                    trace.Assert(warm.MatchesPreparation(PrepareWithMemo(unitInput)) &&
+                        SamePreparedPhysical(freshResult, warmCalculation.GetAwaiter().GetResult()),
+                        "cached detached calculation remains equal to uncached output and proves the warm replay");
+                }
+
                 CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
                 trace.Assert(!original.MatchesPreparation(Prepare(input)), "a different formatting culture requires a new calculation");
                 CultureInfo.CurrentCulture = (CultureInfo)culture.Clone();
