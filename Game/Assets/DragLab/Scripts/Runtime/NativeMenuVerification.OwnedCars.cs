@@ -82,6 +82,24 @@ namespace DragLab.Runtime
                         Check(history!=null&&Math.Abs(history.worldBound.yMin-warnings.yMin)<1&&Math.Abs(history.worldBound.xMin-warnings.xMax-10)<1&&history.worldBound.xMax<=history.parent.worldBound.xMax+1,"Warnings and History share the second row without overflow at "+width);
                         yield return Capture("owned-action-rows-"+width);
                     }
+                    if(car==cars[0]){
+                        var statsToggle=shell.Root.Q<Button>("ownedStatsToggle");
+                        var dyno=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                        Check(shell.Root.Q<NativeStatsPanel>("ownedCarStats")==null,"Single-car Stats stays unmaterialized while closed on the first mixed owned car");
+                        string previousPhase=FramePacingProbe.OverridePhase;
+                        try{FramePacingProbe.OverridePhase="owned-stats/first-open";yield return Click(input,statsToggle);}
+                        finally{FramePacingProbe.OverridePhase=previousPhase;}
+                        var statsPanel=shell.Root.Q<NativeStatsPanel>("ownedCarStats");
+                        Check(statsPanel!=null&&dyno!=null&&ReferenceEquals(statsPanel.Current.Inspection,dyno.Series[0].Inspection),"First open materializes Stats with the same applied inspection already used by the dyno");
+                        var details=shell.Root.Q("ownedCarDetails");var maintenance=shell.Root.Q("carMaintenance");
+                        Check(statsPanel.parent==details&&details.IndexOf(statsPanel)+1==details.IndexOf(maintenance),"Materialized Stats panel is inserted immediately before maintenance in the details child order");
+                        Check(!statsPanel.ClassListContains("hidden")&&statsToggle.ClassListContains("selected")&&game.ScreenName=="Garage"&&!shell.ModalOpen&&!statsPanel.focusable&&statsPanel.tabIndex==-1&&!statsToggle.focusable&&statsToggle.tabIndex==-1,"Open Stats stays on Garage without a dialog, focus target or keyboard traversal");
+                        yield return Click(input,statsToggle);
+                        Check(statsPanel.ClassListContains("hidden")&&!statsToggle.ClassListContains("selected"),"Closing Stats hides the retained panel and clears its selected toggle state");
+                        yield return Click(input,statsToggle);
+                        Check(ReferenceEquals(statsPanel,shell.Root.Q<NativeStatsPanel>("ownedCarStats"))&&!statsPanel.ClassListContains("hidden")&&statsToggle.ClassListContains("selected"),"Reopening Stats reuses the same panel instance and restores its navigation state");
+                        yield return Click(input,statsToggle);
+                    }
                     shell.Root.Q<ScrollView>("ownedDetailScroll").ScrollTo(button);yield return new WaitForSecondsRealtime(.15f);yield return Capture("owned-fitted-details-"+Array.IndexOf(cars,car));yield return Click(input,button);
                     var list=shell.Root.Q("fittedPartsList");var rows=list.Query(className:"fitted-part").ToList();
                     Check(rows.Select(r=>r.name.Substring("fittedPart:".Length)).ToHashSet().SetEquals(car.installed.slots.Select(s=>s.partInstanceId)),"Owned fitted dialog shows only the viewed car's actual installed identities, including detached-engine state");

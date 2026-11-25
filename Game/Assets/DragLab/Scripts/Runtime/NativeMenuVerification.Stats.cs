@@ -16,8 +16,10 @@ namespace DragLab.Runtime
         {
             string baseline=JsonUtility.ToJson(game.Profile),disk=System.IO.File.ReadAllText(ProfileStore.FilePath);
             var panel=shell.Root.Q<NativeStatsPanel>("ownedCarStats");
-            Check(panel!=null&&panel.ClassListContains("hidden")&&ReferenceEquals(panel.Current.Inspection,dyno.Series[0].Inspection),"Stats starts hidden and shares the cached applied dyno inspection without another simulation");
+            Check(panel==null,"Single-car Stats panel is not materialized before its first open");
             yield return Click(input,"ownedStatsToggle");
+            panel=shell.Root.Q<NativeStatsPanel>("ownedCarStats");
+            Check(panel!=null&&ReferenceEquals(panel.Current.Inspection,dyno.Series[0].Inspection),"First Stats open shares the cached applied dyno inspection without another simulation");
             Check(!panel.ClassListContains("hidden")&&shell.Root.Q("ownedStatsToggle").ClassListContains("selected")&&!shell.ModalOpen,"Stats button reveals inline Engine details without changing route or opening a dialog");
             Check(panel.Q("statsBody:Engine").Query(className:"stat-row").ToList().Count==NativeStatCatalog.Engine.Definitions.Count&&panel.Query<TextField>().ToList().Count==0&&panel.Query<Slider>().ToList().Count==0,"Engine catalog renders every approved row as read-only content");
             var stats=panel.Current.Inspection;var spec=stats.source.build.spec;
