@@ -98,10 +98,11 @@ namespace DragLab.Runtime
             root.schedule.Execute(ShowOnboardingIfNeeded);
         }
 
-        void ExcludeTabTraversal()
+        void ExcludeTabTraversal(VisualElement subtree = null)
         {
-            root.tabIndex = -1;
-            root.Query<VisualElement>().ForEach(element => element.tabIndex = -1);
+            subtree ??= root;
+            subtree.tabIndex = -1;
+            subtree.Query<VisualElement>().ForEach(element => element.tabIndex = -1);
         }
 
         void AddSurface(VisualElement owner, RacingSurface.Kind kind)

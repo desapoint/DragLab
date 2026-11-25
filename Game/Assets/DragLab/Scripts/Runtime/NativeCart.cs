@@ -19,12 +19,12 @@ namespace DragLab.Runtime
         long cartPageOwnerEpoch;
         CartRowsSnapshot cartPageKey;
         readonly CartInspectionMemo cartInspectionMemo = new CartInspectionMemo();
+        CartPricingRequest pendingCartPricing;
         CartInspectionRequest pendingCartInspection;
         Task<CartQueryPhysicalResult> cartInspectionWorker;
         static readonly CartQueryInput EmptyCartInspectionInput = CartQueryInput.Capture(Array.Empty<PartCartLine>());
-        float? cartPreviewScrollToRestore;
-        float cartPreviewScrollBeforeRestore;
-        int cartPreviewRestoreFrame = -1;
+        readonly CartScrollRestore cartRowScrollRestore = new CartScrollRestore();
+        readonly CartScrollRestore cartPreviewScrollRestore = new CartScrollRestore();
         PrototypeGame.CartPreviewSources cartPageSources;
         long cartPageRevision;
         int cartPageCash;
@@ -117,8 +117,8 @@ namespace DragLab.Runtime
         void ResetCartPreviewScroll()
         {
             InvalidatePendingCartInspection();
-            cartPreviewScrollToRestore = null;
-            cartPreviewRestoreFrame = -1;
+            cartRowScrollRestore.Clear();
+            cartPreviewScrollRestore.Clear();
             cartPreviewScroll.scrollOffset = Vector2.zero;
         }
         void EditCartPurchase(PartCartLine line)
@@ -157,11 +157,21 @@ namespace DragLab.Runtime
             }
             if(current)
             {
-                if (pendingCartInspection != null) PublishPendingCartInspection(car, units);
-                else RestoreCartPreviewScroll();
+                if (pendingCartPricing != null)
+                {
+                    var pricing = pendingCartPricing;
+                    if (!ModalOpen && pricing.IssuedFrame != Time.frameCount)
+                        PublishCartQuote(p, car, game.CartLines, cartPageKey, pricing);
+                }
+                else
+                {
+                    cartRowScrollRestore.TryRestore(cartScroll, cartRows);
+                    if (pendingCartInspection != null) PublishPendingCartInspection(car, units);
+                    else cartPreviewScrollRestore.TryRestore(cartPreviewScroll, cartPreview);
+                }
                 return;
             }
-            PartCartLine[] lines;CartRowsSnapshot key;CartQueryInput input;var offset=Vector2.zero;
+            PartCartLine[] lines;CartRowsSnapshot key;CartQueryInput input;
             using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.SourceCapture))
             {
             lines = game.CartLines.ToArray();
@@ -171,10 +181,10 @@ namespace DragLab.Runtime
             cartPageUnits = displayUnits;
             cartPageKey = key;
             cartPageSources = new PrototypeGame.CartPreviewSources(p, car, lines);
-            offset=cartScroll.scrollOffset;
             // The placeholder can shrink the scroller to zero before another refresh or route change.
-            cartPreviewScrollToRestore ??= cartPreviewScroll.scrollOffset.y;
-            cartPreviewRestoreFrame = -1;
+            cartRowScrollRestore.Capture(cartScroll);
+            cartPreviewScrollRestore.Capture(cartPreviewScroll);
+            pendingCartPricing=null;
             pendingCartInspection=null;
             }
             using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.RowAndFooterUi))
@@ -187,13 +197,49 @@ namespace DragLab.Runtime
             using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.SourceCapture))
             using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.SourceQueryInput))
                 input = CartQueryInput.Capture(lines);
-            var quote=refreshedQuote ?? PriceNativeCart(car,input,lines);
+
+            var request = new CartPricingRequest(input, Time.frameCount);
+            if (lines.Length > 0 && refreshedQuote == null)
+            {
+                using var priceUi = FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.RowAndFooterUi);
+                pendingCartPricing = request;
+                cartCheckout.SetEnabled(false);
+                cartClear.SetEnabled(true);
+                ShowCartWarningsPending("Pricing cart…");
+                cartError.text = "";
+                cartEmpty.AddToClassList("hidden");
+                root.Q("cartBrowseActions").AddToClassList("hidden");
+                root.Q("cartDelivery").AddToClassList("hidden");
+                root.Q<Label>("cartHeadingTotal").text = "Total";
+                foreach (string id in new[] { "cartPurchases", "cartCredits", "cartTotal", "cartBalance" })
+                    root.Q<Label>(id).text = "—";
+                cartPreview.Add(new Label("Pricing cart…") { name = "cartPricingPending", tabIndex = -1 });
+                return;
+            }
+            PublishCartQuote(p, car, lines, key, request, refreshedQuote);
+        }
+
+        sealed class CartPricingRequest
+        {
+            internal readonly CartQueryInput Input;
+            internal readonly int IssuedFrame;
+
+            internal CartPricingRequest(CartQueryInput input, int issuedFrame)
+            { Input = input; IssuedFrame = issuedFrame; }
+        }
+
+        void PublishCartQuote(PlayerProfile p, OwnedCar car, IReadOnlyList<PartCartLine> lines, CartRowsSnapshot key,
+            CartPricingRequest request, CartDisplayQuote refreshedQuote = null)
+        {
+            pendingCartPricing = null;
+            var quote = refreshedQuote ?? PriceNativeCart(car, request.Input, lines);
             string problem=quote.TotalError ?? quote.RowError;
             int total=quote.Total;
             using(FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.RowAndFooterUi))
             {
+            cartPreview.Clear();
             long purchases=0,credits=0;
-            for (int index = 0; index < lines.Length; index++) {
+            for (int index = 0; index < lines.Count; index++) {
                 var line = lines[index];
                 string id=NativeCartRowKey(line);var d=p.catalog.Find(line.definitionId);int? amount=quote.Prices[index];
                 if (amount >= 0) purchases += amount.Value;
@@ -235,21 +281,27 @@ namespace DragLab.Runtime
             }
             using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewUi))
             {
-                cartCurrentWarnings=Array.Empty<SetupWarning>();
-                cartPlannedWarnings=null;
-                cartWarningUnavailable=car==null?"No selected car":"Calculating cart preview…";
-                SetWarningButton(cartWarnings,cartCurrentWarnings);
-                cartWarnings.tooltip=cartWarningUnavailable;
+                ShowCartWarningsPending(car==null?"No selected car":"Calculating cart preview…", car != null);
                 if (car!=null)
                 {
-                    cartWarnings.Q<Label>().text="Warnings · …";
-                    cartPreview.Add(new Label(cartWarningUnavailable) { name="cartPreviewPending" });
-                    pendingCartInspection=new CartInspectionRequest(input,quote,Time.frameCount);
+                    cartPreview.Add(new Label(cartWarningUnavailable) { name="cartPreviewPending", tabIndex = -1 });
+                    pendingCartInspection=new CartInspectionRequest(request.Input,quote,Time.frameCount);
                 }
-                else cartPreviewScrollToRestore = null;
+                else cartPreviewScrollRestore.Clear();
             }
-            ExcludeTabTraversal();
-            cartScroll.schedule.Execute(()=>cartScroll.scrollOffset=offset);
+            ExcludeTabTraversal(cartRows);
+            cartRowScrollRestore.Arm(cartScroll);
+        }
+
+        void ShowCartWarningsPending(string message, bool waiting = true)
+        {
+            cartCurrentWarnings = Array.Empty<SetupWarning>();
+            cartPlannedWarnings = null;
+            cartWarningUnavailable = message;
+            cartWarnings.SetEnabled(false);
+            SetWarningButton(cartWarnings, cartCurrentWarnings);
+            cartWarnings.tooltip = message;
+            if (waiting) cartWarnings.Q<Label>().text = "Warnings · …";
         }
 
         CartDisplayQuote PriceNativeCart(OwnedCar car, CartQueryInput input, IReadOnlyList<PartCartLine> lines)
@@ -338,8 +390,7 @@ namespace DragLab.Runtime
         {
             if (cartPageOpen && cartPreview.childCount > 0)
             {
-                cartPreviewScrollToRestore ??= cartPreviewScroll.scrollOffset.y;
-                cartPreviewRestoreFrame = -1;
+                cartPreviewScrollRestore.Capture(cartPreviewScroll);
             }
             InvalidatePendingCartInspection();
             ReleaseObsoleteCartWorker();
@@ -347,7 +398,8 @@ namespace DragLab.Runtime
 
         void InvalidatePendingCartInspection()
         {
-            if(pendingCartInspection==null)return;
+            if(pendingCartInspection==null&&pendingCartPricing==null)return;
+            pendingCartPricing=null;
             pendingCartInspection=null;
             cartPageKey=null;
         }
@@ -362,35 +414,55 @@ namespace DragLab.Runtime
             cartInspectionWorker = null;
         }
 
-        void RestoreCartPreviewScroll()
+        sealed class CartScrollRestore
         {
-            if (!cartPreviewScrollToRestore.HasValue) return;
-            if (cartPreviewScrollToRestore.Value <= 0f)
+            float? savedOffset;
+            float offsetAtPublication;
+            int publicationFrame = -1;
+
+            internal void Capture(ScrollView scroll)
             {
-                cartPreviewScrollToRestore = null;
-                return;
+                float offset = scroll.scrollOffset.y;
+                if (!savedOffset.HasValue && offset > 0f) savedOffset = offset;
+                publicationFrame = -1;
             }
-            if (cartPreviewRestoreFrame < 0) ArmCartPreviewScrollRestore();
-            // UI Toolkit calculates the content and scroller range during layout after publication.
-            if (Time.frameCount == cartPreviewRestoreFrame || cartPreview.childCount == 0 ||
-                !(cartPreview[0].layout.height > 0f) || !(cartPreviewScroll.contentViewport.layout.height > 0f)) return;
 
-            float maximum = cartPreviewScroll.verticalScroller.highValue;
-            if (float.IsNaN(maximum) || float.IsInfinity(maximum)) return;
-            maximum = Mathf.Max(0f, maximum);
-            float liveOffset = cartPreviewScroll.scrollOffset.y;
-            float target = Mathf.Clamp(cartPreviewScrollToRestore.Value, 0f, maximum);
-            // A scroll made after publication takes precedence over the saved position.
-            if (Mathf.Approximately(liveOffset, Mathf.Clamp(cartPreviewScrollBeforeRestore, 0f, maximum)) &&
-                !Mathf.Approximately(liveOffset, target))
-                cartPreviewScroll.scrollOffset = new Vector2(0f, target);
-            cartPreviewScrollToRestore = null;
-        }
+            internal void Clear()
+            {
+                savedOffset = null;
+                publicationFrame = -1;
+            }
 
-        void ArmCartPreviewScrollRestore()
-        {
-            cartPreviewScrollBeforeRestore = cartPreviewScroll.scrollOffset.y;
-            cartPreviewRestoreFrame = Time.frameCount;
+            internal void Arm(ScrollView scroll)
+            {
+                offsetAtPublication = scroll.scrollOffset.y;
+                publicationFrame = Time.frameCount;
+            }
+
+            internal void TryRestore(ScrollView scroll, VisualElement content)
+            {
+                if (!savedOffset.HasValue) return;
+                if (content.childCount == 0)
+                {
+                    Clear();
+                    return;
+                }
+                if (publicationFrame < 0) Arm(scroll);
+                // A new scroller range is available only after the published layout runs.
+                if (Time.frameCount == publicationFrame || !(content[0].layout.height > 0f) ||
+                    !(scroll.contentViewport.layout.height > 0f)) return;
+
+                float maximum = scroll.verticalScroller.highValue;
+                if (float.IsNaN(maximum) || float.IsInfinity(maximum)) return;
+                maximum = Mathf.Max(0f, maximum);
+                float liveOffset = scroll.scrollOffset.y;
+                float target = Mathf.Clamp(savedOffset.Value, 0f, maximum);
+                // A scroll made after publication takes precedence over the saved position.
+                if (Mathf.Approximately(liveOffset, Mathf.Clamp(offsetAtPublication, 0f, maximum)) &&
+                    !Mathf.Approximately(liveOffset, target))
+                    scroll.scrollOffset = new Vector2(0f, target);
+                Clear();
+            }
         }
 
         // Called only after the complete cart and owner fence was compared in
@@ -558,8 +630,7 @@ namespace DragLab.Runtime
                 content.Surfaces.Clear();
                 content.Elements.Clear();
             }
-            ExcludeTabTraversal();
-            ArmCartPreviewScrollRestore();
+            cartPreviewScrollRestore.Arm(cartPreviewScroll);
         }
 
         CartInspectionContent BuildCartInspectionContent(OwnedCar car, CartInspectionRequest request, UnitPreferences units,
@@ -574,7 +645,7 @@ namespace DragLab.Runtime
                 content.PlannedWarnings = request.Input.Count == 0 ? content.CurrentWarnings : null;
                 content.WarningUnavailable = request.Input.Count == 0 ? null : "Planned inspection unavailable · " +
                     (request.Quote.TotalError ?? "Check the installation plan.");
-                content.Elements.Add(new Label("Engine preview unavailable."));
+                content.Elements.Add(new Label("Engine preview unavailable.") { tabIndex = -1 });
                 return content;
             }
             var current = actual.Current?.SingleOrDefault()?.Inspection;
@@ -585,7 +656,7 @@ namespace DragLab.Runtime
             content.WarningUnavailable = proposed == null ? "Planned inspection unavailable · " + (problem ?? "Check the installation plan.") : null;
             if (current == null || proposed == null)
             {
-                content.Elements.Add(new Label(problem ?? (current == null ? "Engine preview unavailable." : "Preview unavailable.")) { enableRichText = false });
+                content.Elements.Add(new Label(problem ?? (current == null ? "Engine preview unavailable." : "Preview unavailable.")) { enableRichText = false, tabIndex = -1 });
                 return content;
             }
 
@@ -614,7 +685,7 @@ namespace DragLab.Runtime
                 true, units, collapsed, Info, Decorate, cartStatDifferences.TryGetValue(carId, out var only) && only) { name = "cartStats" };
             details.AddToClassList("cart-detailed-stats");
             details.Q<Button>("statsDifferencesOnly").name = "cartDifferencesOnly";
-            details.GroupOpened = _ => ExcludeTabTraversal();
+            details.GroupOpened = _ => ExcludeTabTraversal(details);
             var partChanges = sections.SingleOrDefault(section => section.View == InspectionStatViews.PartSpecific);
             NativeStatsPanel specific = null;
             if (partChanges != null)
@@ -630,6 +701,7 @@ namespace DragLab.Runtime
             };
             content.Elements.Add(quick);
             content.Elements.Add(details);
+            foreach (var element in content.Elements) ExcludeTabTraversal(element);
             return content;
         }
 

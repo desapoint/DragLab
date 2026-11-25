@@ -35,10 +35,27 @@ namespace DragLab.Runtime
                 shell.CartInspectionPublicationHeld = true;
                 owner.cash = cash + 1;
                 shell.Refresh();
-                return shell.Root.Q("cartPreviewPending") != null;
+                return shell.Root.Q("cartPricingPending") != null || shell.Root.Q("cartPreviewPending") != null;
             }
             try
             {
+                var rows = shell.Root.Q<ScrollView>("cartScroll");
+                float rowPosition = Mathf.Min(100, rows.verticalScroller.highValue / 2);
+                Check(rowPosition >= 10, "Cart fixture has enough rows to check its pricing-phase scroll");
+                rows.scrollOffset = new Vector2(0, rowPosition);
+                owner.cash = cash + 1;
+                shell.Refresh();
+                Check(shell.Root.Q("cartPricingPending") != null && !shell.Root.Q<Button>("cartCheckout").enabledInHierarchy,
+                    "Cart enters neutral pricing from a scrolled row list");
+                game.QueueNativeNavigation("Settings");
+                yield return WaitPurchaseState(() => game.ScreenName == "Settings", "Settings interrupts deferred Cart pricing");
+                owner.cash = cash;
+                yield return Click(input, "cancelSettings");
+                yield return WaitPurchaseState(() => game.ScreenName == "Parts" && shell.Root.Q("cartDyno") != null &&
+                    Mathf.Abs(rows.scrollOffset.y - rowPosition) < 1,
+                    "Cart restores left row scroll after returning from interrupted pricing");
+                rows.scrollOffset = Vector2.zero;
+
                 bool settingsPending = BeginPendingRefresh();
                 yield return WaitPurchaseState(() => shell.CartInspectionWorkReady, "Prepared Cart preview pauses before Settings navigation");
                 game.QueueNativeNavigation("Settings");
@@ -246,6 +263,8 @@ namespace DragLab.Runtime
         {
             var panel=shell.Root.Q<NativeStatsPanel>("cartStats");
             var p=game.Profile;var car=p.SelectedCar;
+            int oracleFrame=Time.frameCount;
+            long oracleStarted=FramePacingProbe.Active?System.Diagnostics.Stopwatch.GetTimestamp():0L;
             var current=NativePartBrowser.Inspect(InspectionBuild.Capture(p,car));
             var proposed=NativePartBrowser.Inspect(InspectionBuild.Capture(p,car,cart:game.CartLines));
             var beforeStats=new NativeStatsSnapshot(current);var afterStats=new NativeStatsSnapshot(proposed);
@@ -254,6 +273,11 @@ namespace DragLab.Runtime
             Check(expected.All(g=>panel.Q("statsGroup:"+g.Id)!=null)&&expected.Count>0&&shell.Root.Q<NativeStatsPanel>("cartSpecificStats")!=null,"Cart separates actual part changes from category-relevant build effects");
             Check(expected.All(g=>panel.Q("statsBody:"+g.Id).ClassListContains("hidden")),"Category-relevant cart groups start collapsed below the build summary");
             int builds=shell.CartPreviewBuildCount;string before=JsonUtility.ToJson(game.Profile),lines=JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);float footer=shell.Root.Q("cartFooter").worldBound.yMin;
+            if(oracleStarted!=0)
+            {
+                double oracleMs=(System.Diagnostics.Stopwatch.GetTimestamp()-oracleStarted)*1000.0/System.Diagnostics.Stopwatch.Frequency;
+                report.AppendLine(FormattableString.Invariant($"CART_STAT_ORACLE|executingFrame={oracleFrame}|nextProbeFrame={oracleFrame+1}|elapsedMs={oracleMs:F3}"));
+            }
             yield return CartStatClick(input,"statsGroup:Engine");var hp=NativeStatCatalog.Engine.Definitions.First(d=>d.Id=="peakHp");
             Check(panel.Q<Label>("statValue:peakHp").text==hp.Value(beforeStats,SharedUnitSettings.Current)+" → "+hp.Value(afterStats,SharedUnitSettings.Current),"Full comparison reads actual Current and Planned values from the shared snapshot");
             Check(panel.Q("stat:peakHp").Q(className:"stat-bar-change")!=null&&panel.Q<Label>("statDelta:peakHp").text.Contains("Better"),"Shared change bars and positive/negative interpretation remain visible");
@@ -275,6 +299,8 @@ namespace DragLab.Runtime
             game.StageNativePurchase(definition,null,3,true);game.StageNativePurchase(p.componentsPart(PartCategory.Cooling).definitionId,null,1,false);game.StageNativePurchase(valves.definitionId,valveRole,2,false);
             var spare=p.looseEngineElements.First();game.StageInventory(new PartCartLine{action=CartAction.SellUnit,assetId=spare.element.id,definitionId=spare.definitionId});
             string pendingTotal=null;
+            bool neutralPricingFrame=false;
+            int firstPricingFrame=-1, firstQuoteFrame=-1;
             bool footerReadyWhilePending=false;
             bool verifyFreshness=!FramePacingProbe.Active;
             bool invalidatedQuoteSeen=false;
@@ -297,7 +323,15 @@ namespace DragLab.Runtime
                 for (;;)
                 {
                     yield return endOfFrame;
+                    if(shell.Root.Q("cartPricingPending")!=null && firstPricingFrame<0)
+                    {
+                        firstPricingFrame=Time.frameCount;
+                        neutralPricingFrame=shell.CartPageOpen&&shell.Root.Q<Label>("cartTotal").text=="—"&&
+                            !shell.Root.Q<Button>("cartCheckout").enabledInHierarchy&&
+                            !shell.Root.Q<Button>("cartWarnings").enabledInHierarchy&&shell.Root.Q("cartDyno")==null;
+                    }
                     if(shell.Root.Q("cartPreviewPending")==null)continue;
+                    firstQuoteFrame=Time.frameCount;
                     pendingTotal=shell.Root.Q<Label>("cartTotal").text;
                     footerReadyWhilePending=shell.CartPageOpen&&shell.Root.Q<Button>("cartCheckout").enabledInHierarchy&&
                         !shell.Root.Q<Button>("cartWarnings").enabledInHierarchy&&shell.Root.Q("cartDyno")==null;
@@ -325,7 +359,9 @@ namespace DragLab.Runtime
             StopCoroutine(firstCartFrame);
             listing.price=listingPrice;
             if(verifyFreshness)unrelatedStock.definitions[0]=originalAlias;
-            yield return WaitPurchaseState(()=>shell.Root.Q("cartPreviewPending")==null,"The cart finishes publishing its preview");
+            yield return WaitPurchaseState(()=>shell.Root.Q("cartPricingPending")==null&&shell.Root.Q("cartPreviewPending")==null,"The cart finishes publishing its preview");
+            Check(neutralPricingFrame&&firstQuoteFrame==firstPricingFrame+1,
+                "Cart opens immediately and enables price-dependent actions after the next-frame exact quote");
             Check(footerReadyWhilePending&&pendingTotal==shell.Root.Q<Label>("cartTotal").text,
                 "Cart publishes usable exact totals while its preview is pending, then retains that price when comparisons arrive");
             if(verifyFreshness)
