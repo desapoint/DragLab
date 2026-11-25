@@ -38,15 +38,20 @@ namespace DragLab.Domain.Mechanics
                     definitions.Add(id, definition?.Copy());
             }
 
-            internal bool RecordExact(string id, PartDefinition definition)
+            internal bool RecordExact(string id, PartDefinition definition, DefinitionReads inspectionReads)
             {
                 if (id == null) return definition == null;
                 if (!definitions.TryGetValue(id, out var captured))
                 {
-                    definitions.Add(id, definition?.Copy());
-                    return true;
+                    captured = definition?.Copy();
+                    definitions.Add(id, captured);
                 }
-                return captured == null ? definition == null : MarketCatalogLayout.SameAuthoredDefinition(captured, definition);
+                else if (captured == null ? definition != null : !MarketCatalogLayout.SameAuthoredDefinition(captured, definition))
+                    return false;
+
+                // Keep each inspection's key membership, sharing only the private detached value.
+                inspectionReads?.definitions.TryAdd(id, captured);
+                return true;
             }
 
             internal bool Matches(ICartCatalogRead reader)

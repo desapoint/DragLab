@@ -138,9 +138,8 @@ namespace DragLab.Domain.Mechanics
             internal void RecordDefinition(string id, PartDefinition definition)
             {
                 if (id == null) return;
-                if (!definitionReads.RecordExact(id, definition)) definitionReadsConsistent = false;
-                if (proofJobs.Count > 0 && !proofJobs[proofJobs.Count - 1].Reads.RecordExact(id, definition))
-                    definitionReadsConsistent = false;
+                var inspectionReads = proofJobs.Count == 0 ? null : proofJobs[proofJobs.Count - 1].Reads;
+                if (!definitionReads.RecordExact(id, definition, inspectionReads)) definitionReadsConsistent = false;
             }
 
             // Capture the second operand from the live owner at admission.
@@ -262,7 +261,7 @@ namespace DragLab.Domain.Mechanics
                     completionTask.Status != TaskStatus.RanToCompletion || completion.Value == null)
                     throw new InvalidOperationException("Publish prepared Cart memo entries on the owner thread after calculation completes.");
                 var completed = completion.Value;
-                if (inspectionMemo == null || !cultureIdentitySupported || numberFormat?.IsReadOnly != true ||
+                if (inspectionMemo == null || !definitionReadsConsistent || !cultureIdentitySupported || numberFormat?.IsReadOnly != true ||
                     !completed.Result.Success || catalog == null ||
                     !catalog.TryGetTarget(out var sourceCatalog)) return;
                 for (int index = 0; index < proofJobs.Count; index++)

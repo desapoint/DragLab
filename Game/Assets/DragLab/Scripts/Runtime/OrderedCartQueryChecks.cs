@@ -2675,30 +2675,83 @@ namespace DragLab.Runtime
         static void L1DCompactMarketFreshnessChecks(Trace trace, PlayerProfile owner)
         {
             var market = owner.inventory.market;
-            var stock = market.parts.FirstOrDefault(row => row != null && row.definitions.Count > 0);
-            trace.Assert(stock != null, "compact market freshness uses a stocked product with an alias");
-            if (stock == null) return;
-            var full = new CartQueryProvenanceFence(true);
-            var compact = new CartQueryProvenanceFence(false);
-            full.PinMarket(owner);
-            compact.PinMarket(owner);
+            var originalRows = market.parts;
+            var sourceAliases = originalRows.FirstOrDefault(row => row != null && row.definitions != null && row.definitions.Count >= 2)?.definitions;
+            trace.Assert(sourceAliases != null, "compact market freshness has two genuine aliases for flattened multi-alias coverage");
+            if (sourceAliases == null) return;
+
+            // Use real product identifiers, with an empty row before a multi-alias
+            // row and another multi-alias row at the end to exercise flat offsets.
+            var empty = new NewPartStock { units = 1, initialUnits = 2, deliveryPercent = 3, definitions = new List<string>() };
+            var middle = new NewPartStock { units = 4, initialUnits = 5, deliveryPercent = 6,
+                definitions = new List<string> { sourceAliases[0], sourceAliases[1] } };
+            var last = new NewPartStock { units = 7, initialUnits = 8, deliveryPercent = 9,
+                definitions = new List<string> { sourceAliases[1], sourceAliases[0] } };
+            market.parts = new List<NewPartStock> { empty, middle, last };
+            CartQueryProvenanceFence full = null, compact = null;
+            void Capture()
+            {
+                full = new CartQueryProvenanceFence(true);
+                compact = new CartQueryProvenanceFence(false);
+                full.PinMarket(owner);
+                compact.PinMarket(owner);
+            }
             void Check(bool expected, string label) =>
                 trace.Assert(full.IsCurrent == expected && compact.IsCurrent == expected,
                     "full and compact market proofs agree / " + label);
-            Check(true, "original stock");
-            int units = stock.units;
-            stock.units++;
-            Check(false, "quantity changed");
-            stock.units = units;
-            var aliases = stock.definitions;
-            string first = aliases[0];
-            aliases[0] = first + ":stale";
-            Check(false, "alias changed");
-            aliases[0] = first;
-            stock.definitions = new List<string>(aliases);
-            Check(false, "alias list replaced with equal contents");
-            stock.definitions = aliases;
-            Check(true, "original stock restored");
+            try
+            {
+                Capture();
+                Check(true, "original rows include empty and multi-alias spans");
+                last.definitions[1] += ":changed";
+                Check(false, "last-row final alias ordinal changed");
+                last.definitions[1] = sourceAliases[0];
+                Check(true, "last-row alias restored");
+                last.definitions.Add(sourceAliases[1]);
+                Check(false, "last-row alias count changed");
+                last.definitions.RemoveAt(last.definitions.Count - 1);
+                Check(true, "last-row alias count restored");
+                last.units++;
+                Check(false, "last-row scalar metadata changed");
+                last.units--;
+                Check(true, "last-row scalar metadata restored");
+                last.initialUnits++;
+                Check(false, "last-row initial quantity changed");
+                last.initialUnits--;
+                last.deliveryPercent++;
+                Check(false, "last-row delivery metadata changed");
+                last.deliveryPercent--;
+                Check(true, "last-row scalar metadata restored");
+                var originalAliases = last.definitions;
+                last.definitions = new List<string>(originalAliases);
+                Check(false, "last-row alias-list identity changed with equal contents");
+                last.definitions = originalAliases;
+                Check(true, "last-row alias-list identity restored");
+                market.parts[2] = new NewPartStock { units = last.units, initialUnits = last.initialUnits,
+                    deliveryPercent = last.deliveryPercent, definitions = new List<string>(last.definitions) };
+                Check(false, "last-row metadata and alias identities replaced with equal values");
+                market.parts[2] = last;
+                Check(true, "last-row identities restored");
+                market.parts.Add(new NewPartStock { definitions = new List<string>() });
+                Check(false, "row count changed after empty final row");
+                market.parts.RemoveAt(market.parts.Count - 1);
+                Check(true, "row count restored");
+
+                // Both implementations must fail at capture on malformed raw shape,
+                // with the same first exception, rather than silently normalizing it.
+                last.definitions = null;
+                string fullError = null, compactError = null;
+                try { new CartQueryProvenanceFence(true).PinMarket(owner); }
+                catch (Exception error) { fullError = error.GetType().FullName + "|" + error.Message; }
+                try { new CartQueryProvenanceFence(false).PinMarket(owner); }
+                catch (Exception error) { compactError = error.GetType().FullName + "|" + error.Message; }
+                trace.Assert(!string.IsNullOrEmpty(fullError) && fullError == compactError,
+                    "full and compact market capture preserve the same malformed null-definitions failure");
+            }
+            finally
+            {
+                market.parts = originalRows;
+            }
         }
 
         static void L1DQueryCartSourceChecks(Trace trace)

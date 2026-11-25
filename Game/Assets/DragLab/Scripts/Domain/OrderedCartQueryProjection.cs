@@ -1269,27 +1269,41 @@ namespace DragLab.Domain.Mechanics
             PinValue("market", "parts-count", () => owner.inventory.market.parts.Count);
             if (dependencies == null)
             {
-                // Keep the same exact freshness comparison without creating
-                // one closure and diagnostic record per stock or alias field.
-                var stocks = new (NewPartStock Row, int Units, int Initial, int Delivery, List<string> Aliases, string[] Ids)[stockRows.Count];
+                using var timing = CartQueryWorkTiming.Measure(QueryPhase.MarketFenceCapture);
+                // This capture stays on one uninterrupted owner turn. Keep
+                // original row and list identities with one array of alias values.
+                var stocks = new (NewPartStock Row, int Units, int Initial, int Delivery, List<string> Aliases, int AliasCount)[stockRows.Count];
+                int totalAliases = 0;
                 for (int row = 0; row < stocks.Length; row++)
                 {
                     var stock = stockRows[row];
-                    stocks[row] = (stock, stock.units, stock.initialUnits, stock.deliveryPercent,
-                        stock.definitions, stock.definitions.ToArray());
+                    var aliases = stock.definitions;
+                    int aliasCount = aliases.Count;
+                    stocks[row] = (stock, stock.units, stock.initialUnits, stock.deliveryPercent, aliases, aliasCount);
+                    totalAliases = checked(totalAliases + aliasCount);
+                }
+                var ids = new string[totalAliases];
+                int destination = 0;
+                foreach (var stock in stocks)
+                {
+                    stock.Aliases.CopyTo(0, ids, destination, stock.AliasCount);
+                    destination += stock.AliasCount;
                 }
                 checks.Add(() =>
                 {
+                    using var verification = CartQueryWorkTiming.Measure(QueryPhase.MarketFenceVerify);
+                    int offset = 0;
                     for (int row = 0; row < stocks.Length; row++)
                     {
                         var expected = stocks[row];
                         var current = stockRows[row];
                         if (!ReferenceEquals(expected.Row, current) || expected.Units != current.units ||
                             expected.Initial != current.initialUnits || expected.Delivery != current.deliveryPercent ||
-                            !ReferenceEquals(expected.Aliases, current.definitions) || expected.Ids.Length != current.definitions.Count)
+                            !ReferenceEquals(expected.Aliases, current.definitions) || expected.AliasCount != current.definitions.Count)
                             return false;
-                        for (int alias = 0; alias < expected.Ids.Length; alias++)
-                            if (expected.Ids[alias] != current.definitions[alias]) return false;
+                        for (int alias = 0; alias < expected.AliasCount; alias++)
+                            if (ids[offset + alias] != current.definitions[alias]) return false;
+                        offset += expected.AliasCount;
                     }
                     return true;
                 });
