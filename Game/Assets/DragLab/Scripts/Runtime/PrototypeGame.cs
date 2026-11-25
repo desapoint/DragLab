@@ -434,7 +434,11 @@ namespace DragLab.Runtime
             panelWidth = Mathf.Min(630, width - 32);
             if (heading == null) { heading = new GUIStyle(GUI.skin.label) { fontSize = 24, fontStyle = FontStyle.Bold }; stat = new GUIStyle(GUI.skin.label) { fontSize = 17 }; }
             if (screen == "Race") { if(!AudioAuditionActive)RaceGUI(width, height, InterfaceComparison.IsReplacement(ComparisonRoute) && NativeRaceHud.Supports(ComparisonRoute)); return; }
-            if(Build!=null&&(screen=="Garage"||screen=="Parts"||screen=="Tuning"||screen=="Stats"))RefreshInspection();
+            if(Build!=null&&(screen=="Garage"||screen=="Parts"||screen=="Tuning"||screen=="Stats"))
+            {
+                using var timing = screen=="Garage" ? FramePacingProbe.MeasureLegacyGaragePhase(FramePacingProbe.LegacyGaragePhase.Inspection) : default;
+                RefreshInspection();
+            }
             GUILayout.BeginArea(new Rect(16, 16, panelWidth, height - 32), GUI.skin.box);
             GUILayout.Label("DRAGLAB / first systems slice", heading);
             GUILayout.Label(DisplayUnits.Money(profile.cash) + "   |   REP " + profile.reputation + "   |   " + (Build == null ? "EMPTY GARAGE / retained assets preserved" : Selected.spec.displayName), stat);
@@ -455,7 +459,15 @@ namespace DragLab.Runtime
                     pendingAction = () => RecoverManualRefill();
             }
             scroll = GUILayout.BeginScrollView(scroll);
-            if (screen == "Garage") { if (Build == null) CollectionGUI(); else GarageGUI(); }
+            if (screen == "Garage")
+            {
+                if (Build == null) CollectionGUI();
+                else
+                {
+                    using var timing = FramePacingProbe.MeasureLegacyGaragePhase(FramePacingProbe.LegacyGaragePhase.Garage);
+                    GarageGUI();
+                }
+            }
             if (screen == "Parts") PartsGUI();
             if (screen == "Tuning") TuningGUI();
             if (screen == "Stats") GUILayout.Label("Full saved car statistics are shown alongside. Choose Tuning or preview a part to compare changes.");

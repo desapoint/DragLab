@@ -84,12 +84,18 @@ namespace DragLab.Runtime
                     inspectionRevision = profile.revision;
                     inspectionCatalogRevision = profile.catalog.AuthoringRevision;
                     inspectionBuildInputs = ReservedBuildValues.CaptureInspection(profile, car);
-                    var capture=InspectionBuild.Capture(profile,Build);
-                    savedStats=CarInspection.CalculatePrepared(capture,CarInspection.PrepareCar(capture),false);
+                    InspectionBuild capture;
+                    using(FramePacingProbe.MeasureLegacyGaragePhase(FramePacingProbe.LegacyGaragePhase.InspectionCapture))
+                        capture=InspectionBuild.Capture(profile,Build);
+                    using(FramePacingProbe.MeasureLegacyGaragePhase(FramePacingProbe.LegacyGaragePhase.InspectionCalculate))
+                        savedStats=CarInspection.CalculatePrepared(capture,CarInspection.PrepareCar(capture),false);
                     healthyStats=null;
                     if(capture.components.Any(p=>p.condition.health<.9999f||p.condition.failed||p.condition.deposits>.001||p.condition.leakSeverity>.001||p.condition.adjustmentError>.001||p.condition.clutchOilCondition<.9999||p.condition.elements.Any(e=>e.health<.9999f||e.fault!=ElementFault.None)||p.condition.tires.Any(t=>TireDynamics.RemainingHealth(t)<.9999f||t.Failed))) {
-                        var healthy=InspectionBuild.Capture(profile,Build,healthy:true);
-                        healthyStats=CarInspection.CalculatePrepared(healthy,CarInspection.PrepareCar(healthy),false);
+                        InspectionBuild healthy;
+                        using(FramePacingProbe.MeasureLegacyGaragePhase(FramePacingProbe.LegacyGaragePhase.InspectionCapture))
+                            healthy=InspectionBuild.Capture(profile,Build,healthy:true);
+                        using(FramePacingProbe.MeasureLegacyGaragePhase(FramePacingProbe.LegacyGaragePhase.InspectionCalculate))
+                            healthyStats=CarInspection.CalculatePrepared(healthy,CarInspection.PrepareCar(healthy),false);
                     }
                 }
                 inspectionPendingSource=null;proposedStats=null;

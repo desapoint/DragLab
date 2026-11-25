@@ -11,6 +11,7 @@ namespace DragLab.Runtime
         float oilAdd=1,coolantAdd=1;
         void FluidGarage()
         {
+            using var timing = FramePacingProbe.MeasureLegacyGaragePhase(FramePacingProbe.LegacyGaragePhase.Fluids);
             if(string.IsNullOrEmpty(Build.engineAssemblyId)){GUILayout.Label("No attached engine: its oil/coolant remain in the stored assembly.");return;}
             EngineRebuildGUI();
             var f=Build.fluids;var spec=MechanicsOwnership.Resolve(profile,Build,profile.catalog).spec.fluids;
