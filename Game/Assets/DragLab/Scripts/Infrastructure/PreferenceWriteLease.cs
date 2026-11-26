@@ -11,6 +11,7 @@ namespace DragLab.Infrastructure
 
         readonly int ownerThreadId;
         bool released;
+        bool readFenced;
 
         PreferenceWriteLease(int threadId)
         {
@@ -23,6 +24,15 @@ namespace DragLab.Infrastructure
             {
                 lock (gate)
                     return current != null;
+            }
+        }
+
+        internal static bool IsReadFenced
+        {
+            get
+            {
+                lock (gate)
+                    return current != null && current.readFenced;
             }
         }
 
@@ -45,11 +55,15 @@ namespace DragLab.Infrastructure
         internal void RequireOwner()
         {
             lock (gate)
+                CheckOwner();
+        }
+
+        internal void FenceReaders()
+        {
+            lock (gate)
             {
-                if (!ReferenceEquals(current, this) || released)
-                    throw new InvalidOperationException("The preference write lease is no longer active.");
-                if (Thread.CurrentThread.ManagedThreadId != ownerThreadId)
-                    throw new InvalidOperationException("The preference write lease can only be used by its owner thread.");
+                CheckOwner();
+                readFenced = true;
             }
         }
 
@@ -57,14 +71,18 @@ namespace DragLab.Infrastructure
         {
             lock (gate)
             {
-                if (!ReferenceEquals(current, this) || released)
-                    throw new InvalidOperationException("The preference write lease is no longer active.");
-                if (Thread.CurrentThread.ManagedThreadId != ownerThreadId)
-                    throw new InvalidOperationException("The preference write lease can only be released by its owner thread.");
-
+                CheckOwner();
                 released = true;
                 current = null;
             }
+        }
+
+        void CheckOwner()
+        {
+            if (!ReferenceEquals(current, this) || released)
+                throw new InvalidOperationException("The preference write lease is no longer active.");
+            if (Thread.CurrentThread.ManagedThreadId != ownerThreadId)
+                throw new InvalidOperationException("The preference write lease can only be used by its owner thread.");
         }
     }
 }

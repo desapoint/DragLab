@@ -1027,3 +1027,21 @@ Frozen Windows package `diagnostic-lease2-win-20261126-115323851` exited 0 with 
 `s06d2-lease2-pause` passed 75 checks with zero runtime errors. All 15 PNGs and capture inputs and all three final preference files match the preceding package. Two onboarding work rows join to the full trace of 1,847 frames with 19 above 50 ms. The Windows assembly hash was unchanged through all replays.
 
 Independent `gpt-6.2-sol` high review approved the final source, Unity results, Windows replays and ledger. Continue with the direct preference reader and writer fences before activating the worker in Settings, followed by onboarding. Real multi-file Apply during a pending refill, owner lifecycle, Android and the inclusive responsiveness measurements remain open. The progression runtime JSON and affected-row save gates also remain open.
+
+### Direct preference readers and writers
+
+The held lease rejects competing synchronous Apply and recovery and blocks direct audio, unit and driving preference writes. The pending command seeds audio, units, reverse touch shifting and onboarding values before fencing file readers. Reloads and cache clears keep those applied values through file work and retained recovery. In the cold recovery case, audio and units expose transient defaults until the owner settles the journal. The merged legacy driving read yields the fence without opening the file. The file worker still owns only detached file work and its managed prerequisite. Settings files retain the existing format.
+
+The guarded branch remains exercised through the isolated owner command. Normal Settings Apply, onboarding and pause still use the synchronous route. The next checkpoint protects progression load and owner replacement before enabling the worker for the interface. A journal created by a synchronous failure follows that route's existing recovery until a retained operation takes ownership.
+
+The first Editor run passed 81 checks. The final source also enforces the lease at prepared capture and reports unreadable driving settings through the normal capture failure path. Frozen Unity `6000.6.4f1` batch `diagnostic-fence2-ed-20261126-120343484` exited 0 with 83 checks and all 2,237 source hashes unchanged. The held-write fixtures covered dirty audio and unit writes, driving autosave and ensure, both synchronous recovery and capture, reload during durable unpublished work, preserved controls and DSP gains, invalid settings capture and transient cold defaults during unsuccessful recovery.
+
+Frozen Windows package `diagnostic-fence2-win-20261126-120423235` exited 0 with the identical source manifest and assembly SHA-256 `3FC617F2E795E2E55C77181DE4F29ADE45A823700AED5C9AE3DD2CDC46254788`.
+
+`s06d2-fence2-native` passed 173 checks with zero runtime errors. It reproduced the preceding package's 24 PNGs, 23 capture inputs and three final preference files. All four preference work records join to the full trace of 7,640 intervals with 13 above 50 ms. The successful synchronous Apply took 30.450 ms in the preference command on a 40.666 ms frame. Flush and destination operations took 22.225 and 6.039 ms in that sample.
+
+`s06d2-fence2-refill` passed 73 checks with zero runtime errors and reproduced 14 PNGs, 14 capture inputs and all three final preference files. Three preference work records join to 4,321 complete intervals with 11 above 50 ms. The single-file audio Apply during a pending refill took 13.793 ms in the preference command on a 26.108 ms frame, with 0.029 ms of cache publication.
+
+`s06d2-fence2-pause` passed 75 checks with zero runtime errors. Its three final preference files and nine of 15 captures exactly match the preceding package. The other six inputs differ only in the live RPM from 912 to 928, with pixel deltas in the RPM gauge. Two onboarding work records join to the complete trace of 3,826 frames with 18 above 50 ms. All Windows replays used the same recorded assembly hash.
+
+Independent `gpt-6.2-sol` high review approved the exact source, package, replays and ledger. Progression load/reset admission, exceptional refill recovery and application lifecycle coordination remain separate before normal Settings activation. The full responsiveness, affected-row save and runtime JSON gates remain open.

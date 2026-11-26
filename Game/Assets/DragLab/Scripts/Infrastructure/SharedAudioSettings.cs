@@ -78,14 +78,15 @@ namespace DragLab.Infrastructure
         }
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void ResetSession() { loaded = dirty = false; settings = null; Status = null; Volatile.Write(ref publishedMaster, DefaultVolume); Volatile.Write(ref publishedCompressorNoise,1); Volatile.Write(ref publishedEngine,1); Volatile.Write(ref publishedTires,1); }
-        public static float MasterVolume { get { EnsureLoaded(); return settings.masterVolume; } }
-        public static float OpponentVolume { get { EnsureLoaded(); return settings.opponentVolume; } }
-        public static float EngineVolume {get{EnsureLoaded();return settings.engineVolume;}}
-        public static float TireVolume {get{EnsureLoaded();return settings.tireVolume;}}
-        public static float CompressorNoise {get{EnsureLoaded();return settings.compressorNoise;}}
+        public static float MasterVolume { get { EnsureLoaded(); return settings == null ? DefaultVolume : settings.masterVolume; } }
+        public static float OpponentVolume { get { EnsureLoaded(); return settings == null ? 1 : settings.opponentVolume; } }
+        public static float EngineVolume {get{EnsureLoaded();return settings == null ? 1 : settings.engineVolume;}}
+        public static float TireVolume {get{EnsureLoaded();return settings == null ? 1 : settings.tireVolume;}}
+        public static float CompressorNoise {get{EnsureLoaded();return settings == null ? 1 : settings.compressorNoise;}}
         public static float OpponentGain(double separationMetres) => (float)(.65 / (1 + Math.Abs(separationMetres) / 35));
         public static void SetOpponentVolume(float value, bool save = true)
         {
+            if (PreferenceWriteLease.IsHeld) return;
             EnsureLoaded(); value = float.IsNaN(value) || float.IsInfinity(value) ? 1 : Mathf.Clamp01(value);
             if (settings.opponentVolume != value) { settings.opponentVolume = value; dirty = true; }
             if (save) Save();
@@ -93,6 +94,7 @@ namespace DragLab.Infrastructure
         public static void EnsureLoaded()
         {
             if (loaded) { AudioListener.volume = 1; return; }
+            if (PreferenceWriteLease.IsReadFenced) return;
             settings = new Settings(); loaded = true; dirty = false;
             Status = "Audio settings use the shared 75% default.";
             if (File.Exists(FilePath))
@@ -119,6 +121,7 @@ namespace DragLab.Infrastructure
         static float ReadGain(string json,string key,float value)=>!json.Contains("\""+key+"\"")||float.IsNaN(value)||float.IsInfinity(value)?1:Mathf.Clamp01(value);
         public static void SetMasterVolume(float volume, bool save = true)
         {
+            if (PreferenceWriteLease.IsHeld) return;
             EnsureLoaded();
             if (float.IsNaN(volume) || float.IsInfinity(volume)) volume = DefaultVolume;
             volume = Mathf.Clamp01(volume);
@@ -127,9 +130,10 @@ namespace DragLab.Infrastructure
             AudioListener.volume = 1;
             if (save) Save();
         }
-        public static void Reload() { ResetSession(); EnsureLoaded(); }
+        public static void Reload() { if (PreferenceWriteLease.IsReadFenced) return; ResetSession(); EnsureLoaded(); }
         public static void Save()
         {
+            if (PreferenceWriteLease.IsHeld) return;
             if (!loaded || !dirty) return;
             try
             {
@@ -144,7 +148,7 @@ namespace DragLab.Infrastructure
         }
 #if UNITY_EDITOR
         public static void ReloadForVerification() { Reload(); }
-        public static void ClearVerificationCache() { ResetSession(); }
+        public static void ClearVerificationCache() { if (!PreferenceWriteLease.IsReadFenced) ResetSession(); }
 #endif
     }
 }

@@ -64,8 +64,10 @@ namespace DragLab.Runtime
             var units = RequiredStaticField(typeof(SharedUnitSettings), "VerificationPath", BindingFlags.Static | BindingFlags.Public);
             var controlsPath = RequiredStaticField(typeof(DrivingPreferences), "controlsPath", BindingFlags.Static | BindingFlags.NonPublic);
             var reverseTouch = RequiredStaticField(typeof(DrivingPreferences), "reverseTouchShifting", BindingFlags.Static | BindingFlags.NonPublic);
+            var onboarding = RequiredStaticField(typeof(DrivingPreferences), "appliedOnboardingComplete", BindingFlags.Static | BindingFlags.NonPublic);
             object oldProfile = profile.GetValue(null), oldAudio = audio.GetValue(null), oldUnits = units.GetValue(null);
             object oldControlsPath = controlsPath.GetValue(null), oldReverseTouch = reverseTouch.GetValue(null);
+            object oldOnboarding = onboarding.GetValue(null);
             try
             {
                 profile.SetValue(null, profilePath);
@@ -80,6 +82,7 @@ namespace DragLab.Runtime
                 units.SetValue(null, oldUnits);
                 controlsPath.SetValue(null, oldControlsPath);
                 reverseTouch.SetValue(null, oldReverseTouch);
+                onboarding.SetValue(null, oldOnboarding);
             }
         }
 
@@ -778,6 +781,7 @@ namespace DragLab.Runtime
                 var appliedUnits = SharedUnitSettings.Current;
                 trace.Check(SharedAudioSettings.MasterVolume == .2f && !DrivingPreferences.ReverseTouchShifting,
                     "retained writer fixture seeds previously applied caches");
+                SharedAudioSettings.SetOpponentVolume(.34f, false);
 
                 bool currentOwner = true;
                 bool Begin(DriverSettings driver, int difficulty, UnitPreferences units, float master, bool reverse,
@@ -785,12 +789,20 @@ namespace DragLab.Runtime
                     => PreferenceCommit.OwnerApply.TryBegin(driver, difficulty, units, master, .3f,
                         fence, () => currentOwner, out pending, out error, reverse, reverse, .4f, .5f, .6f);
                 bool OldCaches() => ReferenceEquals(SharedUnitSettings.Current, appliedUnits) &&
-                    SharedAudioSettings.MasterVolume == .2f && SharedAudioSettings.DspMasterVolume == .2f &&
+                    SharedAudioSettings.MasterVolume == .2f && SharedAudioSettings.OpponentVolume == .34f &&
+                    SharedAudioSettings.DspMasterVolume == .2f &&
                     !DrivingPreferences.ReverseTouchShifting;
 
                 trace.Check(!Begin(changedDriver, 2, changedUnits, 2, true, null, out var invalid, out var invalidError) &&
                     invalid == null && !string.IsNullOrEmpty(invalidError) && !PreferenceWriteLease.IsHeld &&
                     Exactly(paths, original) && OldCaches(), "invalid capture releases the acquired lease with no file or cache changes");
+                const string unreadableDriving = "Invalid driving preferences";
+                Put(paths[0], unreadableDriving);
+                trace.Check(!Begin(changedDriver, 2, changedUnits, .7f, true, null, out var invalidSeed, out var seedError) &&
+                    invalidSeed == null && !string.IsNullOrEmpty(seedError) && !PreferenceWriteLease.IsHeld &&
+                    ExactUtf8(paths[0], unreadableDriving) && OldCaches() && changedDriver.shifting == ShiftMode.ManualClutch &&
+                    changedUnits.speed == SpeedUnit.MilesPerHour, "invalid driving seed returns a capture error and preserves the draft and source");
+                Put(paths[0], original[0]);
 
                 var fence = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (!Begin(changedDriver, 2, changedUnits, .7f, true, fence.Task, out var operation, out var beginError))
@@ -801,6 +813,22 @@ namespace DragLab.Runtime
                     trace.Check(operation.State == PreferenceCommit.OwnerApplyState.Writing && PreferenceWriteLease.IsHeld &&
                         OldCaches() && Exactly(paths, original) && NoArtifacts(journalPath, paths),
                         "held predecessor permits owner polling and preserves old files and caches");
+                    SharedAudioSettings.SetMasterVolume(.91f, false);
+                    SharedAudioSettings.SetOpponentVolume(.92f);
+                    SharedAudioSettings.Save();
+                    SharedUnitSettings.Set(SpeedUnit.MetresPerSecond, PressureUnit.Psi);
+                    SharedUnitSettings.Set(SpeedUnit.MetresPerSecond, PressureUnit.Psi, TorqueUnit.PoundFeet);
+                    trace.Check(PreferenceWriteLease.IsReadFenced && OldCaches() && Exactly(paths, original),
+                        "legacy audio setters, deferred audio save and both unit setters preserve held files and caches");
+                    var quickDraft = new PlayerProfile { driving = changedDriver, difficulty = 2 };
+                    trace.Check(!ProfileStore.TrySavePreferences(quickDraft, out var drivingError) &&
+                        !string.IsNullOrEmpty(drivingError) && RejectsInvalidOperation(() => DrivingPreferences.Ensure(quickDraft)) &&
+                        !PreferenceCommit.TryApply(quickDraft, changedUnits, .7f, .3f, out var applyError) &&
+                        !string.IsNullOrEmpty(applyError) && Exactly(paths, original),
+                        "direct driving autosave, ensure and synchronous preference Apply yield the active writer");
+                    trace.Check(!PreferenceCommit.PreparedApply.TryCapture(changedDriver, 2, changedUnits, .7f, .3f,
+                        out var uncoupled, out _, out _, null, true, true, .4f, .5f, .6f) && uncoupled == null,
+                        "the prepared capture entry point requires the active writer lease while a write is held");
                     trace.Check(!Begin(changedDriver, 2, changedUnits, .8f, true, null, out var competitor, out var busyError) &&
                         competitor == null && !string.IsNullOrEmpty(busyError), "a second preference writer sees immediate busy while work is held");
                     trace.Check(Task.Run(() => RejectsInvalidOperation(operation.Poll) &&
@@ -812,6 +840,15 @@ namespace DragLab.Runtime
                 PollOwnerApply(operation);
                 trace.Check(operation.State == PreferenceCommit.OwnerApplyState.PublicationRequired && PreferenceWriteLease.IsHeld &&
                     Exactly(paths, changed) && OldCaches(), "durable write retains its lease and remains unpublished until owner acknowledgement");
+                SharedAudioSettings.Reload();
+                SharedAudioSettings.ClearVerificationCache();
+                SharedUnitSettings.Reload();
+                DrivingPreferences.ReloadControls();
+                var controls = DrivingPreferences.CreateData(originalDriver, 1);
+                trace.Check(PreferenceWriteLease.IsReadFenced && OldCaches() && !DrivingPreferences.OnboardingComplete &&
+                    !controls.reverseTouchShifting && !controls.onboardingComplete &&
+                    RejectsInvalidOperation(() => DrivingPreferences.AddToJson("{}")),
+                    "reload and lazy readers preserve applied caches while disk has new preferences; merged legacy read yields the fence");
                 int publicationAttempts = 0;
                 currentOwner = false;
                 trace.Check(!operation.TryPublish(() => publicationAttempts++, out var ownerError) && !string.IsNullOrEmpty(ownerError) &&
@@ -854,10 +891,10 @@ namespace DragLab.Runtime
                         PreferenceWriteLease.IsHeld, "reentrant reconciliation cannot settle or clear the writer lease");
                     publicationAttempts++;
                 }, out var settleError) && settleError == null &&
-                    operation.State == PreferenceCommit.OwnerApplyState.Succeeded && !PreferenceWriteLease.IsHeld &&
+                    operation.State == PreferenceCommit.OwnerApplyState.Succeeded && !PreferenceWriteLease.IsHeld && !PreferenceWriteLease.IsReadFenced &&
                     publicationAttempts == 2 && ReferenceEquals(SharedUnitSettings.Current, publishedUnits) &&
                     publishedUnits.speed == SpeedUnit.MilesPerHour && SharedAudioSettings.MasterVolume == .7f &&
-                    DrivingPreferences.ReverseTouchShifting && Exactly(paths, changed),
+                    DrivingPreferences.ReverseTouchShifting && DrivingPreferences.OnboardingComplete && Exactly(paths, changed),
                     "retry reconciles the same durable result without repeating cache publication or file work");
 
                 if (!Begin(changedDriver, 2, changedUnits, .7f, true, Task.FromException(new IOException("checkpoint failed")),
@@ -892,6 +929,10 @@ namespace DragLab.Runtime
                         "real blocked rollback retains the journal, owner lease and applied settings");
                     trace.Check(!locked.TryRecover(out var error) && !string.IsNullOrEmpty(error) &&
                         PreferenceWriteLease.IsHeld && File.Exists(journalPath), "failed recovery keeps competing preference writers fenced");
+                    trace.Check(!PreferenceCommit.Recover(out var competingRecovery) && !string.IsNullOrEmpty(competingRecovery) &&
+                        PreferenceWriteLease.IsReadFenced && File.Exists(journalPath) &&
+                        SharedAudioSettings.MasterVolume == .7f && DrivingPreferences.OnboardingComplete,
+                        "direct recovery leaves the retained journal and applied controls under the active owner's fence");
                 }
                 string wrongAudio = Path.Combine(root, leaf, "other-audio.json");
                 WithVerificationPaths(profilePath, wrongAudio, paths[2], () =>
@@ -905,6 +946,8 @@ namespace DragLab.Runtime
                     "retry after releasing the lock restores exact applied files and frees the process lease");
 
                 var interrupted = NewWork(journalPath, paths, original);
+                SharedAudioSettings.ClearVerificationCache();
+                SharedUnitSettings.Reload();
                 using (new FileStream(paths[1], FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     trace.Check(interrupted.Execute().RequiresRecovery, "a prior interrupted operation leaves a recoverable journal");
@@ -912,10 +955,17 @@ namespace DragLab.Runtime
                         !string.IsNullOrEmpty(blockedError) && blocked.State == PreferenceCommit.OwnerApplyState.RecoveryRequired &&
                         PreferenceWriteLease.IsHeld && !blocked.TryRecover(out _),
                         "failed preflight recovery retains an owner operation with no new file work");
+                    trace.Check(PreferenceWriteLease.IsReadFenced && SharedAudioSettings.MasterVolume == SharedAudioSettings.DefaultVolume &&
+                        SharedAudioSettings.DspMasterVolume == SharedAudioSettings.DefaultVolume &&
+                        SharedUnitSettings.Current.speed == originalUnits.speed,
+                        "cold readers use transient defaults during a retained journal without loading partial files");
                     locked = blocked;
                 }
                 trace.Check(locked.TryRecover(out _) && !PreferenceWriteLease.IsHeld && Exactly(paths, changed),
                     "settling retained preflight recovery releases the lease without applying the new draft");
+                trace.Check(!PreferenceWriteLease.IsReadFenced && SharedAudioSettings.MasterVolume == .7f &&
+                    SharedUnitSettings.Current.speed == SpeedUnit.MilesPerHour && DrivingPreferences.OnboardingComplete,
+                    "cold fallback does not cache the defaults after recovery releases the reads");
 
                 fence = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (!Begin(changedDriver, 2, changedUnits, .8f, true, fence.Task, out var single, out beginError))
@@ -957,7 +1007,7 @@ namespace DragLab.Runtime
                 CheckPreparedApplyOwnership(trace, folder);
                 CheckWriterLease(trace);
                 CheckRetainedOwnerApply(trace, folder);
-                trace.Note("scope=preference file work, shared writer lease and retained owner outcome; live worker UI remains an activation gate.");
+                trace.Note("scope=preference file work, retained owner outcome and direct preference readers/writers; live worker UI remains an activation gate.");
                 trace.Write();
                 Debug.Log("Preference file work checks passed in " + folder);
             }

@@ -28,14 +28,21 @@ namespace DragLab.Infrastructure
             get
             {
                 if (preferences != null) return preferences;
+                if (PreferenceWriteLease.IsReadFenced)
+                {
+                    var fallback = new UnitPreferences();
+                    fallback.Sanitize();
+                    return fallback;
+                }
                 preferences = new UnitPreferences();
                 try { if (File.Exists(FilePath)) { var data = JsonUtility.FromJson<UnitPreferences>(File.ReadAllText(FilePath)); if (data != null && data.version == 1) preferences = data; } } catch (Exception) { }
                 preferences.Sanitize(); return preferences;
             }
         }
-        public static void Set(SpeedUnit speed, PressureUnit pressure) { Set(speed, pressure, Current.torque); }
+        public static void Set(SpeedUnit speed, PressureUnit pressure) { if (PreferenceWriteLease.IsHeld) return; Set(speed, pressure, Current.torque); }
         public static void Set(SpeedUnit speed, PressureUnit pressure, TorqueUnit torque)
         {
+            if (PreferenceWriteLease.IsHeld) return;
             var next = new UnitPreferences { speed = speed, pressure = pressure, torque = torque }; next.Sanitize();
             try
             {
@@ -63,7 +70,7 @@ namespace DragLab.Infrastructure
         public static string Speed(double mps, string format = "F1") { return DisplayUnits.FormatSpeed(mps, Current, format); }
         public static string Pressure(double bar) { return DisplayUnits.FormatPressure(bar, Current); }
         public static string Boost(double bar) { return DisplayUnits.Boost(bar, Current); }
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)] public static void Reload() { preferences = null; }
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)] public static void Reload() { if (!PreferenceWriteLease.IsReadFenced) preferences = null; }
 
         internal static UnitPreferences PrepareCommitted(UnitPreferences candidate)
         {

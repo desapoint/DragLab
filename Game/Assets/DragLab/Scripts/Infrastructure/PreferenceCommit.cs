@@ -252,13 +252,20 @@ namespace DragLab.Infrastructure
             }
 
             internal static bool TryCapture(DriverSettings driver,int difficulty,UnitPreferences units,float master,float opponent,
-                out PreparedApply prepared,out string error,out bool requiresRecovery,bool drainCheckpoint,
+                out PreparedApply prepared,out string error,out bool requiresRecovery,PreferenceWriteLease lease,
                 bool? reverseTouchShifting,bool? onboardingComplete,float? compressorNoise,float? engineVolume,float? tireVolume)
             {
                 prepared = null;
-                requiresRecovery = !Recover(out error);
+                if (lease == null && PreferenceWriteLease.IsHeld)
+                {
+                    requiresRecovery = false;
+                    error = BusyMessage;
+                    return false;
+                }
+                lease?.RequireOwner();
+                requiresRecovery = !RecoverFiles(out error);
                 if (requiresRecovery) return false;
-                if (drainCheckpoint)
+                if (lease == null)
                 {
                     using var drain = Measure(WorkPhase.CheckpointDrain);
                     RaceCheckpointStore.Drain();
@@ -271,6 +278,12 @@ namespace DragLab.Infrastructure
                 float engine=engineVolume??SharedAudioSettings.EngineVolume,tires=tireVolume??SharedAudioSettings.TireVolume;
                 try
                 {
+                    if (lease != null)
+                    {
+                        DrivingPreferences.ReloadControls();
+                        SharedAudioSettings.EnsureLoaded();
+                        _ = SharedUnitSettings.Current;
+                    }
                     using (Measure(WorkPhase.Encode))
                     {
                         if (float.IsNaN(master) || float.IsInfinity(master) || float.IsNaN(opponent) || float.IsInfinity(opponent) || master < 0 || master > 1 || opponent < 0 || opponent > 1)
@@ -369,7 +382,7 @@ namespace DragLab.Infrastructure
                 operation = null;
                 if (!PreferenceWriteLease.TryAcquire(out var lease))
                 {
-                    error = "A settings write still needs to finish.";
+                    error = BusyMessage;
                     return false;
                 }
 
@@ -378,10 +391,11 @@ namespace DragLab.Infrastructure
                     var pending = new OwnerApply(lease, ownerIsCurrent);
                     if (!pending.MatchesOwner(out error)) return false;
                     if (!PreparedApply.TryCapture(driver, difficulty, units, master, opponent, out var prepared, out error,
-                        out bool requiresRecovery, false, reverseTouchShifting, onboardingComplete, compressorNoise,
+                        out bool requiresRecovery, lease, reverseTouchShifting, onboardingComplete, compressorNoise,
                         engineVolume, tireVolume))
                     {
                         if (!requiresRecovery) return false;
+                        lease.FenceReaders();
                         pending.State = OwnerApplyState.RecoveryRequired;
                         pending.Error = error;
                         operation = pending;
@@ -390,6 +404,7 @@ namespace DragLab.Infrastructure
 
                     pending.prepared = prepared;
                     var input = new WorkerInput(prepared.Work, checkpointFence);
+                    lease.FenceReaders();
                     pending.worker = Task.Run(input.Execute);
                     operation = pending;
                     return true;
@@ -435,7 +450,7 @@ namespace DragLab.Infrastructure
                 BeginSettlement(OwnerApplyState.RecoveryRequired);
                 try
                 {
-                    if (!MatchesOwner(out error) || !Recover(out error))
+                    if (!MatchesOwner(out error) || !RecoverFiles(out error))
                     {
                         Error = error;
                         return false;
@@ -559,7 +574,16 @@ namespace DragLab.Infrastructure
 
         internal static FileWork CaptureFileWork(string journalPath, string[] paths, string[] outputs)
             => FileWork.Capture(journalPath, paths, outputs);
+        const string BusyMessage = "A settings write still needs to finish.";
+
         internal static bool Recover(out string error)
+        {
+            if (!PreferenceWriteLease.IsHeld) return RecoverFiles(out error);
+            error = BusyMessage;
+            return false;
+        }
+
+        static bool RecoverFiles(out string error)
         {
             using var timing = Measure(WorkPhase.Recovery);
             error = null;
@@ -569,7 +593,7 @@ namespace DragLab.Infrastructure
                 var journal = JsonUtility.FromJson<Journal>(File.ReadAllText(JournalPath, Encoding.UTF8));
                 if (journal == null) throw new InvalidDataException("Invalid settings recovery record.");
                 if (!journal.committed) Undo(journal);
-                File.Delete(JournalPath); DrivingPreferences.ReloadControls(); return true;
+                File.Delete(JournalPath); DrivingPreferences.ReloadControlsAfterRecovery(); return true;
             }
             catch (Exception e) { error = "Settings recovery failed: " + e.Message; return false; }
         }
@@ -580,7 +604,7 @@ namespace DragLab.Infrastructure
         internal static bool TryCaptureApply(DriverSettings driver,int difficulty,UnitPreferences units,float master,float opponent,
             out PreparedApply prepared,out string error,bool? reverseTouchShifting=null,bool? onboardingComplete=null,
             float? compressorNoise=null,float? engineVolume=null,float? tireVolume=null)
-            => PreparedApply.TryCapture(driver,difficulty,units,master,opponent,out prepared,out error,out _,true,
+            => PreparedApply.TryCapture(driver,difficulty,units,master,opponent,out prepared,out error,out _,null,
                 reverseTouchShifting,onboardingComplete,compressorNoise,engineVolume,tireVolume);
 
         internal static bool TryApply(DriverSettings driver,int difficulty,UnitPreferences units,float master,float opponent,
