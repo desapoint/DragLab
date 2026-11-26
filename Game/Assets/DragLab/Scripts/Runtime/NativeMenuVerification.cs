@@ -95,6 +95,14 @@ namespace DragLab.Runtime
             using (var input = new WindowsKeyboardProbe())
             {
                 Check(ProfileStore.FilePath == Path.Combine(folder, "save-slot-1.sqlite3"), "Profile isolated from player assets");
+                var args = Environment.GetCommandLineArgs();
+                int preferenceInterruption = Array.IndexOf(args, "--draglab-preference-interruption-stage");
+                if (preferenceInterruption >= 0)
+                {
+                    if (preferenceInterruption + 1 >= args.Length) throw new ArgumentException("Preference interruption needs a stage.");
+                    yield return PreferenceInterruptionChecks(input, args[preferenceInterruption + 1]);
+                    yield break;
+                }
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-reset-required-only-verify")>=0){yield return IncompatibleSaveChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-mobile-only-verify")>=0){NativeMobile.SimulatedTouch=true;shell.Refresh();yield return new WaitForSecondsRealtime(.1f);}
                 yield return OnboardingChecks(input);

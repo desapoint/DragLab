@@ -15,6 +15,25 @@ namespace DragLab.Infrastructure
     {
         internal enum WorkPhase { Total, Recovery, CheckpointDrain, Encode, ReadExisting, PrepareJournal, WriteSettings, CommitJournal, Cleanup, Rollback, Publish, FileFlush, FilePublish, Count }
 
+#if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD
+        // Development verifier seam. Arm on the owner thread before preparing the
+        // next native apply; CaptureFileWork consumes it into detached FileWork.
+        static Action<WorkPhase, int> nextNativeWorkProbe;
+        internal static void ArmNextNativeWorkProbe(Action<WorkPhase, int> probe)
+        {
+            if (probe == null) throw new ArgumentNullException(nameof(probe));
+            if (nextNativeWorkProbe != null) throw new InvalidOperationException("A native preference work probe is already armed.");
+            nextNativeWorkProbe = probe;
+        }
+
+        static Action<WorkPhase, int> ConsumeNativeWorkProbe()
+        {
+            var probe = nextNativeWorkProbe;
+            nextNativeWorkProbe = null;
+            return probe;
+        }
+#endif
+
         [ThreadStatic] static long[] timingTicks;
 
         internal readonly struct TimingAttachment : IDisposable
@@ -81,11 +100,18 @@ namespace DragLab.Infrastructure
             readonly FileEntry[] files;
             readonly int changedCount, changedIndex;
             readonly string preparedJournal, committedJournal;
+#if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD
+            readonly Action<WorkPhase, int> nativeWorkProbe;
+#endif
             int executionStarted;
             FileWorkResult successfulOutcome;
 
             FileWork(string resolvedJournalPath, FileEntry[] capturedFiles, int changedFiles,
-                int changedFileIndex, string prepared, string committed)
+                int changedFileIndex, string prepared, string committed
+#if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD
+                , Action<WorkPhase, int> probe
+#endif
+                )
             {
                 journalPath = resolvedJournalPath;
                 files = capturedFiles;
@@ -93,6 +119,9 @@ namespace DragLab.Infrastructure
                 changedIndex = changedFileIndex;
                 preparedJournal = prepared;
                 committedJournal = committed;
+#if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD
+                nativeWorkProbe = probe;
+#endif
             }
 
             internal static FileWork Capture(string journalPath, string[] paths, string[] outputs)
@@ -129,13 +158,19 @@ namespace DragLab.Infrastructure
                     journal.committed = true;
                     committed = JsonUtility.ToJson(journal);
                 }
-                return new FileWork(journalPath, files, changedCount, changedIndex, prepared, committed);
+                return new FileWork(journalPath, files, changedCount, changedIndex, prepared, committed
+#if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD
+                    , ConsumeNativeWorkProbe()
+#endif
+                    );
             }
 
             internal FileWorkResult Execute()
             {
 #if UNITY_EDITOR
                 return ExecuteCore(null);
+#elif UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD
+                return ExecuteCore(nativeWorkProbe);
 #else
                 return ExecuteCore();
 #endif
@@ -144,7 +179,7 @@ namespace DragLab.Infrastructure
             internal bool OwnsSuccessfulOutcome(FileWorkResult outcome)
                 => outcome != null && ReferenceEquals(Volatile.Read(ref successfulOutcome), outcome);
 
-#if UNITY_EDITOR
+#if UNITY_EDITOR || (UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD)
             internal FileWorkResult ExecuteForChecks(Action<WorkPhase, int> beforeStep)
                 => ExecuteCore(beforeStep);
             FileWorkResult ExecuteCore(Action<WorkPhase, int> beforeStep)
@@ -166,7 +201,7 @@ namespace DragLab.Infrastructure
                 {
                     if (changedCount == 1)
                     {
-#if UNITY_EDITOR
+#if UNITY_EDITOR || (UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD)
                         beforeStep?.Invoke(WorkPhase.WriteSettings, changedIndex);
 #endif
                         var file = files[changedIndex];
@@ -174,7 +209,7 @@ namespace DragLab.Infrastructure
                     }
                     else
                     {
-#if UNITY_EDITOR
+#if UNITY_EDITOR || (UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD)
                         beforeStep?.Invoke(WorkPhase.PrepareJournal, -1);
 #endif
                         using (Measure(WorkPhase.PrepareJournal)) Atomic(journalPath, preparedJournal);
@@ -183,13 +218,13 @@ namespace DragLab.Infrastructure
                         {
                             for (int i = 0; i < files.Length; i++)
                             {
-#if UNITY_EDITOR
+#if UNITY_EDITOR || (UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD)
                                 beforeStep?.Invoke(WorkPhase.WriteSettings, i);
 #endif
                                 Atomic(files[i].Path, files[i].Output);
                             }
                         }
-#if UNITY_EDITOR
+#if UNITY_EDITOR || (UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD)
                         beforeStep?.Invoke(WorkPhase.CommitJournal, -1);
 #endif
                         using (Measure(WorkPhase.CommitJournal)) Atomic(journalPath, committedJournal);
@@ -202,7 +237,7 @@ namespace DragLab.Infrastructure
                     {
                         try
                         {
-#if UNITY_EDITOR
+#if UNITY_EDITOR || (UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD)
                             beforeStep?.Invoke(WorkPhase.Rollback, -1);
 #endif
                             using (Measure(WorkPhase.Rollback))
@@ -223,7 +258,7 @@ namespace DragLab.Infrastructure
                 {
                     try
                     {
-#if UNITY_EDITOR
+#if UNITY_EDITOR || (UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD)
                         beforeStep?.Invoke(WorkPhase.Cleanup, -1);
 #endif
                         using (Measure(WorkPhase.Cleanup)) File.Delete(journalPath);
