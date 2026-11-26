@@ -106,6 +106,11 @@ namespace DragLab.Runtime
         internal bool RecoverManualRefill()
         {
             if (manualRefillPilot == null) return false;
+            if (PreferenceWriteLease.IsHeld)
+            {
+                notice = manualRefillFacadeError = PreferenceWriteLease.BusyMessage;
+                return false;
+            }
             // Preferences are a separate file; preserve the latest saved settings before
             // the exceptional validated-load boundary. Native settings drafts stay in the UI.
             if (drivingPreferencesDirty)

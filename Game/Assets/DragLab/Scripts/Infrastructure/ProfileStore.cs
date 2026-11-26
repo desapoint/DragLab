@@ -18,6 +18,7 @@ namespace DragLab.Infrastructure
         public static bool TryResetIncompatibleSave(out string error)
         {
             error = null;
+            if(PreferenceWriteLease.IsHeld){error=PreferenceWriteLease.BusyMessage;return false;}
             if(!CanBeginLegacyWrite()){error="A typed save operation is still retained.";return false;}
             InvalidateOwnerProof();
             if (!writeBlocked) { error = "No incompatible save requires reset."; return false; }
@@ -70,6 +71,7 @@ namespace DragLab.Infrastructure
             {
                 if(!string.Equals(verificationPath,value,StringComparison.Ordinal))
                 {
+                    if(PreferenceWriteLease.IsHeld)throw new InvalidOperationException(PreferenceWriteLease.BusyMessage);
                     if(!CanChangeSelection())throw new InvalidOperationException("A save operation is still retained.");
                     InvalidateOwnerProof();ClearReservedBuildOwner();verificationPath=value;selectionEpoch=checked(selectionEpoch+1);selectedCheckpointDirty=false;
                 }
@@ -86,7 +88,7 @@ namespace DragLab.Infrastructure
             }
         }
         internal static bool DatabasePath(string path)=>path.EndsWith(".sqlite3",StringComparison.OrdinalIgnoreCase)||path.EndsWith(".sqlite3.bak",StringComparison.OrdinalIgnoreCase);
-        public static void UseSlot(string id){if(string.IsNullOrEmpty(id)||id.Length>48||System.Text.RegularExpressions.Regex.IsMatch(id,"[^a-zA-Z0-9_-]"))throw new ArgumentException("Invalid save slot ID.");if(!CanChangeSelection())throw new InvalidOperationException("A typed save operation is still retained.");InvalidateOwnerProof();ClearReservedBuildOwner();RaceCheckpointStore.Drain();slot=id;selectionEpoch=checked(selectionEpoch+1);selectedCheckpointDirty=false;SqliteStateStore.Invalidate();writeBlocked=false;}
+        public static void UseSlot(string id){if(string.IsNullOrEmpty(id)||id.Length>48||System.Text.RegularExpressions.Regex.IsMatch(id,"[^a-zA-Z0-9_-]"))throw new ArgumentException("Invalid save slot ID.");if(PreferenceWriteLease.IsHeld)throw new InvalidOperationException(PreferenceWriteLease.BusyMessage);if(!CanChangeSelection())throw new InvalidOperationException("A typed save operation is still retained.");InvalidateOwnerProof();ClearReservedBuildOwner();RaceCheckpointStore.Drain();slot=id;selectionEpoch=checked(selectionEpoch+1);selectedCheckpointDirty=false;SqliteStateStore.Invalidate();writeBlocked=false;}
         public static string FilePath {
             get {
 #if UNITY_EDITOR
@@ -101,6 +103,7 @@ namespace DragLab.Infrastructure
         public static string Status {get=>SqliteStateStore.BackupWarning==null?status:status+" "+SqliteStateStore.BackupWarning;private set=>status=value;}
         public static PlayerProfile Load(bool recoverInterrupted=false)
         {
+            if(PreferenceWriteLease.IsHeld)throw new InvalidOperationException(PreferenceWriteLease.BusyMessage);
             if(!CanLoadSelectedOwner())throw new InvalidOperationException("A typed save operation is still retained.");
             InvalidateOwnerProof();bool controlledRecovery=controlledRecoveryLease!=null;if(!controlledRecovery)ClearReservedBuildOwner();
             if(LegacyFixture){var old=LegacyProfileStore.Load(recoverInterrupted);Status=LegacyProfileStore.Status;if(!LegacyProfileStore.WritesBlocked)BindLegacyReservedBuildOwner(old);return old;}
@@ -162,6 +165,7 @@ namespace DragLab.Infrastructure
         internal static bool TrySaveSelected(PlayerProfile source,PlayerProfile candidate,bool validated)=>TrySaveCore(source,candidate,validated);
         static bool TrySaveCore(PlayerProfile source,PlayerProfile profile,bool validated)
         {
+            if(PreferenceWriteLease.IsHeld){Status=PreferenceWriteLease.BusyMessage;return false;}
             if(!CanBeginLegacyWrite())return false;
             if(profile==null)return false;
             if(LegacyFixture){bool ok=validated?LegacyProfileStore.TrySaveValidated(profile):LegacyProfileStore.TrySave(profile);Status=LegacyProfileStore.Status;if(ok)PublishLegacyReservedBuildOwner(source,profile);return ok;}
@@ -187,6 +191,7 @@ namespace DragLab.Infrastructure
         public static bool TryCheckpoint(PlayerProfile profile,RunCheckpoint checkpoint,out string error){if(!CanUseCheckpoint()){error="A typed save operation is still retained.";return false;}if(LegacyFixture)return LegacyProfileStore.TryCheckpoint(profile,checkpoint,out error);if(writeBlocked){error="Save writes blocked; original preserved.";return false;}bool queued=RaceCheckpointStore.TryQueue(FilePath,profile,checkpoint,out error);if(queued)MarkSelectedCheckpointDirty();return queued;}
         public static bool TryReset(PlayerProfile current,out PlayerProfile committed)
         {
+            if(PreferenceWriteLease.IsHeld){committed=current;Status=PreferenceWriteLease.BusyMessage;return false;}
             if(!CanBeginLegacyWrite()){committed=current;Status="A typed save operation is still retained.";return false;}
             InvalidateOwnerProof();
             if(LegacyFixture){bool ok=LegacyProfileStore.TryReset(current,out committed);Status=LegacyProfileStore.Status;if(ok)BindReservedBuildOwner(committed,slot,FilePath,selectionEpoch,committed.storageCommit,ReservedBuildContext.FromImportedResults(null));return ok;}

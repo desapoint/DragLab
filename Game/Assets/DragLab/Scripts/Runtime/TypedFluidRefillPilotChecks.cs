@@ -318,6 +318,20 @@ namespace DragLab.Runtime
             var operation=pilot.OperationId;
             Check(check,!pilot.TryBegin(quote,quote.Request.IssuedUtcTicks,out _)&&pilot.NeedsRecovery&&
                 pilot.Completion.OperationId==operation,"rejected admission cannot erase a committed publication-recovery result");
+            if (!PreferenceWriteLease.TryAcquire(out var preferences))
+                throw new InvalidOperationException("Could not hold the isolated preference writer.");
+            try
+            {
+                preferences.FenceReaders();
+                var retained = pilot.Completion;
+                long selectedEpoch = ProfileStore.OwnerEpoch;
+                Check(check, !pilot.TryRecover(out var deferred, out var deferReason) && deferred == null &&
+                    deferReason == PreferenceWriteLease.BusyMessage && ReferenceEquals(pilot.Completion, retained) &&
+                    pilot.NeedsRecovery && pilot.OperationId == operation && ProfileStore.OwnerEpoch == selectedEpoch &&
+                    profile.cash == cash-1 && Meta(path,"commit_id") == checked(commit+1).ToString(CultureInfo.InvariantCulture),
+                    "exceptional typed recovery yields the held preference writer while retaining its exact committed refill and owner");
+            }
+            finally { preferences.Release(); }
             Check(check,pilot.TryRecover(out var recovered,out var recoveryError),"explicit read-set recovery validates the committed owner: "+recoveryError);
             Check(check,recovered!=null&&recovered.cash==cash-quote.Cost&&recovered.storageCommit==commit+1&&
                 BitConverter.DoubleToInt64Bits(recovered.SelectedCar.fluids.oilLitres)==BitConverter.DoubleToInt64Bits(oil+quote.OilAdded)&&
@@ -376,18 +390,31 @@ namespace DragLab.Runtime
                 long pollStart=System.Diagnostics.Stopwatch.GetTimestamp();pilot.Poll();long pollTicks=System.Diagnostics.Stopwatch.GetTimestamp()-pollStart;
                 Check(check,pollTicks<System.Diagnostics.Stopwatch.Frequency/4,"owner poll returns promptly while the worker remains held");
                 Metric(check,"held-worker Poll() call",pollTicks);
-                long writerRelease=System.Diagnostics.Stopwatch.GetTimestamp(),publicationPollTicks=0;
-                scheduler.Release();
-                var deadline=DateTime.UtcNow+TimeSpan.FromSeconds(8);
-                while(pilot.HasPending&&DateTime.UtcNow<deadline)
+                long writerToPublicationTicks=0,publicationPollTicks=0;
+                if (!PreferenceWriteLease.TryAcquire(out var preferences))
+                    throw new InvalidOperationException("Could not hold the isolated preference writer.");
+                try
                 {
-                    long callStart=System.Diagnostics.Stopwatch.GetTimestamp();pilot.Poll();long callTicks=System.Diagnostics.Stopwatch.GetTimestamp()-callStart;
-                    if(!pilot.HasPending&&pilot.LastSucceeded)publicationPollTicks=callTicks;
-                    else Thread.Sleep(2);
+                    preferences.FenceReaders();
+                    long writerRelease=System.Diagnostics.Stopwatch.GetTimestamp();
+                    scheduler.Release();
+                    var deadline=DateTime.UtcNow+TimeSpan.FromSeconds(8);
+                    while(pilot.HasPending&&DateTime.UtcNow<deadline)
+                    {
+                        long callStart=System.Diagnostics.Stopwatch.GetTimestamp();pilot.Poll();long callTicks=System.Diagnostics.Stopwatch.GetTimestamp()-callStart;
+                        if(!pilot.HasPending&&pilot.LastSucceeded)publicationPollTicks=callTicks;
+                        else Thread.Sleep(2);
+                    }
+                    writerToPublicationTicks=System.Diagnostics.Stopwatch.GetTimestamp()-writerRelease;
+                    Check(check, PreferenceWriteLease.IsHeld && !pilot.HasPending && pilot.LastSucceeded &&
+                        live.revision == revisionBefore+1 && live.storageCommit == commitBefore+1 &&
+                        ProfileStore.TryGetCommandOwner(live,out _),
+                        "normal typed refill advances and retains the exact live owner while the preference lease is held");
                 }
+                finally { preferences.Release(); }
                 Check(check,!pilot.HasPending&&pilot.LastSucceeded&&pilot.Completion!=null,"typed SQLite write is published and acknowledged after nonblocking polling");
                 Metric(check,"completion Poll() including owner publication",publicationPollTicks);
-                Metric(check,"writer-release to publication elapsed (includes worker/SQLite scheduling)",System.Diagnostics.Stopwatch.GetTimestamp()-writerRelease);
+                Metric(check,"writer-release to publication elapsed (includes worker/SQLite scheduling)",writerToPublicationTicks);
                 double oilAdded=oracleOilAdded;double coolantAdded=oracleCoolantAdded;
                 Check(check,live.cash==cashBefore-legacyPreview.cost&&live.revision==revisionBefore+1&&live.storageCommit==commitBefore+1&&
                     BitConverter.DoubleToInt64Bits(car.fluids.oilLitres)==BitConverter.DoubleToInt64Bits(oracleOilAfter)&&

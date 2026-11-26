@@ -6,6 +6,8 @@ namespace DragLab.Infrastructure
     // One process-wide lease serializes preference writers and stays bound to its owner thread.
     internal sealed class PreferenceWriteLease
     {
+        internal const string BusyMessage = "A settings write still needs to finish.";
+
         static readonly object gate = new object();
         static PreferenceWriteLease current;
 

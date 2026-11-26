@@ -329,6 +329,13 @@ namespace DragLab.Runtime
                     save = ProfileStore.BeginValidatedSave(candidate);
                     Check(entered.Wait(TimeSpan.FromSeconds(5)), "validated legacy save reaches its held pre-COMMIT test boundary");
                     Check(!ProfileStore.TryGetCommandOwner(candidate, out _), "typed admission is refused while asynchronous legacy save ticket is retained");
+                    bool checkedPreferenceOwner = false;
+                    bool startedPreferences = PreferenceCommit.OwnerApply.TryBegin(candidate.driving, candidate.difficulty,
+                        new UnitPreferences(), .5f, 1, null,
+                        () => { checkedPreferenceOwner = true; return false; }, out var preferences, out var preferenceError);
+                    Check(!startedPreferences && preferences == null && !checkedPreferenceOwner && !PreferenceWriteLease.IsHeld &&
+                        preferenceError == "A progression save still needs to finish.",
+                        "preference capture yields to an existing validated progression ticket before checking the owner or files");
                     bool selectionRefused = false;
                     try { ProfileStore.UseSlot("s06b-pending-slot"); } catch (InvalidOperationException) { selectionRefused = true; }
                     Check(selectionRefused, "slot selection is refused from Begin through Complete of legacy save");

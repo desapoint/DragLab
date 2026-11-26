@@ -29,12 +29,13 @@ namespace DragLab.Infrastructure
             internal Task<ValidatedSaveResult> Task;
         }
         static ValidatedSaveTicket pendingValidatedSave;
-        static bool IsValidatedSavePending() => pendingValidatedSave != null;
+        internal static bool IsValidatedSavePending() => pendingValidatedSave != null;
 
         internal static Task<ValidatedSaveResult> BeginValidatedSave(PlayerProfile candidate)=>BeginValidatedSave(candidate,candidate);
         internal static Task<ValidatedSaveResult> BeginValidatedSave(PlayerProfile source,PlayerProfile candidate)
         {
             CheckCommandOwnerThread();
+            if(PreferenceWriteLease.IsHeld)throw new InvalidOperationException(PreferenceWriteLease.BusyMessage);
             if(candidate==null)throw new ArgumentNullException(nameof(candidate));
             if(pendingValidatedSave!=null)throw new InvalidOperationException("A validated save is already pending completion.");
             if(!CanBeginLegacyWrite()||writeBlocked)throw new InvalidOperationException("Save writes are blocked or another save operation is retained.");

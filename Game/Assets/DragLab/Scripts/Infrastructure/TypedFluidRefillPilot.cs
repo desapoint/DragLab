@@ -442,6 +442,7 @@ namespace DragLab.Infrastructure
         internal bool TryRecover(out PlayerProfile recovered,out string recoveryError)
         {
             CheckOwner(); recovered=null; recoveryError=null;
+            if(PreferenceWriteLease.IsHeld){recoveryError=PreferenceWriteLease.BusyMessage;return false;}
             if(!NeedsRecovery){recoveryError="No retained owner state requires recovery.";return false;}
             if(lease==null)
             {

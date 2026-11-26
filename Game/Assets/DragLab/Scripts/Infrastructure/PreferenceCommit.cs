@@ -259,7 +259,7 @@ namespace DragLab.Infrastructure
                 if (lease == null && PreferenceWriteLease.IsHeld)
                 {
                     requiresRecovery = false;
-                    error = BusyMessage;
+                    error = PreferenceWriteLease.BusyMessage;
                     return false;
                 }
                 lease?.RequireOwner();
@@ -382,13 +382,18 @@ namespace DragLab.Infrastructure
                 operation = null;
                 if (!PreferenceWriteLease.TryAcquire(out var lease))
                 {
-                    error = BusyMessage;
+                    error = PreferenceWriteLease.BusyMessage;
                     return false;
                 }
 
                 try
                 {
                     var pending = new OwnerApply(lease, ownerIsCurrent);
+                    if (ProfileStore.IsValidatedSavePending())
+                    {
+                        error = "A progression save still needs to finish.";
+                        return false;
+                    }
                     if (!pending.MatchesOwner(out error)) return false;
                     if (!PreparedApply.TryCapture(driver, difficulty, units, master, opponent, out var prepared, out error,
                         out bool requiresRecovery, lease, reverseTouchShifting, onboardingComplete, compressorNoise,
@@ -574,12 +579,10 @@ namespace DragLab.Infrastructure
 
         internal static FileWork CaptureFileWork(string journalPath, string[] paths, string[] outputs)
             => FileWork.Capture(journalPath, paths, outputs);
-        const string BusyMessage = "A settings write still needs to finish.";
-
         internal static bool Recover(out string error)
         {
             if (!PreferenceWriteLease.IsHeld) return RecoverFiles(out error);
-            error = BusyMessage;
+            error = PreferenceWriteLease.BusyMessage;
             return false;
         }
 

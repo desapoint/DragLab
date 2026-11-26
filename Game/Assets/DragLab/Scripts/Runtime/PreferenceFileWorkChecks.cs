@@ -60,12 +60,14 @@ namespace DragLab.Runtime
         static void WithVerificationPaths(string profilePath, string audioPath, string unitPath, Action action)
         {
             var profile = RequiredStaticField(typeof(ProfileStore), "verificationPath", BindingFlags.Static | BindingFlags.NonPublic);
+            var profileStatus = RequiredStaticField(typeof(ProfileStore), "status", BindingFlags.Static | BindingFlags.NonPublic);
             var audio = RequiredStaticField(typeof(SharedAudioSettings), "VerificationPath", BindingFlags.Static | BindingFlags.Public);
             var units = RequiredStaticField(typeof(SharedUnitSettings), "VerificationPath", BindingFlags.Static | BindingFlags.Public);
             var controlsPath = RequiredStaticField(typeof(DrivingPreferences), "controlsPath", BindingFlags.Static | BindingFlags.NonPublic);
             var reverseTouch = RequiredStaticField(typeof(DrivingPreferences), "reverseTouchShifting", BindingFlags.Static | BindingFlags.NonPublic);
             var onboarding = RequiredStaticField(typeof(DrivingPreferences), "appliedOnboardingComplete", BindingFlags.Static | BindingFlags.NonPublic);
             object oldProfile = profile.GetValue(null), oldAudio = audio.GetValue(null), oldUnits = units.GetValue(null);
+            object oldProfileStatus = profileStatus.GetValue(null);
             object oldControlsPath = controlsPath.GetValue(null), oldReverseTouch = reverseTouch.GetValue(null);
             object oldOnboarding = onboarding.GetValue(null);
             try
@@ -78,6 +80,7 @@ namespace DragLab.Runtime
             finally
             {
                 profile.SetValue(null, oldProfile);
+                profileStatus.SetValue(null, oldProfileStatus);
                 audio.SetValue(null, oldAudio);
                 units.SetValue(null, oldUnits);
                 controlsPath.SetValue(null, oldControlsPath);
@@ -829,6 +832,21 @@ namespace DragLab.Runtime
                     trace.Check(!PreferenceCommit.PreparedApply.TryCapture(changedDriver, 2, changedUnits, .7f, .3f,
                         out var uncoupled, out _, out _, null, true, true, .4f, .5f, .6f) && uncoupled == null,
                         "the prepared capture entry point requires the active writer lease while a write is held");
+                    ProfileStore.CaptureSelectedContext(out var selectedSlot, out var selectedPath, out var initialEpoch);
+                    bool resetRequired = ProfileStore.ResetRequired;
+                    trace.Check(RejectsInvalidOperation(() => ProfileStore.Load(false)) &&
+                        RejectsInvalidOperation(() => ProfileStore.UseSlot("lease-switch")) &&
+                        RejectsInvalidOperation(() => ProfileStore.VerificationPath = Path.Combine(root, leaf, "other-profile.sqlite3")),
+                        "load and both selection paths refuse before touching the retained preference owner");
+                    trace.Check(!ProfileStore.TryReset(quickDraft, out var fresh) && ReferenceEquals(fresh, quickDraft) &&
+                        !ProfileStore.TryResetIncompatibleSave(out var resetError) && resetError == PreferenceWriteLease.BusyMessage &&
+                        !ProfileStore.TrySave(quickDraft) && RejectsInvalidOperation(() => ProfileStore.BeginValidatedSave(quickDraft)),
+                        "reset and both legacy write entries refuse while the preference owner is retained");
+                    ProfileStore.CaptureSelectedContext(out var currentSlot, out var currentPath, out var currentEpoch);
+                    trace.Check(currentSlot == selectedSlot && currentPath == selectedPath && currentEpoch == initialEpoch &&
+                        ProfileStore.ResetRequired == resetRequired && !File.Exists(profilePath) && Exactly(paths, original) &&
+                        quickDraft.mechanicsVersion == 0 && OldCaches(),
+                        "refusals preserve selection, reset status, files and unnormalized input owner");
                     trace.Check(!Begin(changedDriver, 2, changedUnits, .8f, true, null, out var competitor, out var busyError) &&
                         competitor == null && !string.IsNullOrEmpty(busyError), "a second preference writer sees immediate busy while work is held");
                     trace.Check(Task.Run(() => RejectsInvalidOperation(operation.Poll) &&

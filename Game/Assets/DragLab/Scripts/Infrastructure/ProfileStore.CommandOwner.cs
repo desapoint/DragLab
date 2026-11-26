@@ -258,6 +258,8 @@ namespace DragLab.Infrastructure
             out SqliteStateOwnerReceipt receipt, out string error)
         {
             CheckCommandOwnerThread(); profile=null; receipt=null; error=null;
+            if (PreferenceWriteLease.IsHeld)
+            { error=PreferenceWriteLease.BusyMessage; return false; }
             if (lease==null || !ReferenceEquals(typedOwnerLease,lease) || !lease.BeginAttempted ||
                 !lease.Coordinator.HasPending || lease.Coordinator.PendingState!=TypedFluidRefillCoordinatorState.CommittedAwaitingHandling ||
                 controlledRecoveryLease!=null || !ContextMatches(lease.Slot,lease.Path,lease.Epoch))
