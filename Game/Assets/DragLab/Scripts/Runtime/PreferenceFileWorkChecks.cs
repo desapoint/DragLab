@@ -83,6 +83,24 @@ namespace DragLab.Runtime
             }
         }
 
+        static void WithPreferenceCachesRestored(Action action)
+        {
+            const BindingFlags staticFields = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var audioFields = typeof(SharedAudioSettings).GetFields(staticFields)
+                .Where(field => !field.IsInitOnly && !field.IsLiteral).ToArray();
+            var audioBefore = audioFields.Select(field => field.GetValue(null)).ToArray();
+            var unitsField = RequiredStaticField(typeof(SharedUnitSettings), "preferences", staticFields);
+            object unitsBefore = unitsField.GetValue(null);
+            float listenerBefore = AudioListener.volume;
+            try { action(); }
+            finally
+            {
+                for (int i = 0; i < audioFields.Length; i++) audioFields[i].SetValue(null, audioBefore[i]);
+                unitsField.SetValue(null, unitsBefore);
+                AudioListener.volume = listenerBefore;
+            }
+        }
+
         static string ReportFolder()
         {
             var args = Environment.GetCommandLineArgs();
@@ -489,14 +507,7 @@ namespace DragLab.Runtime
             string[] paths = ThreePaths(root, leaf);
             string profilePath = Path.Combine(root, leaf, "save-slot-1.sqlite3");
             string journalPath = Path.Combine(root, leaf, "settings-commit.json");
-            const BindingFlags staticFields = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-            var audioFields = typeof(SharedAudioSettings).GetFields(staticFields)
-                .Where(field => !field.IsInitOnly && !field.IsLiteral).ToArray();
-            var audioBefore = audioFields.Select(field => field.GetValue(null)).ToArray();
-            var unitsField = RequiredStaticField(typeof(SharedUnitSettings), "preferences", staticFields);
-            object unitsBefore = unitsField.GetValue(null);
-            float listenerBefore = AudioListener.volume;
-            try
+            WithPreferenceCachesRestored(() =>
             {
                 WithVerificationPaths(profilePath, paths[1], paths[2], () =>
                 {
@@ -546,13 +557,7 @@ namespace DragLab.Runtime
                         PositiveZero(SharedAudioSettings.DspEngineVolume) && PositiveZero(SharedAudioSettings.DspTireVolume),
                         "confirmed signed-zero gains publish the same positive-zero bits as the stored format");
                 });
-            }
-            finally
-            {
-                for (int i = 0; i < audioFields.Length; i++) audioFields[i].SetValue(null, audioBefore[i]);
-                unitsField.SetValue(null, unitsBefore);
-                AudioListener.volume = listenerBefore;
-            }
+            });
 
             bool DefaultUnits(UnitPreferences value) => value.version == 1 && value.speed == SpeedUnit.KilometresPerHour &&
                 value.pressure == PressureUnit.Bar && value.torque == TorqueUnit.NewtonMetres;
@@ -561,6 +566,151 @@ namespace DragLab.Runtime
                 DefaultUnits(SharedUnitSettings.PrepareCommitted(new UnitPreferences { speed = (SpeedUnit)99,
                     pressure = (PressureUnit)99, torque = (TorqueUnit)99 })),
                 "typed unit preparation uses the disk loader's default and sanitization rules");
+        }
+
+        static void CheckPreparedApplyOwnership(Trace trace, string root)
+        {
+            string leaf = "prepared-apply";
+            string[] paths = ThreePaths(root, leaf);
+            string profilePath = Path.Combine(root, leaf, "save-slot-1.sqlite3");
+            string journalPath = Path.Combine(root, leaf, "settings-commit.json");
+            WithPreferenceCachesRestored(() => WithVerificationPaths(profilePath, paths[1], paths[2], () =>
+            {
+                string[] oldValues = RecoveryValues(leaf, true);
+                SeedThree(paths, oldValues);
+                var originalAudio = new SharedAudioSettings.PreparedCommit(.21f, .31f, .41f, .51f, .61f);
+                Put(paths[1], originalAudio.Encode());
+                var originalUnits = new UnitPreferences { speed = SpeedUnit.KilometresPerHour,
+                    pressure = PressureUnit.Bar, torque = TorqueUnit.NewtonMetres };
+                Put(paths[2], JsonUtility.ToJson(originalUnits, true));
+
+                SharedAudioSettings.ClearVerificationCache();
+                SharedUnitSettings.Reload();
+                float oldMaster = SharedAudioSettings.MasterVolume;
+                float oldOpponent = SharedAudioSettings.OpponentVolume;
+                float oldNoise = SharedAudioSettings.DspCompressorNoise;
+                float oldEngine = SharedAudioSettings.DspEngineVolume;
+                float oldTires = SharedAudioSettings.DspTireVolume;
+                var oldUnitObject = SharedUnitSettings.Current;
+                DrivingPreferences.PublishControls(new DrivingPreferences.Data { reverseTouchShifting = false });
+                float listenerBefore = AudioListener.volume;
+
+                var draftUnits = new UnitPreferences { speed = SpeedUnit.MilesPerHour,
+                    pressure = PressureUnit.Psi, torque = TorqueUnit.PoundFeet };
+                const float master = .72f, opponent = .63f, noise = .14f, engine = .83f, tires = .37f;
+                bool Capture(UnitPreferences candidate, out PreferenceCommit.PreparedApply prepared, out string error)
+                    => PreferenceCommit.TryCaptureApply(new DriverSettings(), 2, candidate, master, opponent,
+                        out prepared, out error, true, true, noise, engine, tires);
+                bool Rejected(Action action)
+                {
+                    try { action(); return false; }
+                    catch (InvalidOperationException) { return true; }
+                }
+                trace.Check(Capture(draftUnits, out var prepared, out var captureError) && captureError == null,
+                    "prepared Apply captures typed settings and detached disk work on the owner thread");
+                bool OldCaches()
+                {
+                    var current = SharedUnitSettings.Current;
+                    return ReferenceEquals(current, oldUnitObject) && current.speed == SpeedUnit.KilometresPerHour &&
+                        current.pressure == PressureUnit.Bar && current.torque == TorqueUnit.NewtonMetres &&
+                        SharedAudioSettings.MasterVolume == oldMaster && SharedAudioSettings.OpponentVolume == oldOpponent &&
+                        SharedAudioSettings.CompressorNoise == oldNoise && SharedAudioSettings.EngineVolume == oldEngine &&
+                        SharedAudioSettings.TireVolume == oldTires &&
+                        SharedAudioSettings.DspMasterVolume == oldMaster && SharedAudioSettings.DspCompressorNoise == oldNoise &&
+                        SharedAudioSettings.DspEngineVolume == oldEngine && SharedAudioSettings.DspTireVolume == oldTires &&
+                        !DrivingPreferences.ReverseTouchShifting && AudioListener.volume == listenerBefore;
+                }
+                trace.Check(OldCaches(), "typed capture leaves audio, DSP, unit and driving-control caches unchanged");
+                var fabricatedSuccess = new PreferenceCommit.FileWorkResult(true, false, null);
+                trace.Check(Rejected(() => prepared.Publish(fabricatedSuccess)) && OldCaches(),
+                    "a fabricated success cannot publish a draft before disk work");
+
+                draftUnits.speed = SpeedUnit.MetresPerSecond;
+                draftUnits.pressure = PressureUnit.Kilopascals;
+                string[] expectedOutputs =
+                {
+                    DrivingPreferences.Encode(new DriverSettings(), 2, true, true),
+                    new SharedAudioSettings.PreparedCommit(master, opponent, noise, engine, tires).Encode(),
+                    JsonUtility.ToJson(new UnitPreferences { speed = SpeedUnit.MilesPerHour,
+                        pressure = PressureUnit.Psi, torque = TorqueUnit.PoundFeet }, true)
+                };
+                var work = prepared.Work;
+                var worker = Task.Run(work.Execute);
+                var durable = worker.GetAwaiter().GetResult();
+                trace.Check(durable.Succeeded && !durable.RequiresRecovery && Exactly(paths, expectedOutputs) && OldCaches(),
+                    "worker executes only captured disk work; durable files do not publish caches before owner handoff");
+                trace.Check(Rejected(() => prepared.Publish(fabricatedSuccess)) && OldCaches(),
+                    "publication requires the actual result instance even after the write settles");
+                trace.Check(Rejected(() => work.Execute()) && Exactly(paths, expectedOutputs) && OldCaches(),
+                    "executed file work rejects a repeat and preserves its durable outcome");
+                bool wrongThreadRejected = Task.Run(() => Rejected(() => prepared.Publish(durable))).GetAwaiter().GetResult();
+                trace.Check(wrongThreadRejected && OldCaches(),
+                    "prepared publication rejects a worker thread and leaves the live caches untouched");
+                trace.Check(Rejected(() => prepared.Publish(default)) && OldCaches(),
+                    "prepared publication rejects a default disk result");
+
+                var otherUnits = new UnitPreferences { speed = SpeedUnit.MetresPerSecond,
+                    pressure = PressureUnit.Kilopascals, torque = TorqueUnit.NewtonMetres };
+                if (!Capture(otherUnits, out var foreign, out captureError) || captureError != null)
+                    throw new InvalidOperationException("Foreign prepared Apply capture failed: " + captureError);
+                trace.Check(Rejected(() => foreign.Publish(durable)) && OldCaches(),
+                    "a different prepared Apply rejects this disk result without publication");
+
+                if (!Capture(otherUnits, out var failedPrepared, out captureError) || captureError != null)
+                    throw new InvalidOperationException("Failure prepared Apply capture failed: " + captureError);
+                var failed = failedPrepared.Work.ExecuteForChecks((phase, index) =>
+                {
+                    if (phase == PreferenceCommit.WorkPhase.WriteSettings)
+                        throw new IOException("injected prepared-apply disk failure");
+                });
+                trace.Check(!failed.Succeeded && !failed.RequiresRecovery && NoArtifacts(journalPath, paths) &&
+                    Exactly(paths, expectedOutputs) &&
+                    Rejected(() => failedPrepared.Publish(failed)) && OldCaches(),
+                    "failed matching disk proof is rejected and preserves all published caches");
+
+                prepared.Publish(durable);
+                var appliedUnits = SharedUnitSettings.Current;
+                bool AppliedAudio() => SharedAudioSettings.MasterVolume == master &&
+                    SharedAudioSettings.OpponentVolume == opponent && SharedAudioSettings.CompressorNoise == noise &&
+                    SharedAudioSettings.EngineVolume == engine && SharedAudioSettings.TireVolume == tires &&
+                    SharedAudioSettings.DspMasterVolume == master &&
+                    SharedAudioSettings.DspCompressorNoise == noise && SharedAudioSettings.DspEngineVolume == engine &&
+                    SharedAudioSettings.DspTireVolume == tires;
+                trace.Check(!ReferenceEquals(appliedUnits, oldUnitObject) && !ReferenceEquals(appliedUnits, draftUnits) &&
+                    appliedUnits.speed == SpeedUnit.MilesPerHour && appliedUnits.pressure == PressureUnit.Psi &&
+                    appliedUnits.torque == TorqueUnit.PoundFeet && AppliedAudio() &&
+                    DrivingPreferences.ReverseTouchShifting && AudioListener.volume == 1f,
+                    "owner publication installs detached captured units, display audio, DSP gains and driving control");
+                trace.Check(Rejected(() => prepared.Publish(durable)),
+                    "prepared Apply rejects duplicate publication");
+
+                if (Application.platform == RuntimePlatform.WindowsEditor)
+                {
+                    var lockedCandidate = new UnitPreferences { speed = SpeedUnit.MetresPerSecond,
+                        pressure = PressureUnit.Bar, torque = TorqueUnit.NewtonMetres };
+                    if (!PreferenceCommit.TryCaptureApply(new DriverSettings(), 1, lockedCandidate,
+                        .81f, .82f, out var lockedPrepared, out captureError, false, true, .83f, .84f, .85f) ||
+                        captureError != null)
+                        throw new InvalidOperationException("Locked prepared Apply capture failed: " + captureError);
+                    PreferenceCommit.FileWorkResult lockedResult;
+                    var lockedWork = lockedPrepared.Work;
+                    using (new FileStream(paths[1], FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        var lockedWorker = Task.Run(lockedWork.Execute);
+                        lockedResult = lockedWorker.GetAwaiter().GetResult();
+                    }
+                    trace.Check(!lockedResult.Succeeded && lockedResult.RequiresRecovery && File.Exists(journalPath) &&
+                        ReferenceEquals(SharedUnitSettings.Current, appliedUnits) && AppliedAudio() &&
+                        DrivingPreferences.ReverseTouchShifting && Rejected(() => lockedPrepared.Publish(lockedResult)),
+                        "locked prepared write retains the prepared journal and all previously published cache values");
+                    if (!PreferenceCommit.Recover(out var lockRecoveryError) || lockRecoveryError != null)
+                        throw new InvalidOperationException("Locked prepared Apply recovery failed: " + lockRecoveryError);
+                    trace.Check(NoArtifacts(journalPath, paths) && Exactly(paths, expectedOutputs) &&
+                        ReferenceEquals(SharedUnitSettings.Current, appliedUnits) &&
+                        AppliedAudio() && DrivingPreferences.ReverseTouchShifting,
+                        "owner recovery after locked prepared write restores files without changing applied caches");
+                }
+            }));
         }
 
         public static void RunStandalone()
@@ -580,6 +730,7 @@ namespace DragLab.Runtime
                 CheckActualWindowsLock(trace, folder);
                 CheckAudioEncoding(trace);
                 CheckTypedPublication(trace, folder);
+                CheckPreparedApplyOwnership(trace, folder);
                 trace.Note("scope=PreferenceCommit.FileWork and synchronous owner publication; live worker UI remains an activation gate.");
                 trace.Write();
                 Debug.Log("Preference file work checks passed in " + folder);

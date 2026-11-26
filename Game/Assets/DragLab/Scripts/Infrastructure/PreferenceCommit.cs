@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Threading;
 using Stopwatch = System.Diagnostics.Stopwatch;
 using UnityEngine;
 using DragLab.Domain;
@@ -47,7 +48,7 @@ namespace DragLab.Infrastructure
         [Serializable] sealed class Entry { public bool exists; public string text; }
         [Serializable] sealed class Journal { public bool committed; public Entry[] entries; }
 
-        internal readonly struct FileWorkResult
+        internal sealed class FileWorkResult
         {
             internal readonly bool Succeeded;
             internal readonly bool RequiresRecovery;
@@ -76,6 +77,8 @@ namespace DragLab.Infrastructure
             readonly FileEntry[] files;
             readonly int changedCount, changedIndex;
             readonly string preparedJournal, committedJournal;
+            int executionStarted;
+            FileWorkResult successfulOutcome;
 
             FileWork(string resolvedJournalPath, FileEntry[] capturedFiles, int changedFiles,
                 int changedFileIndex, string prepared, string committed)
@@ -134,6 +137,9 @@ namespace DragLab.Infrastructure
 #endif
             }
 
+            internal bool OwnsSuccessfulOutcome(FileWorkResult outcome)
+                => outcome != null && ReferenceEquals(Volatile.Read(ref successfulOutcome), outcome);
+
 #if UNITY_EDITOR
             internal FileWorkResult ExecuteForChecks(Action<WorkPhase, int> beforeStep)
                 => ExecuteCore(beforeStep);
@@ -142,7 +148,15 @@ namespace DragLab.Infrastructure
             FileWorkResult ExecuteCore()
 #endif
             {
-                if (changedCount == 0) return new FileWorkResult(true, false, null);
+                // A retry must capture the latest files and originals for rollback.
+                if (Interlocked.Exchange(ref executionStarted, 1) != 0)
+                    throw new InvalidOperationException("Preference file work was already executed.");
+                var success = new FileWorkResult(true, false, null);
+                if (changedCount == 0)
+                {
+                    Volatile.Write(ref successfulOutcome, success);
+                    return success;
+                }
                 bool prepared = false;
                 try
                 {
@@ -212,7 +226,85 @@ namespace DragLab.Infrastructure
                     }
                     catch (Exception) { }
                 }
-                return new FileWorkResult(true, false, null);
+                Volatile.Write(ref successfulOutcome, success);
+                return success;
+            }
+        }
+
+        internal sealed class PreparedApply
+        {
+            readonly int ownerThreadId;
+            readonly DrivingPreferences.Data drivingData;
+            readonly SharedAudioSettings.PreparedCommit audioData;
+            readonly UnitPreferences committedUnits;
+            bool published;
+            internal readonly FileWork Work;
+
+            PreparedApply(DrivingPreferences.Data driving, SharedAudioSettings.PreparedCommit audio,
+                UnitPreferences units, FileWork work)
+            {
+                ownerThreadId = Thread.CurrentThread.ManagedThreadId;
+                drivingData = driving;
+                audioData = audio;
+                committedUnits = units;
+                Work = work;
+            }
+
+            internal static bool TryCapture(DriverSettings driver,int difficulty,UnitPreferences units,float master,float opponent,
+                out PreparedApply prepared,out string error,bool? reverseTouchShifting=null,bool? onboardingComplete=null,
+                float? compressorNoise=null,float? engineVolume=null,float? tireVolume=null)
+            {
+                prepared = null;
+                error = null;
+                if (!Recover(out error)) return false;
+                using (Measure(WorkPhase.CheckpointDrain)) RaceCheckpointStore.Drain();
+                var paths = Paths; var outputs = new string[paths.Length];
+                DrivingPreferences.Data drivingData=null;
+                SharedAudioSettings.PreparedCommit audioData = default;
+                UnitPreferences committedUnits = null;
+                float noise=compressorNoise??SharedAudioSettings.CompressorNoise;
+                float engine=engineVolume??SharedAudioSettings.EngineVolume,tires=tireVolume??SharedAudioSettings.TireVolume;
+                try
+                {
+                    using (Measure(WorkPhase.Encode))
+                    {
+                        if (float.IsNaN(master) || float.IsInfinity(master) || float.IsNaN(opponent) || float.IsInfinity(opponent) || master < 0 || master > 1 || opponent < 0 || opponent > 1)
+                            throw new InvalidDataException("Volume must be between 0 and 100%.");
+                        if(float.IsNaN(noise)||float.IsInfinity(noise)||noise<0||noise>1)throw new InvalidDataException("Compressor noise must be between 0 and 100%.");
+                        if(float.IsNaN(engine)||float.IsInfinity(engine)||engine<0||engine>1||float.IsNaN(tires)||float.IsInfinity(tires)||tires<0||tires>1)throw new InvalidDataException("Sound categories must be between 0 and 100%.");
+                        drivingData=DrivingPreferences.CreateData(driver,difficulty,reverseTouchShifting,onboardingComplete);
+                        outputs[0]=DrivingPreferences.Encode(drivingData);
+                        audioData = new SharedAudioSettings.PreparedCommit(master, opponent, noise, engine, tires);
+                        outputs[1] = audioData.Encode();
+                        outputs[2]=JsonUtility.ToJson(units, true);
+                        committedUnits = SharedUnitSettings.PrepareCommitted(units);
+                    }
+                    var work = CaptureFileWork(JournalPath, paths, outputs);
+                    prepared = new PreparedApply(drivingData, audioData, committedUnits, work);
+                    return true;
+                }
+                catch (Exception e)
+                {
+                    prepared = null;
+                    error = e.Message;
+                    return false;
+                }
+            }
+
+            internal void Publish(FileWorkResult outcome)
+            {
+                if (outcome?.Succeeded != true) throw new InvalidOperationException("Preference file work did not succeed.");
+                if (!Work.OwnsSuccessfulOutcome(outcome)) throw new InvalidOperationException("Preference file work result does not belong to this apply.");
+                if (Thread.CurrentThread.ManagedThreadId != ownerThreadId) throw new InvalidOperationException("Preference apply must publish on its owner thread.");
+                if (published) throw new InvalidOperationException("Preference apply was already published.");
+
+                using (Measure(WorkPhase.Publish))
+                {
+                    DrivingPreferences.PublishControls(drivingData);
+                    audioData.Publish();
+                    SharedUnitSettings.PublishCommitted(committedUnits);
+                }
+                published = true;
             }
         }
 
@@ -271,48 +363,24 @@ namespace DragLab.Infrastructure
         {
             return TryApply(candidate?.driving,candidate?.difficulty??1,units,master,opponent,out error,reverseTouchShifting,onboardingComplete,compressorNoise,engineVolume,tireVolume);
         }
-        internal static bool TryApply(DriverSettings driver,int difficulty,UnitPreferences units,float master,float opponent,out string error,bool? reverseTouchShifting=null,bool? onboardingComplete=null,float? compressorNoise=null,float? engineVolume=null,float? tireVolume=null)
+        internal static bool TryCaptureApply(DriverSettings driver,int difficulty,UnitPreferences units,float master,float opponent,
+            out PreparedApply prepared,out string error,bool? reverseTouchShifting=null,bool? onboardingComplete=null,
+            float? compressorNoise=null,float? engineVolume=null,float? tireVolume=null)
+            => PreparedApply.TryCapture(driver,difficulty,units,master,opponent,out prepared,out error,
+                reverseTouchShifting,onboardingComplete,compressorNoise,engineVolume,tireVolume);
+
+        internal static bool TryApply(DriverSettings driver,int difficulty,UnitPreferences units,float master,float opponent,
+            out string error,bool? reverseTouchShifting=null,bool? onboardingComplete=null,float? compressorNoise=null,
+            float? engineVolume=null,float? tireVolume=null)
         {
             using var totalTiming = Measure(WorkPhase.Total);
-            error = null;
-            if (!Recover(out error)) return false;
-            using (Measure(WorkPhase.CheckpointDrain)) RaceCheckpointStore.Drain();
-            var paths = Paths; var outputs = new string[paths.Length];
-            DrivingPreferences.Data drivingData=null;
-            SharedAudioSettings.PreparedCommit audioData = default;
-            UnitPreferences committedUnits = null;
-            float noise=compressorNoise??SharedAudioSettings.CompressorNoise;
-            float engine=engineVolume??SharedAudioSettings.EngineVolume,tires=tireVolume??SharedAudioSettings.TireVolume;
-            try
-            {
-                using (Measure(WorkPhase.Encode))
-                {
-                    if (float.IsNaN(master) || float.IsInfinity(master) || float.IsNaN(opponent) || float.IsInfinity(opponent) || master < 0 || master > 1 || opponent < 0 || opponent > 1)
-                        throw new InvalidDataException("Volume must be between 0 and 100%.");
-                    if(float.IsNaN(noise)||float.IsInfinity(noise)||noise<0||noise>1)throw new InvalidDataException("Compressor noise must be between 0 and 100%.");
-                    if(float.IsNaN(engine)||float.IsInfinity(engine)||engine<0||engine>1||float.IsNaN(tires)||float.IsInfinity(tires)||tires<0||tires>1)throw new InvalidDataException("Sound categories must be between 0 and 100%.");
-                    drivingData=DrivingPreferences.CreateData(driver,difficulty,reverseTouchShifting,onboardingComplete);
-                    outputs[0]=DrivingPreferences.Encode(drivingData);
-                    audioData = new SharedAudioSettings.PreparedCommit(master, opponent, noise, engine, tires);
-                    outputs[1] = audioData.Encode();
-                    outputs[2]=JsonUtility.ToJson(units, true);
-                    committedUnits = SharedUnitSettings.PrepareCommitted(units);
-                }
-                var work = CaptureFileWork(JournalPath, paths, outputs);
-                var result = work.Execute();
-                if (!result.Succeeded) { error = result.Error; return false; }
-            }
-            catch (Exception e)
-            {
-                error = e.Message;
-                return false;
-            }
-            using (Measure(WorkPhase.Publish))
-            {
-                DrivingPreferences.PublishControls(drivingData);
-                audioData.Publish();
-                SharedUnitSettings.PublishCommitted(committedUnits);
-            }
+            if (!TryCaptureApply(driver,difficulty,units,master,opponent,out var prepared,out error,
+                reverseTouchShifting,onboardingComplete,compressorNoise,engineVolume,tireVolume)) return false;
+            FileWorkResult outcome;
+            try { outcome = prepared.Work.Execute(); }
+            catch (Exception exception) { error = exception.Message; return false; }
+            if (!outcome.Succeeded) { error = outcome.Error; return false; }
+            prepared.Publish(outcome);
             return true;
         }
     }
