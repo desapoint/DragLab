@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using DragLab.Domain.Mechanics;
+using DragLab.Infrastructure;
 using UnityEngine;
 using Unity.Profiling;
 
@@ -45,8 +46,10 @@ namespace DragLab.Runtime
         readonly List<OwnedDetailRow> ownedDetailRows = new List<OwnedDetailRow>(128);
         readonly List<LegacyGarageRow> legacyGarageRows = new List<LegacyGarageRow>(4096);
         readonly List<(int Frame,long[] Ticks)> cartQueryRows = new List<(int,long[])>();
+        readonly List<(int Frame, string Phase, long[] Ticks)> preferenceWorkRows = new List<(int, string, long[])>();
         readonly double[] cartPhaseCosts=new double[CartPhaseNames.Length];
         readonly long[] cartQueryTicks=new long[(int)CartQueryWorkTiming.Phase.Count];
+        readonly long[] preferenceWorkTicks = new long[(int)PreferenceCommit.WorkPhase.Count];
         bool measureCartQueryWork,cartQueryMeasured;
         long cartListingProofHits,cartListingValidationRuns;
         int cartRefreshDepth;
@@ -109,7 +112,26 @@ namespace DragLab.Runtime
         }
         public static Scope Measure(int slot) { return new Scope(slot); }
         internal static Scope MeasureOwnedPhase(OwnedPhase phase) => new Scope(Names.Length+(int)phase);
-        internal static Scope MeasureNativeSettingsApply() => new Scope(NativeSettingsApplySlot);
+        internal readonly struct SettingsApplyScope : IDisposable
+        {
+            readonly Scope frameScope;
+            readonly PreferenceCommit.TimingAttachment preferenceTiming;
+            readonly bool recordsWork;
+
+            internal SettingsApplyScope(FramePacingProbe probe)
+            {
+                frameScope = new Scope(NativeSettingsApplySlot);
+                recordsWork = probe != null;
+                preferenceTiming = recordsWork ? PreferenceCommit.AttachTiming(probe.preferenceWorkTicks) : default;
+            }
+
+            public void Dispose()
+            {
+                if (recordsWork) preferenceTiming.Dispose();
+                frameScope.Dispose();
+            }
+        }
+        internal static SettingsApplyScope MeasureNativeSettingsApply() => new SettingsApplyScope(instance);
         internal static Scope MeasureLegacyGaragePhase(LegacyGaragePhase phase) => new Scope(LegacyGarageStartSlot+(int)phase);
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Attach()
@@ -138,9 +160,12 @@ namespace DragLab.Runtime
                 CaptureLegacyGarageRow(frame,phase);
                 if(cartQueryMeasured&&cartQueryRows.Count<4096)
                     cartQueryRows.Add((frame,(long[])cartQueryTicks.Clone()));
+                if (preferenceWorkTicks[(int)PreferenceCommit.WorkPhase.Total] > 0 && preferenceWorkRows.Count < 1024)
+                    preferenceWorkRows.Add((frame, phase, (long[])preferenceWorkTicks.Clone()));
             }
             cartQueryMeasured=false;
             Array.Clear(cartQueryTicks,0,cartQueryTicks.Length);
+            Array.Clear(preferenceWorkTicks, 0, preferenceWorkTicks.Length);
             cartListingProofHits=cartListingValidationRuns=0;
             legacyGarageCalls=legacyRebuildQuoteCalls=legacyInspectionCalculateCalls=0;
             Array.Clear(cartPhaseCosts,0,cartPhaseCosts.Length);
@@ -186,6 +211,26 @@ namespace DragLab.Runtime
                 writer.WriteLine("frame,phase,nativeSettingsApplyMs");
                 foreach(var row in rows)
                     if(row.settingsApply>0)writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3}",row.frame,row.phase,row.settingsApply));
+            }
+            if (preferenceWorkRows.Count > 0)
+            {
+                using var writer = new StreamWriter(Path.Combine(folder, "settings-commit-work.csv"), false, new UTF8Encoding(false));
+                writer.Write("frame,phase");
+                for (int phase = 0; phase < preferenceWorkTicks.Length; phase++)
+                    writer.Write("," + (PreferenceCommit.WorkPhase)phase + "Ms");
+                writer.WriteLine();
+                foreach (var row in preferenceWorkRows)
+                {
+                    writer.Write(row.Frame.ToString(CultureInfo.InvariantCulture));
+                    writer.Write(',');
+                    writer.Write(row.Phase);
+                    foreach (long ticks in row.Ticks)
+                    {
+                        writer.Write(',');
+                        writer.Write((ticks * 1000.0 / Stopwatch.Frequency).ToString("F3", CultureInfo.InvariantCulture));
+                    }
+                    writer.WriteLine();
+                }
             }
             if(cartDetailRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"cart-frame-detail.csv"),false,new UTF8Encoding(false))) {
                 writer.WriteLine("frame,phase,sourceFreshnessMs,sourceCaptureMs,totalMs,feeAndRowPricesMs,rowAndFooterUiMs,physicalQueryMs,previewUiMs,typedListingProofHits,typedListingValidationRuns");
