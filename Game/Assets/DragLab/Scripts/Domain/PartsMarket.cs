@@ -389,17 +389,35 @@ namespace DragLab.Domain.Mechanics
             Dictionary<string,NewPartStock> products;
             IReadOnlyDictionary<string,MarketCatalogLayout.ReadyProductGroup> readyAliasGroups;
             Dictionary<MarketCatalogLayout.ReadyProductGroup,NewPartStock> readyGroupStocks;
-            public Ledger(PlayerProfile p,bool includeReserved=false):this(p,includeReserved,null,null){}
+            readonly bool rebuildPreview, sparseUnreserved;
+            public Ledger(PlayerProfile p,bool includeReserved=false):this(p,includeReserved,null,null,false){}
             internal Ledger(PlayerProfile p,bool includeReserved,IReadOnlyList<MarketCatalogLayout.ReadyProductGroup> groups,IReadOnlyDictionary<string,MarketCatalogLayout.ReadyProductGroup> groupById)
+                :this(p,includeReserved,groups,groupById,false){}
+            Ledger(PlayerProfile p,bool includeReserved,IReadOnlyList<MarketCatalogLayout.ReadyProductGroup> groups,IReadOnlyDictionary<string,MarketCatalogLayout.ReadyProductGroup> groupById,bool rebuildPreview)
             {
                 owner=p;
+                this.rebuildPreview=rebuildPreview;
+                sparseUnreserved=rebuildPreview&&!CartReservations.Active(p);
                 bool ready=groups!=null||groupById!=null;
                 if(ready&&(groups==null||groupById==null||!BindReadyProductGroups(groups,groupById)))
                     throw new InvalidOperationException("Ready product bindings are unavailable; retry after bounded catalog preparation.");
+                if(sparseUnreserved)
+                {
+                    // Preserve the legacy constructor's eager shelf-shape failures
+                    // without allocating whole-shelf quantity or alias maps.
+                    foreach(var s in p.inventory.market.parts)
+                    {
+                        _=s.units;
+                        foreach(string id in s.definitions)if(id==null)throw new ArgumentNullException("key");
+                    }
+                    return;
+                }
                 if(ready)foreach(var row in p.inventory.market.parts)foreach(string id in row.definitions)stocks[id]=row;
                 bool reserved=CartReservations.Active(p);
                 foreach(var s in p.inventory.market.parts){remaining[s]=s.units;if(reserved){var d=p.catalog.Find(s.definitions[0]);var resolved=ready?Find(d):s;int held=ready?CartReservations.Held(p,d,true,resolved):CartReservations.Held(p,d,true);remaining[s]=Math.Max(0,s.units-held)+(includeReserved?(ready?CartReservations.Held(p,d,false,resolved):CartReservations.Held(p,d)):0);}if(!ready)foreach(string id in s.definitions)stocks[id]=s;}
             }
+            internal static Ledger ForRebuildPreview(PlayerProfile p)
+                =>new Ledger(p,false,null,null,true);
             // Bind only after the browser has obtained a fully validated authored
             // product group snapshot. The local map resolves aliases to the same
             // first equivalent market row as the legacy products-key dictionary.
@@ -425,20 +443,33 @@ namespace DragLab.Domain.Mechanics
                 =>readyAliasGroups==null?CartReservations.Held(owner,d,currentOnly):CartReservations.Held(owner,d,currentOnly,Find(d));
             public SupplyQuote Take(PartDefinition d,int units,int basePrice,int quantity=1,bool consume=false)
             {
-                var stock=Find(d);int available=stock==null?0:remaining[stock];var q=Calculate(available,stock?.deliveryPercent??10,units,basePrice,quantity);
+                if(rebuildPreview&&consume)throw new InvalidOperationException("Rebuild preview ledger is read-only.");
+                var stock=Find(d);int available=stock==null?0:Remaining(stock);var q=Calculate(available,stock?.deliveryPercent??10,units,basePrice,quantity);
                 if(stock!=null){remaining[stock]=available-q.localUnits;if(consume)stock.units=remaining[stock];}return q;
             }
-            public SupplyQuote Quote(PartDefinition d,int units,int basePrice,int quantity=1){var stock=Find(d);return Calculate(stock==null?0:remaining[stock],stock?.deliveryPercent??10,units,basePrice,quantity);}
+            public SupplyQuote Quote(PartDefinition d,int units,int basePrice,int quantity=1){var stock=Find(d);return Calculate(stock==null?0:Remaining(stock),stock?.deliveryPercent??10,units,basePrice,quantity);}
             NewPartStock Find(PartDefinition d)
             {
                 if(stocks.TryGetValue(d.id,out var stock))return stock;
+                if(sparseUnreserved)
+                {
+                    foreach(var row in owner.inventory.market.parts)
+                        foreach(string id in row.definitions)
+                            if(id==d.id)stock=row;
+                    if(stock!=null){stocks[d.id]=stock;return stock;}
+                }
                 if(readyAliasGroups!=null&&readyAliasGroups.TryGetValue(d.id,out var product)&&
                     readyGroupStocks!=null)
                 {readyGroupStocks.TryGetValue(product,out stock);stocks[d.id]=stock;return stock;}
                 if(products==null){products=new Dictionary<string,NewPartStock>(StringComparer.Ordinal);foreach(var row in owner.inventory.market.parts)foreach(string id in row.definitions){var definition=owner.catalog.Find(id);if(definition!=null){string key=ProductKey(definition);if(!products.ContainsKey(key))products[key]=row;}}}
                 products.TryGetValue(ProductKey(d),out stock);stocks[d.id]=stock;return stock;
             }
-            public int Available(PartDefinition d){var stock=Find(d);return stock==null?0:remaining[stock];}
+            int Remaining(NewPartStock stock)
+            {
+                if(!sparseUnreserved)return remaining[stock];
+                return remaining.TryGetValue(stock,out int count)?count:stock.units;
+            }
+            public int Available(PartDefinition d){var stock=Find(d);return stock==null?0:Remaining(stock);}
         }
         internal static NewPartStock Stock(PlayerProfile p,PartDefinition d)
         {

@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -83,6 +84,75 @@ namespace DragLab.Runtime
             yield return new WaitForSecondsRealtime(.2f);
         }
 
+        bool RebuildQuoteMatchesPreview(EngineRebuildJob quote,EngineRebuildJob preview)
+        {
+            if(quote==null||preview==null||preview.id!=null||quote.engineId!=preview.engineId||
+                quote.startedUtcTicks!=preview.startedUtcTicks||quote.readyUtcTicks!=preview.readyUtcTicks||
+                quote.paidPrice!=preview.paidPrice||quote.targets==null||preview.targets==null||
+                quote.targets.Count!=preview.targets.Count||
+                quote.readyUtcTicks-quote.startedUtcTicks!=preview.readyUtcTicks-preview.startedUtcTicks)return false;
+            for(int i=0;i<quote.targets.Count;i++)
+            {
+                var expected=quote.targets[i];var actual=preview.targets[i];
+                if(expected==null||actual==null||expected.partId!=actual.partId||
+                    expected.definitionId!=actual.definitionId||expected.replace!=actual.replace)return false;
+            }
+            return true;
+        }
+
+        void VerifyF8RebuildPreviewParity()
+        {
+            var profile=game.Profile;var car=profile.SelectedCar;
+            long now=DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;var costs=game.Costs;
+            var preview=EngineRebuilds.Preview(profile,car,now,costs);
+            var quote=EngineRebuilds.Quote(profile,car,now,costs);
+            Check(RebuildQuoteMatchesPreview(quote,preview),
+                "F8 real-car rebuild preview matches legacy quote targets, base price and ready duration field by field");
+            Check(string.IsNullOrEmpty(preview.id),"F8 rebuild preview has no generated job id");
+            double oilCapacity=MechanicsOwnership.Resolve(profile,car,profile.catalog).spec.fluids.oilCapacityLitres;
+            int displayedRebuildCost=PaidEconomy.RebuildCost(preview.paidPrice,oilCapacity,costs);
+            int paymentPreview=PaidEconomy.Preview(profile,profile.catalog,costs,game.PricingPolicy,
+                new PaymentRequest{kind=PaymentKind.Rebuild,carId=car.instanceId},now).cost;
+            Check(displayedRebuildCost==paymentPreview,
+                "F8 rebuild display price including renewal oil matches the shared paid-economy preview");
+
+            var filter=ServiceOperations.OilFilter(profile,car);
+            var matchingRows=profile.inventory.market.parts.Where(row=>row.definitions.Contains(filter.id)).ToArray();
+            Check(!CartReservations.Active(profile)&&matchingRows.Length==1,
+                "F8 oil-filter express fixture has one exact shelf row and no active cart reservation");
+            var filterRow=matchingRows[0];
+            int savedUnits=filterRow.units;
+            long savedRevision=profile.revision;
+            var target=car.installed.slots.Select(binding=>profile.parts.Find(part=>part.instanceId==binding.partInstanceId))
+                .First(part=>EngineRebuilds.Scope(profile.catalog.Find(part.definitionId).category));
+            var savedCondition=target.condition;
+            try
+            {
+                int changedUnits=savedUnits==0?1:0;
+                filterRow.units=changedUnits;
+                int expectedExpress=changedUnits==0?1:0;
+                var legacySupply=new PartsMarket.Ledger(profile).Quote(filter,1,filter.price);
+                var previewSupply=PartsMarket.Ledger.ForRebuildPreview(profile).Quote(filter,1,filter.price);
+                var rowPreview=EngineRebuilds.Preview(profile,car,now,costs);
+                var rowQuote=EngineRebuilds.Quote(profile,car,now,costs);
+                Check(profile.revision==savedRevision&&filterRow.units==changedUnits&&
+                    legacySupply.expressUnits==expectedExpress&&previewSupply.expressUnits==expectedExpress&&
+                    rowPreview.paidPrice!=preview.paidPrice&&RebuildQuoteMatchesPreview(rowQuote,rowPreview),
+                    "F8 same-revision oil-filter quantity changes express pricing without consuming stock");
+                target.condition=savedCondition.Copy();target.condition.health=0;target.condition.failed=true;
+                var wornPreview=EngineRebuilds.Preview(profile,car,now,costs);
+                var wornQuote=EngineRebuilds.Quote(profile,car,now,costs);
+                Check(profile.revision==savedRevision&&wornPreview.targets.Any(item=>item.partId==target.instanceId&&item.replace)&&
+                    RebuildQuoteMatchesPreview(wornQuote,wornPreview),
+                    "F8 temporary broken-part replacement variant retains ordered rebuild preview parity");
+            }
+            finally
+            {
+                target.condition=savedCondition;
+                filterRow.units=savedUnits;
+            }
+        }
+
         IEnumerator TypedF8FluidRefillChecks(WindowsKeyboardProbe input)
         {
             bool restoreNative=shell.Visible;
@@ -146,6 +216,14 @@ namespace DragLab.Runtime
                 game.Profile.SelectedCar.fluids.coolantLitres>combinedCoolantBefore,
                 "F8 combined fill publishes both fluid quantities and one cash effect");
             if(restoreNative&&!shell.Visible)yield return Key(input,0x77);
+            string priorPhase=FramePacingProbe.OverridePhase;
+            FramePacingProbe.OverridePhase="typed-refill/f8-rebuild-preview-parity";
+            try
+            {
+                using(FramePacingProbe.Measure(8))VerifyF8RebuildPreviewParity();
+                yield return null;
+            }
+            finally { FramePacingProbe.OverridePhase=priorPhase; }
             FramePacingProbe.OverridePhase=null;
         }
 

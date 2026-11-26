@@ -92,12 +92,21 @@ namespace DragLab.Domain.Mechanics
         internal static void RequireAvailable(bool carExists,string garageJobId,bool rebuildActive){if(!carExists)throw new InvalidOperationException("Service vehicle no longer exists.");if(!string.IsNullOrEmpty(garageJobId))throw new InvalidOperationException("Car and installed components reserved by garage job; claim or cancel it first.");if(rebuildActive)throw new InvalidOperationException("Engine reserved at rebuild shop; collect it before modifying/racing this car.");}
         public static bool Scope(PartCategory c){return PartSemantics.EngineInternal(c)||c==PartCategory.HeadIntake||c==PartCategory.Camshaft||c==PartCategory.Valves||c==PartCategory.ValveSprings||c==PartCategory.Followers||c==PartCategory.TimingDrive||c==PartCategory.PistonRings||c==PartCategory.CylinderBlock||c==PartCategory.Bearings||c==PartCategory.ValveSeals||c==PartCategory.OilPump;}
         public static EngineRebuildJob Quote(PlayerProfile p,OwnedCar car,long now,OperatingPolicy costs=null)
+            => BuildQuote(p,car,now,costs,preview:false);
+
+        internal static EngineRebuildJob Preview(PlayerProfile p,OwnedCar car,long now,OperatingPolicy costs)
+            => BuildQuote(p,car,now,costs,preview:true);
+
+        static EngineRebuildJob BuildQuote(PlayerProfile p,OwnedCar car,long now,OperatingPolicy costs,bool preview)
         {
             RequireAvailable(car);if(string.IsNullOrEmpty(car.engineAssemblyId))throw new InvalidOperationException("No engine attached to rebuild.");if(now<=0||now>DateTime.MaxValue.Ticks-TimeSpan.TicksPerDay)throw new ArgumentException("Invalid shop time.");
-            var required=MechanicalCatalog.Slots(p.catalog.Spec(car.vehicleId)).Where(Scope);
+            var spec = p.catalog.Spec(car.vehicleId);
+            var required=MechanicalCatalog.Slots(spec).Where(Scope);
             if(required.Any(c=>!car.installed.slots.Any(s=>s.slot==c.ToString())))throw new InvalidOperationException("Assemble missing engine components before requesting a rebuild.");
-            var job=new EngineRebuildJob{active=true,id=MechanicsOwnership.NewId("rebuild"),engineId=car.engineAssemblyId,startedUtcTicks=now};
-            costs=costs??new OperatingPolicy();costs.Validate();int work=0;var supply=new PartsMarket.Ledger(p);job.paidPrice=checked(costs.rebuildBaseLabour+p.catalog.Spec(car.vehicleId).sound.cylinders*costs.rebuildPerCylinder);
+            var job=new EngineRebuildJob{active=true,id=preview?null:MechanicsOwnership.NewId("rebuild"),engineId=car.engineAssemblyId,startedUtcTicks=now};
+            costs=costs??new OperatingPolicy();costs.Validate();int work=0;
+            var supply = preview ? PartsMarket.Ledger.ForRebuildPreview(p) : new PartsMarket.Ledger(p);
+            job.paidPrice=checked(costs.rebuildBaseLabour+spec.sound.cylinders*costs.rebuildPerCylinder);
             foreach(var binding in car.installed.slots){var part=p.parts.Find(i=>i.instanceId==binding.partInstanceId);var d=p.catalog.Find(part.definitionId);if(!Scope(d.category))continue;
                 bool replace=part.condition.failed||part.condition.health<.35||part.condition.elements.Any(e=>e.Failed||e.fault==ElementFault.DroppedValve||e.fault==ElementFault.Seized||e.fault==ElementFault.WeakSpring);
                 job.targets.Add(new EngineRebuildTarget{partId=part.instanceId,definitionId=part.definitionId,replace=replace});job.paidPrice=checked(job.paidPrice+(replace?supply.Take(d,InventoryUnits.Count(p,car,d),d.price).cost:(int)Math.Ceiling(d.price*(1-part.condition.health)*.5)));if(replace||part.condition.health<.9||EngineElements.NeedsService(part.condition))work++;

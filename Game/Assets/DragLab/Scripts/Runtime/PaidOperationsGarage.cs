@@ -102,7 +102,12 @@ namespace DragLab.Runtime
         }
         void PaidButton(string id, string label, PaymentRequest request, bool actionable = true)
         {
-            int cost = request!=null&&request.kind==PaymentKind.Fluids&&!actionable ? -1 : PaymentCost(request); bool previous = GUI.enabled; GUI.enabled = previous && !ManualRefillBlocksMutation && actionable && cost >= 0 && profile.cash >= cost;
+            int cost = request!=null&&request.kind==PaymentKind.Fluids&&!actionable ? -1 : PaymentCost(request);
+            DrawPricedPaymentButton(id,label,request,cost,actionable);
+        }
+        void DrawPricedPaymentButton(string id, string label, PaymentRequest request, int cost, bool actionable = true)
+        {
+            bool previous = GUI.enabled; GUI.enabled = previous && !ManualRefillBlocksMutation && actionable && cost >= 0 && profile.cash >= cost;
             if (PartButton(id, label + (cost < 0 ? " / unavailable" : " / " + DisplayUnits.Money(cost)))) QueuePayment(request,cost);
             GUI.enabled = previous;
             if (cost > profile.cash) GUILayout.Label("Need " + DisplayUnits.Money((cost - profile.cash)) + " more. Recovery work / idle claims / sell retained spares are available.");

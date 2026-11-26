@@ -23,7 +23,7 @@ namespace DragLab.Runtime
             }
             foreach(var loose in profile.looseEngineElements.Where(l=>l.definitionId==item.definitionId)){string id=loose.element.id;GUILayout.Label("Loose "+loose.element.role+" / "+loose.element.health.ToString("P0")+" / "+loose.element.fault);if(PartButton("element-sell:"+id,"Sell individual spare / preview buyer quote"))pendingAction=()=>OpenValuation(ValuationKind.LooseElement,id);}
         }
-        void EngineRebuildGUI()
+        void EngineRebuildGUI(double oilCapacity)
         {
             using var timing = FramePacingProbe.MeasureLegacyGaragePhase(FramePacingProbe.LegacyGaragePhase.Rebuild);
             if(Build==null)return;long now=DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;var job=Build.engineRebuild;string car=Build.instanceId;
@@ -33,12 +33,15 @@ namespace DragLab.Runtime
             try
             {
                 using var quoteTiming = FramePacingProbe.MeasureLegacyGaragePhase(FramePacingProbe.LegacyGaragePhase.RebuildQuote);
-                quote = EngineRebuilds.Quote(profile,Build,now,Costs);
+                quote = EngineRebuilds.Preview(profile,Build,now,Costs);
             }
             catch(InvalidOperationException e){GUILayout.Label(e.Message);return;}
+            int cost;
+            try { cost = PaidEconomy.RebuildCost(quote.paidPrice,oilCapacity,Costs); }
+            catch (Exception) { cost = -1; }
             GUILayout.Label("Recondition intact core/valvetrain; replace failed/unsalvageable sets with matching hardware, renew engine oil/filter. Cooling, turbo, gearbox and clutch remain separate. Tune retained.");
-            GUILayout.Label("Quote " + DisplayUnits.Money(PaymentCost(Payment(PaymentKind.Rebuild)))+" including renewal oil / "+TimeSpan.FromTicks(quote.readyUtcTicks-now).TotalMinutes.ToString("F0")+" real minutes. Provisional service price/time; final economy balance in Slice 3.");
-            PaidButton("engine-rebuild-start","Pay quote + send engine to shop",Payment(PaymentKind.Rebuild));
+            GUILayout.Label("Quote " + DisplayUnits.Money(cost)+" including renewal oil / "+TimeSpan.FromTicks(quote.readyUtcTicks-now).TotalMinutes.ToString("F0")+" real minutes. Provisional service price/time; final economy balance in Slice 3.");
+            DrawPricedPaymentButton("engine-rebuild-start","Pay quote + send engine to shop",Payment(PaymentKind.Rebuild),cost);
         }
     }
     public sealed partial class PhysicalDrivingBench

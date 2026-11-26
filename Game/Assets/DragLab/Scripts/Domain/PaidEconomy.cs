@@ -82,6 +82,8 @@ namespace DragLab.Domain.Mechanics
         { var item = p.parts.Find(i => i.instanceId == id); if (item == null || !c.installed.slots.Any(s => s.partInstanceId == id)) throw new InvalidOperationException("Service item no longer installed."); return item; }
         static int Money(double value)
         { if (!MechanicsSchema.Finite(value) || value < 0 || value > int.MaxValue) throw new InvalidOperationException("Price outside supported currency range."); return checked((int)Math.Ceiling(value - 1e-9)); }
+        internal static int RebuildCost(int shopPrice,double oilCapacity,OperatingPolicy policy)
+            => checked(shopPrice + Money(oilCapacity * policy.oilPerLitre));
         static double Quantity(double requested, double free)
         { if (!MechanicsSchema.Finite(requested) || requested < 0) throw new InvalidOperationException("Quantity must be finite and nonnegative."); return Math.Min(requested, Math.Max(0, free)); }
         public static int DealerPrice(MechanicalCatalog catalog, OperatingPolicy costs, ValuationPolicy values, VehicleOffer offer)
@@ -128,7 +130,7 @@ namespace DragLab.Domain.Mechanics
                 if (request.kind == PaymentKind.CoolantFlush) { a.coolant = build.spec.fluids.coolantCapacityLitres; a.cost = checked(Money(a.coolant * policy.coolantPerLitre) + policy.coolantFlushLabour); }
                 return a;
             }
-            if (request.kind == PaymentKind.Rebuild) { a.cost = checked(EngineRebuilds.Quote(p, car, now,policy).paidPrice + Money(build.spec.fluids.oilCapacityLitres * policy.oilPerLitre)); return a; }
+            if (request.kind == PaymentKind.Rebuild) { a.cost = RebuildCost(EngineRebuilds.Quote(p, car, now,policy).paidPrice,build.spec.fluids.oilCapacityLitres,policy); return a; }
             var item = Installed(p, car, request.targetId); var definition = cat.Find(item.definitionId);
             if (request.kind == PaymentKind.Repair) { if (!ServiceOperations.Available(definition,item.condition,ServiceOperations.BoreHealth(p,car)).Contains(request.service)) throw new InvalidOperationException("Service is not applicable to this damage."); a.cost = checked(policy.repairLabour + Money(definition.price * policy.repairPriceFraction)); a.description = ServiceOperations.Description(request.service); }
             if (request.kind == PaymentKind.ClutchOil) { if (definition.category != PartCategory.Clutch || definition.clutchEnvironment != ClutchEnvironment.Wet) throw new InvalidOperationException("No wet clutch oil bath to service."); a.cost = checked(policy.repairLabour + Money(definition.clutchOilCapacityLitres * policy.clutchOilPerLitre)); }
