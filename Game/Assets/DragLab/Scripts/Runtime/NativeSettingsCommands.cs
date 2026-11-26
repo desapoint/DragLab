@@ -58,15 +58,14 @@ namespace DragLab.Runtime
             return true;
         }
 
-        internal bool ApplyNativeSettings(DriverSettings driver, int ai, UnitPreferences units, float master, float opponent, out string error, bool? reverseTouchShifting=null,bool? onboardingComplete=null,float? compressorNoise=null,float? engineVolume=null,float? tireVolume=null)
+        internal bool ApplyNativeSettings(DriverSettings driver, int ai, UnitPreferences units, float master, float opponent, out string error, bool? reverseTouchShifting=null,float? compressorNoise=null,float? engineVolume=null,float? tireVolume=null)
         {
             using var timing = FramePacingProbe.MeasureNativeSettingsApply();
             error = null;
-            bool onboarding=onboardingComplete==true&&screen=="Garage"&&profile.firstPurchasePending&&!DrivingPreferences.OnboardingComplete;
-            if ((screen != "Settings"&&!onboarding) || pendingAction != null) { error = "Settings are no longer open."; return false; }
+            if (screen != "Settings" || pendingAction != null) { error = "Settings are no longer open."; return false; }
             if (!ValidateNativeSettings(driver, ai, units, out error)) return false;
             var appliedDriver = driver.Copy();
-            if (!PreferenceCommit.TryApply(appliedDriver, ai, units, master, opponent, out error, reverseTouchShifting,onboardingComplete,compressorNoise,engineVolume,tireVolume)) return false;
+            if (!PreferenceCommit.TryApply(appliedDriver, ai, units, master, opponent, out error, reverseTouchShifting,null,compressorNoise,engineVolume,tireVolume)) return false;
             // Separate preference publication retains the authoritative progression
             // owner and its proof; only these independently saved fields change.
             PublishNativeSettings(profile, appliedDriver, ai);
@@ -77,13 +76,15 @@ namespace DragLab.Runtime
 
         internal bool TryBeginNativeSettingsWrite(DriverSettings driver, int ai, UnitPreferences units,
             float master, float opponent, out NativeSettingsWrite write, out string error,
-            bool? reverseTouchShifting=null, float? compressorNoise=null, float? engineVolume=null, float? tireVolume=null)
+            bool? reverseTouchShifting=null, float? compressorNoise=null, float? engineVolume=null, float? tireVolume=null,
+            bool onboardingComplete=false)
         {
             using var timing = FramePacingProbe.MeasureNativeSettingsApply();
             using var ownerTiming = PreferenceCommit.MeasureOwnerApply();
             write = null;
             error = null;
-            if (screen != "Settings" || pendingAction != null) { error = "Settings are no longer open."; return false; }
+            bool onboarding = onboardingComplete && screen == "Garage" && profile != null && profile.firstPurchasePending && !DrivingPreferences.OnboardingComplete;
+            if ((screen != "Settings" && !onboarding) || pendingAction != null) { error = "Settings are no longer open."; return false; }
             if (nativeSettingsWrite != null) { error = "A confirmed Settings save is still being applied."; return false; }
             if (profile == null) { error = "Settings owner is unavailable."; return false; }
             if (!ValidateNativeSettings(driver, ai, units, out error)) return false;
@@ -92,7 +93,7 @@ namespace DragLab.Runtime
             var capturedDriver = driver.Copy();
             if (!PreferenceCommit.OwnerApply.TryBegin(capturedDriver, ai, units, master, opponent,
                 RaceCheckpointStore.CaptureCompletionFence(), () => ReferenceEquals(profile, owner),
-                out var operation, out error, reverseTouchShifting, null, compressorNoise, engineVolume, tireVolume)) return false;
+                out var operation, out error, reverseTouchShifting, onboarding ? true : (bool?)null, compressorNoise, engineVolume, tireVolume)) return false;
 
             write = new NativeSettingsWrite(owner, capturedDriver, ai, operation);
             nativeSettingsWrite = write;

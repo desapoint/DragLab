@@ -32,7 +32,9 @@ namespace DragLab.Runtime
         UnitPreferences settingsWriteUnits;
         int settingsWriteAi;
         float settingsWriteMaster, settingsWriteOpponent, settingsWriteCompressor, settingsWriteEngine, settingsWriteTires;
-        bool settingsWriteReverse;
+        bool? settingsWriteReverse;
+        bool settingsWriteOnboarding;
+        const string OnboardingApplyCaption = "Apply & choose car";
         PreferenceCommit.OwnerApplyState? settingsWriteRenderedState;
         string settingsWriteRenderedError;
         VisualElement returnFocus;
@@ -103,15 +105,17 @@ namespace DragLab.Runtime
                 RenderSettingsWriteFailure(string.IsNullOrEmpty(error) ? "Settings could not be saved." : error);
                 return;
             }
-            if (ModalOpen && dialogRoute == "Settings" && (settingsWriteRenderedState != state || settingsWriteRenderedError != settingsWrite.Error)) RenderSettingsWritePending(state);
+            if (ModalOpen && (dialogRoute == "Settings" || settingsWriteOnboarding) && (settingsWriteRenderedState != state || settingsWriteRenderedError != settingsWrite.Error)) RenderSettingsWritePending(state);
         }
         void CompleteSettingsWrite()
         {
             var destination = settingsWriteDestination;
+            bool onboarding = settingsWriteOnboarding;
             settingsWrite = null;
             if (ModalOpen) CloseDialog();
-            ReadApplied(); UpdateControls();
+            if (!onboarding) { ReadApplied(); UpdateControls(); }
             settingsWriteDestination = null;
+            settingsWriteOnboarding = false;
             if (destination != null) game.QueueNativeNavigation(destination, true);
         }
         void RenderSettingsWritePending(PreferenceCommit.OwnerApplyState state)
@@ -119,26 +123,36 @@ namespace DragLab.Runtime
             var content = root.Q<ScrollView>("modalContent");
             var status = content.Q<Label>("settingsWriteStatus");
             if (status == null) { status = new Label { name = "settingsWriteStatus" }; content.Insert(0, status); }
-            status.text = state switch
+            status.text = settingsWriteOnboarding ? state switch
+            {
+                PreferenceCommit.OwnerApplyState.Writing => "Saving your starting choices…",
+                PreferenceCommit.OwnerApplyState.PublicationRequired => "Choices were saved. Retry to finish applying them.",
+                _ => "Your choices need recovery before they can be applied."
+            } : state switch
             {
                 PreferenceCommit.OwnerApplyState.Writing => "Saving settings…",
                 PreferenceCommit.OwnerApplyState.PublicationRequired => "Settings were saved. Retry to finish applying them.",
                 _ => "Settings need recovery before they can be applied."
             };
-            if (state == PreferenceCommit.OwnerApplyState.Writing) content.Q<Label>("settingsError")?.RemoveFromHierarchy();
+            if (state == PreferenceCommit.OwnerApplyState.Writing)
+            {
+                content.Q<Label>(settingsWriteOnboarding ? "onboardingError" : "settingsError")?.RemoveFromHierarchy();
+                if (settingsWriteOnboarding) SetOnboardingMarketEnabled(content, false);
+            }
             if (state == PreferenceCommit.OwnerApplyState.RecoveryRequired || state == PreferenceCommit.OwnerApplyState.PublicationRequired)
             {
-                var error = content.Q<Label>("settingsError");
-                if (error == null) { error = new Label { name = "settingsError" }; content.Insert(1, error); }
+                var error = content.Q<Label>(settingsWriteOnboarding ? "onboardingError" : "settingsError");
+                if (error == null) { error = new Label { name = settingsWriteOnboarding ? "onboardingError" : "settingsError" }; content.Insert(1, error); }
                 error.text = string.IsNullOrEmpty(settingsWrite.Error) ? "Retry to continue applying the confirmed settings." : settingsWrite.Error;
+                if (settingsWriteOnboarding) SetOnboardingMarketEnabled(content, false);
             }
             var actions = root.Q("modalActions");
             foreach (var button in actions.Children()) button.SetEnabled(false);
-            var retry = actions.Q<Button>("dialogApply");
+            var retry = actions.Q<Button>(settingsWriteOnboarding ? "onboardingApply" : "dialogApply");
             if (retry != null)
             {
                 var canRetry = state == PreferenceCommit.OwnerApplyState.RecoveryRequired || state == PreferenceCommit.OwnerApplyState.PublicationRequired;
-                retry.Q<Label>().text = canRetry ? "Retry" : "Apply";
+                var label = retry.Q<Label>(); if (label != null) label.text = canRetry ? "Retry" : settingsWriteOnboarding ? OnboardingApplyCaption : "Apply";
                 retry.SetEnabled(canRetry);
             }
             root.Q<Button>("modalClose").SetEnabled(false);
@@ -149,13 +163,22 @@ namespace DragLab.Runtime
         {
             var content = root.Q<ScrollView>("modalContent");
             content.Q<Label>("settingsWriteStatus")?.RemoveFromHierarchy();
-            content.Q<Label>("settingsError")?.RemoveFromHierarchy();
-            content.Insert(0, new Label(error) { name = "settingsError" });
-            var retry = root.Q("modalActions").Q<Button>("dialogApply");
-            var cancel = root.Q("modalActions").Q<Button>("dialogCancel");
-            if (retry != null) { retry.Q<Label>().text = "Apply"; retry.SetEnabled(true); }
+            string errorId = settingsWriteOnboarding ? "onboardingError" : "settingsError";
+            content.Q<Label>(errorId)?.RemoveFromHierarchy();
+            content.Insert(0, new Label(error) { name = errorId });
+            var retry = root.Q("modalActions").Q<Button>(settingsWriteOnboarding ? "onboardingApply" : "dialogApply");
+            var cancel = root.Q("modalActions").Q<Button>(settingsWriteOnboarding ? "onboardingBack" : "dialogCancel");
+            if (retry != null) { var label = retry.Q<Label>(); if (label != null) label.text = settingsWriteOnboarding ? OnboardingApplyCaption : "Apply"; retry.SetEnabled(true); }
             if (cancel != null) cancel.SetEnabled(true);
             root.Q<Button>("modalClose").SetEnabled(true);
+            if (settingsWriteOnboarding) SetOnboardingMarketEnabled(content, true);
+        }
+        void SetOnboardingMarketEnabled(VisualElement content, bool enabled)
+        {
+            content.Query<Button>().ForEach(button =>
+            {
+                if (button.name.StartsWith("onboardingMarket", StringComparison.Ordinal)) button.SetEnabled(enabled);
+            });
         }
         void ReconcileApplied()
         {
@@ -247,6 +270,7 @@ namespace DragLab.Runtime
         }
         void ConfirmApply(string destination)
         {
+            settingsWriteOnboarding = false;
             ReconcileApplied();
             if (!SettingsDirty || conflicted) return;
             string summary = string.Join("\n", Changes());
@@ -265,12 +289,23 @@ namespace DragLab.Runtime
         void BeginConfirmedSettingsWrite()
         {
             settingsWriteRenderedState = null; settingsWriteRenderedError = null;
-            if (!game.TryBeginNativeSettingsWrite(settingsWriteDriver, settingsWriteAi, settingsWriteUnits, settingsWriteMaster, settingsWriteOpponent, out settingsWrite, out var error, settingsWriteReverse, settingsWriteCompressor, settingsWriteEngine, settingsWriteTires))
+            if (!game.TryBeginNativeSettingsWrite(settingsWriteDriver, settingsWriteAi, settingsWriteUnits, settingsWriteMaster, settingsWriteOpponent, out settingsWrite, out var error, settingsWriteReverse, settingsWriteCompressor, settingsWriteEngine, settingsWriteTires, settingsWriteOnboarding))
             { settingsWrite = null; RenderSettingsWriteFailure(error); return; }
             if (settingsWrite.State == PreferenceCommit.OwnerApplyState.Failed)
             { var failure = settingsWrite.Error; settingsWrite = null; RenderSettingsWriteFailure(failure); return; }
             if (settingsWrite.State == PreferenceCommit.OwnerApplyState.Succeeded) { CompleteSettingsWrite(); return; }
             RenderSettingsWritePending(settingsWrite.State);
+        }
+        void BeginOnboardingWrite(DriverSettings driver, int ai)
+        {
+            settingsWriteOnboarding = true;
+            settingsWriteDestination = null;
+            settingsWriteDriver = driver.Copy(); settingsWriteAi = ai;
+            settingsWriteUnits = SharedUnitSettings.Current.Copy();
+            settingsWriteMaster = SharedAudioSettings.MasterVolume; settingsWriteOpponent = SharedAudioSettings.OpponentVolume;
+            settingsWriteCompressor = SharedAudioSettings.CompressorNoise; settingsWriteEngine = SharedAudioSettings.EngineVolume;
+            settingsWriteTires = SharedAudioSettings.TireVolume; settingsWriteReverse = null;
+            BeginConfirmedSettingsWrite();
         }
         void RetrySettingsWrite()
         {
@@ -278,8 +313,9 @@ namespace DragLab.Runtime
             if (!game.TryRetryNativeSettingsWrite(out var error))
             {
                 var content = root.Q<ScrollView>("modalContent");
-                var label = content.Q<Label>("settingsError");
-                if (label == null) { label = new Label { name = "settingsError" }; content.Insert(1, label); }
+                var errorId = settingsWriteOnboarding ? "onboardingError" : "settingsError";
+                var label = content.Q<Label>(errorId);
+                if (label == null) { label = new Label { name = errorId }; content.Insert(1, label); }
                 label.text = string.IsNullOrEmpty(error) ? settingsWrite.Error : error;
                 settingsWriteRenderedState = settingsWrite.State;
                 settingsWriteRenderedError = settingsWrite.Error;
@@ -328,6 +364,7 @@ namespace DragLab.Runtime
             settingsWriteDestination = null;
             settingsWriteDriver = null;
             settingsWriteUnits = null;
+            if (settingsWrite == null) settingsWriteOnboarding = false;
             root.Q("modalLayer").AddToClassList("hidden");
             dialogRoute = null; root.Q(className:"workspace").SetEnabled(true);
             foreach (string id in new[] { "navBar", "settingsTabs", "settingsBody", "settingsActions" }) root.Q(id).SetEnabled(true);

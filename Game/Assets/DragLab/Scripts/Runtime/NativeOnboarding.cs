@@ -26,9 +26,9 @@ namespace DragLab.Runtime
             {
                 var error=new Label{name="onboardingError"};error.AddToClassList("car-critical");
                 OpenDialog("Market difficulty",null,new[]{new DialogAction("Back",Presets,id:"onboardingBack"),new DialogAction("Apply & choose car",()=>{
+                    if(settingsWrite!=null){RetrySettingsWrite();return;}
                     var settings=StartingPreferences.Create(driver,simulation,market);
-                    if(!game.ApplyNativeSettings(settings,game.Profile.difficulty,SharedUnitSettings.Current,SharedAudioSettings.MasterVolume,SharedAudioSettings.OpponentVolume,out var message,onboardingComplete:true)){error.text=message;return;}
-                    CloseDialog();
+                    BeginOnboardingWrite(settings,game.Profile.difficulty);
                 },true,id:"onboardingApply")},populate:content=>{
                     QueryChoices(content,"onboardingMarket",null,new[]{"Easy · 10","Normal · 5","Hard · 0"},()=>new[]{"Easy · 10","Normal · 5","Hard · 0"}[market],v=>market=System.Array.IndexOf(new[]{"Easy · 10","Normal · 5","Hard · 0"},v),3);
                     content.Add(new Label("Minimum fitting offers in each new/used pool across your garage. Stock refreshes every 3 completed races."));
