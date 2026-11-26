@@ -956,20 +956,25 @@ namespace DragLab.Runtime
 
                 if (!Begin(changedDriver, 2, changedUnits, .7f, true, Task.FromException(new IOException("checkpoint failed")),
                     out var failedFence, out beginError)) throw new InvalidOperationException(beginError);
-                PollOwnerApply(failedFence);
+                failedFence.DrainFileWorkForQuit();
                 trace.Check(failedFence.State == PreferenceCommit.OwnerApplyState.RecoveryRequired &&
                     failedFence.Error == "checkpoint failed" && PreferenceWriteLease.IsHeld && NoArtifacts(journalPath, paths) &&
-                    Exactly(paths, changed), "faulted write prerequisite retains recovery ownership without changing files");
+                    Exactly(paths, changed), "orderly quit observes the faulted prerequisite as retained recovery without changing files");
                 trace.Check(failedFence.TryRecover(out var fenceError) && fenceError == null &&
                     failedFence.State == PreferenceCommit.OwnerApplyState.Failed && !PreferenceWriteLease.IsHeld,
                     "verified recovery settles a failed prerequisite and releases the writer lease");
 
-                if (!Begin(changedDriver, 2, changedUnits, .7f, true, null, out var zero, out beginError))
+                var quitFence = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!Begin(changedDriver, 2, changedUnits, .7f, true, quitFence.Task, out var zero, out beginError))
                     throw new InvalidOperationException(beginError);
-                PollOwnerApply(zero);
+                Task.Run(() => quitFence.SetResult(true));
+                zero.DrainFileWorkForQuit();
                 trace.Check(zero.State == PreferenceCommit.OwnerApplyState.PublicationRequired && PreferenceWriteLease.IsHeld &&
                     NoArtifacts(journalPath, paths) && Exactly(paths, changed) && zero.TryPublish(() => { }, out _),
-                    "zero-change work still holds the lease until its own durable acknowledgement");
+                    "orderly quit can drain a writing command and publish its own exact result");
+                zero.DrainFileWorkForQuit();
+                trace.Check(zero.State == PreferenceCommit.OwnerApplyState.Succeeded && !PreferenceWriteLease.IsHeld,
+                    "orderly quit preserves an already-published preference outcome");
                 publishedUnits = SharedUnitSettings.Current;
 
                 if (Application.platform != RuntimePlatform.WindowsEditor) return;

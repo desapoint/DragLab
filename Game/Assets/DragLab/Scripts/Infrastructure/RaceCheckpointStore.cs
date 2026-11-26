@@ -78,8 +78,12 @@ namespace DragLab.Infrastructure
         }
         public static void Drain()
         {
-            Task task;lock(gate)task=worker;
+            Task task=CaptureCompletionFence();
             task?.GetAwaiter().GetResult();
+        }
+        internal static Task CaptureCompletionFence()
+        {
+            lock(gate)return worker;
         }
         static string Hash(string text)
         {using(var hash=SHA256.Create())return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(text)));}

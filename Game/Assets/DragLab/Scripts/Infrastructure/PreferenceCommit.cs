@@ -450,6 +450,15 @@ namespace DragLab.Infrastructure
                 else Finish(OwnerApplyState.Failed);
             }
 
+            internal void DrainFileWorkForQuit()
+            {
+                if (State != OwnerApplyState.Writing) return;
+                lease.RequireOwner();
+                try { worker.GetAwaiter().GetResult(); }
+                catch { /* Poll records the same cancellation or fault outcome as Update. */ }
+                Poll();
+            }
+
             internal bool TryRecover(out string error)
             {
                 BeginSettlement(OwnerApplyState.RecoveryRequired);

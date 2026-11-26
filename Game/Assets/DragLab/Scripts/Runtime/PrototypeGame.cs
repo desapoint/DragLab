@@ -250,6 +250,7 @@ namespace DragLab.Runtime
         void UpdateMeasured()
         {
             if(DeterministicCapture.Frame)return;
+            PollNativeSettingsWrite();
             if (profile == null || resetRequired) return;
             UpdateManualRefill();
             if(AudioAuditionActive){AdvanceAudioAudition();return;}
@@ -354,7 +355,7 @@ namespace DragLab.Runtime
         }
         internal void HandleApplicationInterruption(bool suspend=false)
         {
-            if(screen!="Race"||race==null)return;
+            if(PreferenceWriteLease.IsHeld||screen!="Race"||race==null)return;
             controls.Clear(); RaceHud?.ReleaseInput();
             if(race.ResultReady){if(suspend||!ResultSettlementPending)SyncRaceWear();}else SetPaused(true);
         }
@@ -389,6 +390,7 @@ namespace DragLab.Runtime
         }
         internal void SuspendForMobile()
         {
+            if (PreferenceWriteLease.IsHeld) return;
             if(ManualRefillBlocksMutation){if(profile!=null&&drivingPreferencesDirty&&ProfileStore.TrySavePreferences(profile,out _))drivingPreferencesDirty=false;return;}
             HandleApplicationInterruption(true);
             if(profile==null||resetRequired||screen=="Race")return;
@@ -397,7 +399,20 @@ namespace DragLab.Runtime
             ProfileStore.Flush();
         }
         void OnApplicationPause(bool pause) { if(pause){if(NativeMobile.Touch)SuspendForMobile();else HandleApplicationInterruption(true);} }
-        void OnApplicationQuit() { if (profile != null) { if(ManualRefillBlocksMutation){if(drivingPreferencesDirty)ProfileStore.TrySavePreferences(profile,out _);return;} SyncRaceWear(true,"Quit");PersistNativeCartReservation();if(drivingPreferencesDirty)ProfileStore.TrySavePreferences(profile,out _);ProfileStore.Save(profile);ProfileStore.Flush(); } }
+        void OnApplicationQuit()
+        {
+            if (!TrySettleNativeSettingsForQuit() || profile == null) return;
+            if (ManualRefillBlocksMutation)
+            {
+                if (drivingPreferencesDirty) ProfileStore.TrySavePreferences(profile, out _);
+                return;
+            }
+            SyncRaceWear(true, "Quit");
+            PersistNativeCartReservation();
+            if (drivingPreferencesDirty) ProfileStore.TrySavePreferences(profile, out _);
+            ProfileStore.Save(profile);
+            ProfileStore.Flush();
+        }
 
         internal string AuditMouseEvents = "";
         internal Rect warmupLineLockRect;
@@ -495,6 +510,20 @@ namespace DragLab.Runtime
             if (Build != null && (screen == "Garage" || screen == "Parts" || screen == "Tuning" || screen == "Stats")) DrawCarStats(width, height);
         }
 
+        bool TryOpenDevelopmentBench(bool physical)
+        {
+            if (PreferenceWriteLease.IsHeld)
+            {
+                notice = PreferenceWriteLease.BusyMessage;
+                return false;
+            }
+            if (BlockForManualRefill()) return false;
+            if (physical) PhysicalBenchTransfer.Put(PhysicalBenchTransfer.Capture(profile, Build));
+            ProfileStore.Save(profile);
+            SceneManager.LoadScene(physical ? "DrivingTest" : "EngineTest");
+            return true;
+        }
+
         void GarageGUI()
         {
             if (PartButton("recovery-open", "Operating receipts / recovery work / replacement routes")) pendingAction = OpenRecovery;
@@ -502,13 +531,13 @@ namespace DragLab.Runtime
             if(PartButton("assemblies-open", "Engine assemblies / detach / store / transfer")) pendingAction = OpenAssemblies;
             if(PartButton("valuation-open", "Value car / engine / chassis / loose parts")) pendingAction = () => OpenValuation(ValuationKind.Car, Build.instanceId);
             MaintenanceSummary(); FuelGarage(); FluidGarage();
-            if (GUILayout.Button("Engine / sound test bench") && !BlockForManualRefill()) { ProfileStore.Save(profile); SceneManager.LoadScene("EngineTest"); return; }
+            if (GUILayout.Button("Engine / sound test bench") && TryOpenDevelopmentBench(false)) return;
             var resolved = savedStats.source.build;
             GUILayout.Label(Selected.spec.drive + " / " + savedStats.vehicleMassKg.ToString("F0") + " kg / " + savedStats.peakHp.ToString("F0") + " hp" + (savedStats.completed ? " / " + Benchmark.Rating(savedStats.elapsed,savedStats.trapMps*3.6).performanceClass + " " + Benchmark.Rating(savedStats.elapsed,savedStats.trapMps*3.6).points + " PP" : ""),stat);
             GUILayout.Label(savedStats.probeComplete ? (savedStats.completed ? "Current-build auto probe: " + savedStats.elapsed.ToString("F2") + " s at " + SharedUnitSettings.Speed(savedStats.trapMps,"F0") : "Current-build probe could not complete; inspect warnings.") : "Calculating copied-car performance in background...");
             GUI.enabled = resolved.Drivable;
             if (GUILayout.Button("Physical driving bench / this installed build"))
-                pendingAction = () => { if(BlockForManualRefill())return; PhysicalBenchTransfer.Put(PhysicalBenchTransfer.Capture(profile, Build)); ProfileStore.Save(profile); SceneManager.LoadScene("DrivingTest"); };
+                pendingAction = () => TryOpenDevelopmentBench(true);
             if (GUILayout.Button("Practice this build / P (quarter mile, no payout)", GUILayout.Height(32))) pendingAction = StartPractice;
             GUI.enabled = true;
             if (Build.lastPass != null)

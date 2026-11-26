@@ -353,6 +353,87 @@ namespace DragLab.Runtime
             Check(game.settings.HasSameValues(originalDriver)&&game.Profile.driving==game.settings&&JsonUtility.ToJson(game.Profile)==profileJson,"Preset probe restores live driving and profile state");
             Check(SamePreferences()&&SameProgression(),"Preset probe restores preference and profile files byte for byte");
             Check(originalDraft==null?shell.DraftDriver==null:originalDraft.HasSameValues(shell.DraftDriver),"Preset probe leaves deterministic native draft state");
+            yield return PreferenceSuspendChecks();
+        }
+
+        IEnumerator PreferenceSuspendChecks()
+        {
+            var owner = game.Profile;
+            var driving = game.settings.Copy();
+            var units = SharedUnitSettings.Current.Copy();
+            float master = SharedAudioSettings.MasterVolume;
+            float opponent = SharedAudioSettings.OpponentVolume;
+            int ai = owner.difficulty;
+            long revision = owner.revision;
+            long commit = owner.storageCommit;
+            var newDriving = driving.Copy();
+            newDriving.shutdownBrakeAssist = !driving.shutdownBrakeAssist;
+            var newUnits = units.Copy();
+            newUnits.speed = units.speed == SpeedUnit.MilesPerHour ? SpeedUnit.KilometresPerHour : SpeedUnit.MilesPerHour;
+            float newMaster = master < .9f ? master + .05f : master - .05f;
+
+            ProfileStore.Flush();
+            string profilePath = ProfileStore.FilePath;
+            byte[] database = File.ReadAllBytes(profilePath);
+            string[] targets = { DrivingPreferences.FilePath, SharedAudioSettings.FilePath, SharedUnitSettings.FilePath };
+            var original = Array.ConvertAll(targets, File.ReadAllBytes);
+            bool OriginalFiles() => targets.Select(File.ReadAllBytes).Zip(original, (actual, before) => actual.SequenceEqual(before)).All(equal => equal);
+            bool SameOwner() => ReferenceEquals(game.Profile, owner) && owner.revision == revision && owner.storageCommit == commit;
+
+            var field = typeof(RaceCheckpointStore).GetField("worker", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            var previous = field.GetValue(null);
+            var checkpoint = new System.Threading.Tasks.TaskCompletionSource<bool>(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+            var quitCheckpoint = new System.Threading.Tasks.TaskCompletionSource<bool>(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+            field.SetValue(null, checkpoint.Task);
+            try
+            {
+                Check(game.TryBeginNativeSettingsWrite(newDriving, ai, newUnits, newMaster, opponent, out var write, out var beginError),
+                    "Background Settings captures the owner and held checkpoint: " + beginError);
+                yield return null;
+                Check(write.State == PreferenceCommit.OwnerApplyState.Writing && PreferenceWriteLease.IsReadFenced,
+                    "Real Settings worker waits for its captured checkpoint while owner frames advance");
+                var openBench = typeof(PrototypeGame).GetMethod("TryOpenDevelopmentBench",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Check(!(bool)openBench.Invoke(game, new object[] { false }) && !(bool)openBench.Invoke(game, new object[] { true }) &&
+                    SameOwner() && write.State == PreferenceCommit.OwnerApplyState.Writing,
+                    "Both development scene entry points retain the game owner while Settings work is held");
+
+                float suspendStarted = Time.realtimeSinceStartup;
+                game.SuspendForMobile();
+                game.SendMessage("OnApplicationPause", true);
+                Check(Time.realtimeSinceStartup - suspendStarted < .5f && write.State == PreferenceCommit.OwnerApplyState.Writing &&
+                    SameOwner() && game.settings.HasSameValues(driving) && SharedAudioSettings.MasterVolume == master &&
+                    OriginalFiles() && File.ReadAllBytes(profilePath).SequenceEqual(database),
+                    "Suspend keeps live preferences, progression and the held worker unchanged without waiting");
+
+                checkpoint.SetResult(true);
+                game.SendMessage("OnApplicationPause", false);
+                float deadline = Time.realtimeSinceStartup + 6f;
+                while (write.State == PreferenceCommit.OwnerApplyState.Writing && Time.realtimeSinceStartup < deadline) yield return null;
+                Check(write.State == PreferenceCommit.OwnerApplyState.Succeeded && !PreferenceWriteLease.IsHeld && SameOwner() &&
+                    game.settings.HasSameValues(newDriving) && ReferenceEquals(game.settings, owner.driving) &&
+                    SharedUnitSettings.Current.speed == newUnits.speed && SharedAudioSettings.DspMasterVolume == newMaster &&
+                    !OriginalFiles() && File.ReadAllBytes(profilePath).SequenceEqual(database),
+                    "Resumed owner frames publish the same durable Settings command without writing progression: " + write.Error);
+
+                field.SetValue(null, quitCheckpoint.Task);
+                Check(game.TryBeginNativeSettingsWrite(driving, ai, units, master, opponent, out var restore, out var restoreError) &&
+                    restore.State == PreferenceCommit.OwnerApplyState.Writing && !OriginalFiles(),
+                    "Orderly-quit fixture retains a confirmed Settings command behind a fresh checkpoint: " + restoreError);
+                var settle = typeof(PrototypeGame).GetMethod("TrySettleNativeSettingsForQuit",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                System.Threading.Tasks.Task.Run(() => quitCheckpoint.TrySetResult(true));
+                Check((bool)settle.Invoke(game, null) && restore.State == PreferenceCommit.OwnerApplyState.Succeeded &&
+                    !PreferenceWriteLease.IsHeld && game.settings.HasSameValues(driving) && OriginalFiles() && SameOwner() &&
+                    File.ReadAllBytes(profilePath).SequenceEqual(database),
+                    "Orderly-quit settlement drains and publishes preferences before the progression flush boundary: " + restore.Error);
+            }
+            finally
+            {
+                checkpoint.TrySetResult(true);
+                quitCheckpoint.TrySetResult(true);
+                field.SetValue(null, previous);
+            }
         }
 #endif
     }
