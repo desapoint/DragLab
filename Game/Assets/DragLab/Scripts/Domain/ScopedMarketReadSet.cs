@@ -191,11 +191,13 @@ namespace DragLab.Domain.Mechanics
             if (row == null) return 0;
             return stockOverlay.TryGetValue(row, out var value) ? value : row.units;
         }
-        int ReadSourceStockUnits(NewPartStock stock)
+        int RegisterAndReadSourceStockUnits(NewPartStock stock, out int group)
         {
+            // Preserve the original eager null-row dereference before registering
+            // the stock reference group.
             Check();
             int sourceUnits = stock.units;
-            RegisterStockReferenceGroup(stock);
+            group = RegisterStockReferenceGroup(stock);
             return stockOverlay.TryGetValue(stock, out var overlayUnits) ? overlayUnits : sourceUnits;
         }
 
@@ -337,6 +339,8 @@ namespace DragLab.Domain.Mechanics
         PlayerProfile owner;
         readonly Dictionary<string, NewPartStock> stocks = new Dictionary<string, NewPartStock>(StringComparer.Ordinal);
         readonly Dictionary<int, int> remaining = new Dictionary<int, int>();
+        int[] denseRemaining;
+        bool[] denseRemainingInitialized;
         readonly HashSet<string> directAliases;
         Dictionary<int,List<ProductStock>> products;
         readonly struct ProductStock{internal readonly NewPartStock Stock;internal readonly PartProductValue Product;internal ProductStock(NewPartStock stock,PartProductValue product){Stock=stock;Product=product;}}
@@ -347,14 +351,19 @@ namespace DragLab.Domain.Mechanics
             parent = scope; owner = profile;
             this.directAliases = directAliases;
             bool reserved = CartReservations.Active(profile);
+            if (directAliases != null && !reserved)
+            {
+                int shelfCount = profile.inventory.market.parts.Count;
+                int capacity = checked(scope.stockGroupRows.Count + shelfCount);
+                denseRemaining = new int[capacity];
+                denseRemainingInitialized = new bool[capacity];
+            }
             bool captureHolds = reserved && directAliases != null;
             Dictionary<string, (int Current, int All)> heldByAlias = null;
             foreach (var stock in profile.inventory.market.parts)
             {
-                int initialUnits=stock.units;
-                int group=scope.RegisterStockReferenceGroup(stock);
-                initialUnits=scope.ReadSourceStockUnits(stock);
-                remaining[group] = initialUnits;
+                int initialUnits=scope.RegisterAndReadSourceStockUnits(stock,out int group);
+                SetRemaining(group, initialUnits);
                 if (reserved)
                 {
                     var definition = scope.FindDefinitionValue(stock.definitions[0]);
@@ -364,11 +373,11 @@ namespace DragLab.Domain.Mechanics
                         if (definition != null) heldByAlias = CaptureLedgerHolds();
                     }
                     if (heldByAlias != null && definition != null && TryReadLedgerHolds(definition, heldByAlias, includeReserved, out var held))
-                        remaining[group] = Math.Max(0, initialUnits - held.Current) + (includeReserved ? held.All : 0);
+                        SetRemaining(group, Math.Max(0, initialUnits - held.Current) + (includeReserved ? held.All : 0));
                     else
                     {
                         var heldNow = Held(definition, true);
-                        remaining[group] = Math.Max(0, initialUnits - heldNow) + (includeReserved ? Held(definition) : 0);
+                        SetRemaining(group, Math.Max(0, initialUnits - heldNow) + (includeReserved ? Held(definition) : 0));
                     }
                 }
                 // Preserve the whole ordered shelf scan and the dictionary's
@@ -442,14 +451,14 @@ namespace DragLab.Domain.Mechanics
         {
             Check();
             var stock = Find(request);
-            return stock.Found ? remaining[stock.IdentityGroup] : 0;
+            return stock.Found ? GetRemaining(stock.IdentityGroup) : 0;
         }
 
         internal ScopedSupplyQuote Quote(PartDefinition request, int units, int basePrice, int quantity = 1)
         {
             Check();
             var stock = Find(request);
-            int available = stock.Found ? remaining[stock.IdentityGroup] : 0;
+            int available = stock.Found ? GetRemaining(stock.IdentityGroup) : 0;
             return ScopedSupplyQuote.From(PartsMarket.Calculate(available, stock.Found ? stock.DeliveryPercent : 10, units, basePrice, quantity));
         }
 
@@ -457,12 +466,12 @@ namespace DragLab.Domain.Mechanics
         {
             Check();
             var stock = Find(request);
-            int available = stock.Found ? remaining[stock.IdentityGroup] : 0;
+            int available = stock.Found ? GetRemaining(stock.IdentityGroup) : 0;
             var quote = ScopedSupplyQuote.From(PartsMarket.Calculate(available, stock.Found ? stock.DeliveryPercent : 10, units, basePrice, quantity));
             if (!stock.Found) return new SupplyTakeResult(quote, null);
             int before = available;
             int after = available - quote.LocalUnits;
-            remaining[stock.IdentityGroup] = after;
+            SetRemaining(stock.IdentityGroup, after);
             if(!consume)return new SupplyTakeResult(quote,null);
             before=parent.CurrentStock(stock.IdentityGroup);
             parent.SetStockGroup(stock.IdentityGroup,after);
@@ -510,7 +519,28 @@ namespace DragLab.Domain.Mechanics
         StockResolution Resolve(NewPartStock stock)
         {
             var snapshot = parent.StockByReference(stock);
-            return snapshot.WithUnits(remaining[snapshot.IdentityGroup]);
+            return snapshot.WithUnits(GetRemaining(snapshot.IdentityGroup));
+        }
+
+        int GetRemaining(int group)
+        {
+            if (denseRemaining != null && (uint)group < (uint)denseRemaining.Length &&
+                denseRemainingInitialized[group]) return denseRemaining[group];
+            // Use the original dictionary lookup for groups the scan never reached.
+            return remaining[group];
+        }
+
+        void SetRemaining(int group, int value)
+        {
+            if (denseRemaining == null)
+            {
+                remaining[group] = value;
+                return;
+            }
+            // Dense storage is sized for every pre-existing group plus every
+            // shelf row registered by this ordered constructor pass.
+            denseRemaining[group] = value;
+            denseRemainingInitialized[group] = true;
         }
 
         void Check()
@@ -522,6 +552,8 @@ namespace DragLab.Domain.Mechanics
         internal void CloseFromOwner()
         {
             parent = null; owner = null; stocks.Clear(); remaining.Clear(); products?.Clear(); products = null;
+            denseRemaining = null;
+            denseRemainingInitialized = null;
         }
     }
     }

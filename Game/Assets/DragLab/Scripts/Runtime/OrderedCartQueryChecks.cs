@@ -3881,9 +3881,13 @@ namespace DragLab.Runtime
             L1DQueryLedgerParityCase(trace, "active-holds-excluded-from-default-ledger", held, requestIds, false, false);
             L1DQueryLedgerParityCase(trace, "active-holds-included-in-default-ledger", held, requestIds, true, false);
 
-            L1DQueryLedgerParentOverlayCase(trace, "parent-stock-overlay-before-ledger", source,
-                new[] { firstId }.Concat(string.IsNullOrEmpty(equivalentUnstockedId)
-                    ? Array.Empty<string>() : new[] { equivalentUnstockedId }).ToArray(), firstId);
+            var borrowed = CartPreviewLiteralTestClone.Copy(source);
+            var borrowedRow = borrowed.inventory.market.parts[0];
+            borrowedRow.units = 3;
+            borrowedRow.initialUnits = Math.Max(borrowedRow.initialUnits, borrowedRow.units);
+            borrowed.inventory.market.parts.Reverse();
+            L1DQueryLedgerParentOverlayCase(trace, "parent-stock-overlay-before-ledger", borrowed,
+                requestIds.ToArray(), firstId);
             trace.Add("LEDGER_INITIALIZATION|authoredRows=" + authoredRows.Count + "|directAliases=" +
                 (aliasRow?.definitions.Count ?? 0) + "|equivalentUnstocked=" +
                 (!string.IsNullOrEmpty(equivalentUnstockedId)) + "|cases=null,empty,reached-null,duplicate-ref,alias,equivalent,group-order,held/include,parent-overlay");
@@ -4043,6 +4047,9 @@ namespace DragLab.Runtime
                         stockDeltas[0].Positions.SequenceEqual(expectedPositions)
                     : stockDeltas.Length == 0;
                 var actualLedger = scope.OpenDefaultLedger(false);
+                var input = CartQueryInput.Capture(requests.Select(id => new PartCartLine
+                    { action = CartAction.NewSet, definitionId = id, quantity = 1 }));
+                var sparseLedger = scope.OpenTotalLedger(input, false);
                 var expectedLedger = new LegacyScopedSupplyReference.Ledger(frozen, false);
                 bool parity = quote && deltaOrder;
                 foreach (string id in requests)
@@ -4050,9 +4057,20 @@ namespace DragLab.Runtime
                     var a = candidate.catalog.Find(id); var e = frozen.catalog.Find(id);
                     if (a == null || e == null) { parity = false; continue; }
                     parity &= actualLedger.Available(a) == expectedLedger.Available(e) &&
+                        sparseLedger.Available(a) == expectedLedger.Available(e) &&
                         actualLedger.Held(a, true) == expectedLedger.Held(e, true) &&
                         actualLedger.Held(a, false) == expectedLedger.Held(e, false);
                 }
+                var secondConsume = scope.Consume(actualDefinition, count, false);
+                var expectedSecond = LegacyScopedSupplyReference.Consume(frozen, expectedDefinition, count, false);
+                var reopened = scope.OpenTotalLedger(input, false);
+                var freshReference = new LegacyScopedSupplyReference.Ledger(frozen, false);
+                trace.Assert(stockDeltas.Length == 1 && stockDeltas[0].IdentityGroup == 0 &&
+                    expectedPositions.Length == 1 && expectedPositions[0] > 0 && expectedSecond.localUnits == 1 &&
+                    secondConsume.Quote.LocalUnits == expectedSecond.localUnits &&
+                    sparseLedger.Available(actualDefinition) == expectedLedger.Available(expectedDefinition) &&
+                    reopened.Available(actualDefinition) == freshReference.Available(expectedDefinition),
+                    label + " / a group registered out of shelf order retains its captured quantity and a reopened sparse ledger sees the later overlay");
                 bool sourceStable = sourceBefore == SourceSnapshot(candidate) && catalogBefore == CatalogSnapshot(candidate) &&
                     marketIndexBefore == C0MarketIndexSnapshot(candidate) &&
                     catalogIndexBefore == C0CatalogIndexSnapshot(candidate.catalog) &&
