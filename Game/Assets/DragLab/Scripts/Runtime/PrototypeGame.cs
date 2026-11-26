@@ -586,7 +586,7 @@ namespace DragLab.Runtime
         }
         void DrivingGUI()
         {
-            string before = JsonUtility.ToJson(settings);
+            var before = settings.Copy();
             GUILayout.Label("DRIVING ASSISTS", heading);
             GUILayout.BeginHorizontal();
             foreach (DrivingPreset preset in Enum.GetValues(typeof(DrivingPreset)))
@@ -608,7 +608,7 @@ namespace DragLab.Runtime
             GUILayout.Label("Manual clutch shifting: keep W/Space held, hold Left Shift, E/Q to change gear, then release Shift. Disable rev match assist and blip gas for downshifts.");
             GUILayout.Label("Touch/mouse pedals: hold middle/right for full input; slide left for partial pressure. Different fingers can hold each pedal. S applies brakes during a run and after finish.");
             GUILayout.Label("Hardware determines clutch / converter / DCT / CVT behavior and downshift protection. Manual clutch can stall; clutch in + Enter restarts. Shared mechanical wear/failure persists on owned parts.");
-            if (before != JsonUtility.ToJson(settings)){drivingPreferencesDirty=true;saveDelay=.5f;}
+            if (!settings.HasSameValues(before)){drivingPreferencesDirty=true;saveDelay=.5f;}
         }
 
         void RaceGUI(float width, float height, bool nativeGauges = false)

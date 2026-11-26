@@ -361,6 +361,34 @@ namespace DragLab.Domain
             clutchAssist = stallPrevention = tractionAssist = revMatchAssist = preset != SimulationDifficulty.Simulation;
         }
         public DriverSettings Copy() { return (DriverSettings)MemberwiseClone(); }
+        internal bool HasSameValues(DriverSettings other)
+        {
+            if (ReferenceEquals(this, other)) return true;
+            if (ReferenceEquals(other, null)) return false;
+            return shifting == other.shifting
+                && launch == other.launch
+                && throttleAssist == other.throttleAssist
+                && tractionAssist == other.tractionAssist
+                && revMatchAssist == other.revMatchAssist
+                && reactionSeconds.Equals(other.reactionSeconds)
+                && clutchReleaseSeconds.Equals(other.clutchReleaseSeconds)
+                && soundVolume.Equals(other.soundVolume)
+                && shutdownBrakeAssist == other.shutdownBrakeAssist
+                && wearMode == other.wearMode
+                && fuelUsage == other.fuelUsage
+                && guaranteedFittingParts == other.guaranteedFittingParts
+                && fluidDepletion == other.fluidDepletion
+                && fluidAging == other.fluidAging
+                && conditionEffects == other.conditionEffects
+                && serviceAssist == other.serviceAssist
+                && wearMultiplier.Equals(other.wearMultiplier)
+                && optimalThermals == other.optimalThermals
+                && clutchAssist == other.clutchAssist
+                && stallPrevention == other.stallPrevention
+                && raceTemperatures == other.raceTemperatures
+                && warmupBeforeRace == other.warmupBeforeRace
+                && simulationDifficulty == other.simulationDifficulty;
+        }
         public void ApplyPreset(DrivingPreset preset)
         {
             if (!Enum.IsDefined(typeof(DrivingPreset), preset)) throw new ArgumentOutOfRangeException("preset");

@@ -725,6 +725,45 @@ namespace DragLab.Runtime
             catch (InvalidOperationException) { return true; }
         }
 
+        static void CheckDriverValueComparison(Trace trace)
+        {
+            var baseline = new DriverSettings();
+            string baselineJson = JsonUtility.ToJson(baseline);
+            trace.Check(baseline.HasSameValues(baseline) && baseline.HasSameValues(baseline.Copy()) &&
+                !baseline.HasSameValues(null), "typed driver comparison handles identity, copies and null");
+            foreach (var field in typeof(DriverSettings).GetFields(BindingFlags.Instance | BindingFlags.Public))
+            {
+                var changed = baseline.Copy();
+                object original = field.GetValue(baseline);
+                object distinct = original switch
+                {
+                    bool flag => !flag,
+                    float number => number + 1f,
+                    double number => number + 1d,
+                    int count => count + 1,
+                    Enum option => Enum.GetValues(option.GetType()).Cast<object>().First(value => !Equals(value, option)),
+                    _ => throw new InvalidOperationException("Add a driving value comparison case for " + field.Name)
+                };
+                field.SetValue(changed, distinct);
+                trace.Check(!baseline.HasSameValues(changed) && !changed.HasSameValues(baseline) &&
+                    JsonUtility.ToJson(changed) != baselineJson,
+                    "typed comparison and the historical fixture both detect " + field.Name);
+            }
+
+            var zero = new DriverSettings { reactionSeconds = 0d, clutchReleaseSeconds = 0f, soundVolume = 0f };
+            var signedZero = zero.Copy();
+            signedZero.reactionSeconds = BitConverter.Int64BitsToDouble(long.MinValue);
+            signedZero.clutchReleaseSeconds = BitConverter.Int32BitsToSingle(int.MinValue);
+            signedZero.soundVolume = signedZero.clutchReleaseSeconds;
+            trace.Check(zero.HasSameValues(signedZero) && JsonUtility.ToJson(zero) == JsonUtility.ToJson(signedZero),
+                "signed zero retains the existing driving preference equality");
+            zero.reactionSeconds = signedZero.reactionSeconds = double.NaN;
+            zero.clutchReleaseSeconds = signedZero.clutchReleaseSeconds = float.PositiveInfinity;
+            trace.Check(zero.HasSameValues(signedZero), "equal non-finite representations do not dirty an unchanged draft");
+            signedZero.clutchReleaseSeconds = float.NegativeInfinity;
+            trace.Check(!zero.HasSameValues(signedZero), "a real non-finite value change remains distinct");
+        }
+
         static void CheckWriterLease(Trace trace)
         {
             if (!PreferenceWriteLease.TryAcquire(out var first))
@@ -1023,6 +1062,7 @@ namespace DragLab.Runtime
                 CheckAudioEncoding(trace);
                 CheckTypedPublication(trace, folder);
                 CheckPreparedApplyOwnership(trace, folder);
+                CheckDriverValueComparison(trace);
                 CheckWriterLease(trace);
                 CheckRetainedOwnerApply(trace, folder);
                 trace.Note("scope=preference file work, retained owner outcome and direct preference readers/writers; live worker UI remains an activation gate.");

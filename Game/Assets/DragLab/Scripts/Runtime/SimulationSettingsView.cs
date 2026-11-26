@@ -13,7 +13,7 @@ namespace DragLab.Runtime
         static ConsumptionMode Consumption(string label, ConsumptionMode value) { return (ConsumptionMode)(2-GUILayout.SelectionGrid(2-(int)value, new[] { "None / 0%", "Reduced / 25%", "Realistic / 100%" }, 3)); }
         public static bool Draw(DriverSettings settings, bool bench = false)
         {
-            string before = JsonUtility.ToJson(settings);
+            DriverSettings before = settings.Copy();
             GUILayout.Label("SIMULATION DIFFICULTY / " + settings.simulationDifficulty);
             GUILayout.BeginHorizontal();
             foreach (var preset in new[] { SimulationDifficulty.Arcade, SimulationDifficulty.Balanced, SimulationDifficulty.Simulation })
@@ -23,7 +23,7 @@ namespace DragLab.Runtime
             }
             GUILayout.EndHorizontal();
             GUILayout.Label("Presets keep your launch and shift modes. AI difficulty is separate.");
-            string afterPreset = JsonUtility.ToJson(settings);
+            DriverSettings afterPreset = settings.Copy();
             GUILayout.Label("Mechanical wear rate");
             settings.wearMode = (WearMode)GUILayout.SelectionGrid((int)settings.wearMode, new[] { "None", "Partial / 25%", "Full / 100%" }, 3);
             GUILayout.Label("Fuel usage");
@@ -63,10 +63,10 @@ namespace DragLab.Runtime
                 foreach (float multiplier in new[] { 1f, 10f, 100f }) if (GUILayout.Button(multiplier + "x")) settings.wearMultiplier = multiplier;
                 GUILayout.EndHorizontal();
             }
-            if (afterPreset != JsonUtility.ToJson(settings)) settings.simulationDifficulty = SimulationDifficulty.Custom;
+            if (!afterPreset.HasSameValues(settings)) settings.simulationDifficulty = SimulationDifficulty.Custom;
             GUILayout.Label("None prevents new wear and abuse damage; it does not repair broken or worn parts.");
             GUILayout.Label("Partial slows wear and abuse damage to 25%; failures remain possible. Temperatures are separate.");
-            return before != JsonUtility.ToJson(settings);
+            return !before.HasSameValues(settings);
         }
     }
 }
