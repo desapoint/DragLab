@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Stopwatch = System.Diagnostics.Stopwatch;
 using UnityEngine;
 using DragLab.Domain;
@@ -251,13 +252,17 @@ namespace DragLab.Infrastructure
             }
 
             internal static bool TryCapture(DriverSettings driver,int difficulty,UnitPreferences units,float master,float opponent,
-                out PreparedApply prepared,out string error,bool? reverseTouchShifting=null,bool? onboardingComplete=null,
-                float? compressorNoise=null,float? engineVolume=null,float? tireVolume=null)
+                out PreparedApply prepared,out string error,out bool requiresRecovery,bool drainCheckpoint,
+                bool? reverseTouchShifting,bool? onboardingComplete,float? compressorNoise,float? engineVolume,float? tireVolume)
             {
                 prepared = null;
-                error = null;
-                if (!Recover(out error)) return false;
-                using (Measure(WorkPhase.CheckpointDrain)) RaceCheckpointStore.Drain();
+                requiresRecovery = !Recover(out error);
+                if (requiresRecovery) return false;
+                if (drainCheckpoint)
+                {
+                    using var drain = Measure(WorkPhase.CheckpointDrain);
+                    RaceCheckpointStore.Drain();
+                }
                 var paths = Paths; var outputs = new string[paths.Length];
                 DrivingPreferences.Data drivingData=null;
                 SharedAudioSettings.PreparedCommit audioData = default;
@@ -305,6 +310,215 @@ namespace DragLab.Infrastructure
                     SharedUnitSettings.PublishCommitted(committedUnits);
                 }
                 published = true;
+            }
+        }
+
+        internal enum OwnerApplyState { Writing, RecoveryRequired, PublicationRequired, Succeeded, Failed }
+
+        // The owner retains this operation independently of the dialog. Only WorkerInput
+        // and its managed prerequisite can be reached from the worker delegate.
+        internal sealed class OwnerApply
+        {
+            sealed class WorkerInput
+            {
+                readonly FileWork work;
+                readonly Task checkpointFence;
+
+                internal WorkerInput(FileWork work, Task checkpointFence)
+                {
+                    this.work = work;
+                    this.checkpointFence = checkpointFence;
+                }
+
+                internal async Task<FileWorkResult> Execute()
+                {
+                    if (checkpointFence != null) await checkpointFence.ConfigureAwait(false);
+                    return work.Execute();
+                }
+            }
+
+            readonly PreferenceWriteLease lease;
+            readonly Func<bool> ownerIsCurrent;
+            readonly string selectedSlot, selectedPath;
+            readonly long selectedEpoch;
+            readonly string[] targetPaths;
+            PreparedApply prepared;
+            Task<FileWorkResult> worker;
+            FileWorkResult durable;
+            bool preferencesPublished, settling;
+
+            internal OwnerApplyState State { get; private set; } = OwnerApplyState.Writing;
+            internal string Error { get; private set; }
+
+            OwnerApply(PreferenceWriteLease lease, Func<bool> ownerIsCurrent)
+            {
+                this.lease = lease;
+                this.ownerIsCurrent = ownerIsCurrent;
+                ProfileStore.CaptureSelectedContext(out selectedSlot, out selectedPath, out selectedEpoch);
+                targetPaths = Paths;
+            }
+
+            // A true result returns an operation the owner must settle, including
+            // existing journal failures that still require recovery.
+            internal static bool TryBegin(DriverSettings driver, int difficulty, UnitPreferences units, float master,
+                float opponent, Task checkpointFence, Func<bool> ownerIsCurrent, out OwnerApply operation, out string error,
+                bool? reverseTouchShifting = null, bool? onboardingComplete = null, float? compressorNoise = null,
+                float? engineVolume = null, float? tireVolume = null)
+            {
+                if (ownerIsCurrent == null) throw new ArgumentNullException(nameof(ownerIsCurrent));
+                operation = null;
+                if (!PreferenceWriteLease.TryAcquire(out var lease))
+                {
+                    error = "A settings write still needs to finish.";
+                    return false;
+                }
+
+                try
+                {
+                    var pending = new OwnerApply(lease, ownerIsCurrent);
+                    if (!pending.MatchesOwner(out error)) return false;
+                    if (!PreparedApply.TryCapture(driver, difficulty, units, master, opponent, out var prepared, out error,
+                        out bool requiresRecovery, false, reverseTouchShifting, onboardingComplete, compressorNoise,
+                        engineVolume, tireVolume))
+                    {
+                        if (!requiresRecovery) return false;
+                        pending.State = OwnerApplyState.RecoveryRequired;
+                        pending.Error = error;
+                        operation = pending;
+                        return true;
+                    }
+
+                    pending.prepared = prepared;
+                    var input = new WorkerInput(prepared.Work, checkpointFence);
+                    pending.worker = Task.Run(input.Execute);
+                    operation = pending;
+                    return true;
+                }
+                finally
+                {
+                    if (operation == null) lease.Release();
+                }
+            }
+
+            internal void Poll()
+            {
+                if (State != OwnerApplyState.Writing) return;
+                lease.RequireOwner();
+                var status = worker.Status;
+                if (status != TaskStatus.RanToCompletion && status != TaskStatus.Faulted && status != TaskStatus.Canceled)
+                    return;
+
+                if (status != TaskStatus.RanToCompletion)
+                {
+                    Error = worker.Exception?.GetBaseException().Message ?? "Settings file work was canceled.";
+                    worker = null;
+                    State = OwnerApplyState.RecoveryRequired;
+                    return;
+                }
+
+                var result = worker.Result;
+                worker = null;
+                if (result.Succeeded)
+                {
+                    durable = result;
+                    State = OwnerApplyState.PublicationRequired;
+                    return;
+                }
+
+                Error = result.Error;
+                if (result.RequiresRecovery) State = OwnerApplyState.RecoveryRequired;
+                else Finish(OwnerApplyState.Failed);
+            }
+
+            internal bool TryRecover(out string error)
+            {
+                BeginSettlement(OwnerApplyState.RecoveryRequired);
+                try
+                {
+                    if (!MatchesOwner(out error) || !Recover(out error))
+                    {
+                        Error = error;
+                        return false;
+                    }
+
+                    Finish(OwnerApplyState.Failed);
+                    return true;
+                }
+                finally { settling = false; }
+            }
+
+            // Reconciliation only touches the already-selected progression owner. It
+            // must be safe to retry if it reports a post-commit publication failure.
+            internal bool TryPublish(Action reconcileOwner, out string error)
+            {
+                if (reconcileOwner == null) throw new ArgumentNullException(nameof(reconcileOwner));
+                BeginSettlement(OwnerApplyState.PublicationRequired);
+                try
+                {
+                    if (!MatchesOwner(out error))
+                    {
+                        Error = error;
+                        return false;
+                    }
+                    if (!preferencesPublished)
+                    {
+                        prepared.Publish(durable);
+                        preferencesPublished = true;
+                    }
+                    reconcileOwner();
+                    Finish(OwnerApplyState.Succeeded);
+                    durable = null;
+                    Error = error = null;
+                    return true;
+                }
+                catch (Exception exception)
+                {
+                    Error = error = "Settings were written but could not be applied: " + exception.Message;
+                    return false;
+                }
+                finally { settling = false; }
+            }
+
+            bool MatchesOwner(out string error)
+            {
+                try
+                {
+                    if (ownerIsCurrent())
+                    {
+                        ProfileStore.CaptureSelectedContext(out var slot, out var path, out var epoch);
+                        var pathComparison = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                        if (epoch == selectedEpoch && string.Equals(slot, selectedSlot, StringComparison.Ordinal) &&
+                            string.Equals(path, selectedPath, pathComparison))
+                        {
+                            var currentPaths = Paths;
+                            for (int i = 0; i < targetPaths.Length; i++)
+                            {
+                                if (string.Equals(currentPaths[i], targetPaths[i], pathComparison)) continue;
+                                error = "A settings file location changed before the write was settled.";
+                                return false;
+                            }
+                            error = null;
+                            return true;
+                        }
+                    }
+                    error = "The selected settings owner or file location changed before the write was settled.";
+                }
+                catch (Exception exception) { error = "The settings owner could not be verified: " + exception.Message; }
+                return false;
+            }
+
+            void BeginSettlement(OwnerApplyState expected)
+            {
+                lease.RequireOwner();
+                if (settling || State != expected)
+                    throw new InvalidOperationException("The settings write cannot start this settlement step.");
+                settling = true;
+            }
+
+            void Finish(OwnerApplyState state)
+            {
+                lease.Release();
+                State = state;
             }
         }
 
@@ -366,7 +580,7 @@ namespace DragLab.Infrastructure
         internal static bool TryCaptureApply(DriverSettings driver,int difficulty,UnitPreferences units,float master,float opponent,
             out PreparedApply prepared,out string error,bool? reverseTouchShifting=null,bool? onboardingComplete=null,
             float? compressorNoise=null,float? engineVolume=null,float? tireVolume=null)
-            => PreparedApply.TryCapture(driver,difficulty,units,master,opponent,out prepared,out error,
+            => PreparedApply.TryCapture(driver,difficulty,units,master,opponent,out prepared,out error,out _,true,
                 reverseTouchShifting,onboardingComplete,compressorNoise,engineVolume,tireVolume);
 
         internal static bool TryApply(DriverSettings driver,int difficulty,UnitPreferences units,float master,float opponent,

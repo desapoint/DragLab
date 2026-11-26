@@ -713,6 +713,230 @@ namespace DragLab.Runtime
             }));
         }
 
+        static bool RejectsInvalidOperation(Action action)
+        {
+            try { action(); return false; }
+            catch (InvalidOperationException) { return true; }
+        }
+
+        static void CheckWriterLease(Trace trace)
+        {
+            if (!PreferenceWriteLease.TryAcquire(out var first))
+                throw new InvalidOperationException("Preference writer lease was already held before the fixture.");
+            try
+            {
+                trace.Check(PreferenceWriteLease.IsHeld && !PreferenceWriteLease.TryAcquire(out var competing) && competing == null,
+                    "an active process-wide lease excludes another preference writer on the same thread");
+                trace.Check(Task.Run(() => !PreferenceWriteLease.TryAcquire(out _) &&
+                    RejectsInvalidOperation(first.RequireOwner) && RejectsInvalidOperation(first.Release)).GetAwaiter().GetResult() &&
+                    PreferenceWriteLease.IsHeld, "other threads cannot acquire, use or release the active writer lease");
+            }
+            finally { first.Release(); }
+            if (!PreferenceWriteLease.TryAcquire(out var second))
+                throw new InvalidOperationException("Preference lease was not released for the next owner.");
+            try
+            {
+                trace.Check(RejectsInvalidOperation(first.Release) && PreferenceWriteLease.IsHeld,
+                    "releasing a stale lease cannot clear the active replacement");
+                second.RequireOwner();
+            }
+            finally { second.Release(); }
+            trace.Check(!PreferenceWriteLease.IsHeld, "the current owner explicitly releases the process-wide lease");
+        }
+
+        static void PollOwnerApply(PreferenceCommit.OwnerApply operation)
+        {
+            if (!SpinWait.SpinUntil(() =>
+            {
+                operation.Poll();
+                return operation.State != PreferenceCommit.OwnerApplyState.Writing;
+            }, TimeSpan.FromSeconds(15)))
+                throw new TimeoutException("Preference file worker did not settle.");
+        }
+
+        static void CheckRetainedOwnerApply(Trace trace, string root)
+        {
+            const string leaf = "lease";
+            string[] paths = ThreePaths(root, leaf);
+            string profilePath = Path.Combine(root, leaf, "save-slot-1.sqlite3");
+            string journalPath = Path.Combine(root, leaf, "settings-commit.json");
+            WithPreferenceCachesRestored(() => WithVerificationPaths(profilePath, paths[1], paths[2], () =>
+            {
+                var originalDriver = new DriverSettings { shifting = ShiftMode.Automatic };
+                var changedDriver = new DriverSettings { shifting = ShiftMode.ManualClutch };
+                var originalUnits = new UnitPreferences();
+                var changedUnits = new UnitPreferences { speed = SpeedUnit.MilesPerHour };
+                string[] Outputs(DriverSettings driver, int difficulty, UnitPreferences units, float master, bool reverse)
+                    => new[] { DrivingPreferences.Encode(driver, difficulty, reverse, reverse),
+                        new SharedAudioSettings.PreparedCommit(master, .3f, .4f, .5f, .6f).Encode(), JsonUtility.ToJson(units, true) };
+                string[] original = Outputs(originalDriver, 1, originalUnits, .2f, false);
+                string[] changed = Outputs(changedDriver, 2, changedUnits, .7f, true);
+                SeedThree(paths, original);
+                SharedAudioSettings.ClearVerificationCache();
+                SharedUnitSettings.Reload();
+                DrivingPreferences.ReloadControls();
+                var appliedUnits = SharedUnitSettings.Current;
+                trace.Check(SharedAudioSettings.MasterVolume == .2f && !DrivingPreferences.ReverseTouchShifting,
+                    "retained writer fixture seeds previously applied caches");
+
+                bool currentOwner = true;
+                bool Begin(DriverSettings driver, int difficulty, UnitPreferences units, float master, bool reverse,
+                    Task fence, out PreferenceCommit.OwnerApply pending, out string error)
+                    => PreferenceCommit.OwnerApply.TryBegin(driver, difficulty, units, master, .3f,
+                        fence, () => currentOwner, out pending, out error, reverse, reverse, .4f, .5f, .6f);
+                bool OldCaches() => ReferenceEquals(SharedUnitSettings.Current, appliedUnits) &&
+                    SharedAudioSettings.MasterVolume == .2f && SharedAudioSettings.DspMasterVolume == .2f &&
+                    !DrivingPreferences.ReverseTouchShifting;
+
+                trace.Check(!Begin(changedDriver, 2, changedUnits, 2, true, null, out var invalid, out var invalidError) &&
+                    invalid == null && !string.IsNullOrEmpty(invalidError) && !PreferenceWriteLease.IsHeld &&
+                    Exactly(paths, original) && OldCaches(), "invalid capture releases the acquired lease with no file or cache changes");
+
+                var fence = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!Begin(changedDriver, 2, changedUnits, .7f, true, fence.Task, out var operation, out var beginError))
+                    throw new InvalidOperationException("Held preference capture failed: " + beginError);
+                try
+                {
+                    operation.Poll();
+                    trace.Check(operation.State == PreferenceCommit.OwnerApplyState.Writing && PreferenceWriteLease.IsHeld &&
+                        OldCaches() && Exactly(paths, original) && NoArtifacts(journalPath, paths),
+                        "held predecessor permits owner polling and preserves old files and caches");
+                    trace.Check(!Begin(changedDriver, 2, changedUnits, .8f, true, null, out var competitor, out var busyError) &&
+                        competitor == null && !string.IsNullOrEmpty(busyError), "a second preference writer sees immediate busy while work is held");
+                    trace.Check(Task.Run(() => RejectsInvalidOperation(operation.Poll) &&
+                        RejectsInvalidOperation(() => operation.TryPublish(() => { }, out _))).GetAwaiter().GetResult(),
+                        "worker thread cannot poll or publish the pending owner operation");
+                }
+                finally { fence.TrySetResult(true); }
+
+                PollOwnerApply(operation);
+                trace.Check(operation.State == PreferenceCommit.OwnerApplyState.PublicationRequired && PreferenceWriteLease.IsHeld &&
+                    Exactly(paths, changed) && OldCaches(), "durable write retains its lease and remains unpublished until owner acknowledgement");
+                int publicationAttempts = 0;
+                currentOwner = false;
+                trace.Check(!operation.TryPublish(() => publicationAttempts++, out var ownerError) && !string.IsNullOrEmpty(ownerError) &&
+                    publicationAttempts == 0 && OldCaches() && PreferenceWriteLease.IsHeld,
+                    "selected owner mismatch retains the durable outcome before changing any applied cache");
+                currentOwner = true;
+                WithVerificationPaths(Path.Combine(root, leaf, "save-other.sqlite3"), paths[1], paths[2], () =>
+                {
+                    trace.Check(!operation.TryPublish(() => publicationAttempts++, out _) && publicationAttempts == 0 &&
+                        OldCaches() && PreferenceWriteLease.IsHeld,
+                        "a different save file sharing the settings journal cannot receive the old owner's durable outcome");
+                });
+                var epoch = RequiredStaticField(typeof(ProfileStore), "selectionEpoch", BindingFlags.Static | BindingFlags.NonPublic);
+                long selectedEpoch = ProfileStore.OwnerEpoch;
+                try
+                {
+                    epoch.SetValue(null, selectedEpoch + 2);
+                    trace.Check(!operation.TryPublish(() => publicationAttempts++, out _) && publicationAttempts == 0 &&
+                        OldCaches() && PreferenceWriteLease.IsHeld,
+                        "the original save path reselected at a new epoch cannot publish the old operation");
+                }
+                finally { epoch.SetValue(null, selectedEpoch); }
+                WithVerificationPaths(profilePath, paths[1], Path.Combine(root, leaf, "other-units.json"), () =>
+                {
+                    trace.Check(!operation.TryPublish(() => publicationAttempts++, out _) && publicationAttempts == 0 &&
+                        OldCaches() && PreferenceWriteLease.IsHeld,
+                        "publication verifies the preference file locations as well as the selected save");
+                });
+                trace.Check(!operation.TryPublish(() =>
+                {
+                    publicationAttempts++;
+                    throw new IOException("injected owner reconciliation failure");
+                }, out var publishError) && publishError.Contains("injected owner reconciliation failure") &&
+                    operation.State == PreferenceCommit.OwnerApplyState.PublicationRequired && PreferenceWriteLease.IsHeld &&
+                    Exactly(paths, changed), "owner reconciliation error retains a durable result and the process lease");
+                var publishedUnits = SharedUnitSettings.Current;
+                trace.Check(operation.TryPublish(() =>
+                {
+                    trace.Check(RejectsInvalidOperation(() => operation.TryPublish(() => publicationAttempts++, out _)) &&
+                        PreferenceWriteLease.IsHeld, "reentrant reconciliation cannot settle or clear the writer lease");
+                    publicationAttempts++;
+                }, out var settleError) && settleError == null &&
+                    operation.State == PreferenceCommit.OwnerApplyState.Succeeded && !PreferenceWriteLease.IsHeld &&
+                    publicationAttempts == 2 && ReferenceEquals(SharedUnitSettings.Current, publishedUnits) &&
+                    publishedUnits.speed == SpeedUnit.MilesPerHour && SharedAudioSettings.MasterVolume == .7f &&
+                    DrivingPreferences.ReverseTouchShifting && Exactly(paths, changed),
+                    "retry reconciles the same durable result without repeating cache publication or file work");
+
+                if (!Begin(changedDriver, 2, changedUnits, .7f, true, Task.FromException(new IOException("checkpoint failed")),
+                    out var failedFence, out beginError)) throw new InvalidOperationException(beginError);
+                PollOwnerApply(failedFence);
+                trace.Check(failedFence.State == PreferenceCommit.OwnerApplyState.RecoveryRequired &&
+                    failedFence.Error == "checkpoint failed" && PreferenceWriteLease.IsHeld && NoArtifacts(journalPath, paths) &&
+                    Exactly(paths, changed), "faulted write prerequisite retains recovery ownership without changing files");
+                trace.Check(failedFence.TryRecover(out var fenceError) && fenceError == null &&
+                    failedFence.State == PreferenceCommit.OwnerApplyState.Failed && !PreferenceWriteLease.IsHeld,
+                    "verified recovery settles a failed prerequisite and releases the writer lease");
+
+                if (!Begin(changedDriver, 2, changedUnits, .7f, true, null, out var zero, out beginError))
+                    throw new InvalidOperationException(beginError);
+                PollOwnerApply(zero);
+                trace.Check(zero.State == PreferenceCommit.OwnerApplyState.PublicationRequired && PreferenceWriteLease.IsHeld &&
+                    NoArtifacts(journalPath, paths) && Exactly(paths, changed) && zero.TryPublish(() => { }, out _),
+                    "zero-change work still holds the lease until its own durable acknowledgement");
+                publishedUnits = SharedUnitSettings.Current;
+
+                if (Application.platform != RuntimePlatform.WindowsEditor) return;
+                fence = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!Begin(originalDriver, 1, originalUnits, .2f, false, fence.Task, out var locked, out beginError))
+                    throw new InvalidOperationException(beginError);
+                using (new FileStream(paths[1], FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    fence.SetResult(true);
+                    PollOwnerApply(locked);
+                    trace.Check(locked.State == PreferenceCommit.OwnerApplyState.RecoveryRequired &&
+                        PreferenceWriteLease.IsHeld && File.Exists(journalPath) &&
+                        SharedAudioSettings.MasterVolume == .7f && DrivingPreferences.ReverseTouchShifting,
+                        "real blocked rollback retains the journal, owner lease and applied settings");
+                    trace.Check(!locked.TryRecover(out var error) && !string.IsNullOrEmpty(error) &&
+                        PreferenceWriteLease.IsHeld && File.Exists(journalPath), "failed recovery keeps competing preference writers fenced");
+                }
+                string wrongAudio = Path.Combine(root, leaf, "other-audio.json");
+                WithVerificationPaths(profilePath, wrongAudio, paths[2], () =>
+                {
+                    trace.Check(!locked.TryRecover(out _) && PreferenceWriteLease.IsHeld && File.Exists(journalPath) &&
+                        !File.Exists(wrongAudio), "recovery cannot restore the original journal into a different settings file");
+                });
+                trace.Check(locked.TryRecover(out var recoveryError) && recoveryError == null &&
+                    locked.State == PreferenceCommit.OwnerApplyState.Failed && !PreferenceWriteLease.IsHeld &&
+                    Exactly(paths, changed) && NoArtifacts(journalPath, paths) && ReferenceEquals(SharedUnitSettings.Current, publishedUnits),
+                    "retry after releasing the lock restores exact applied files and frees the process lease");
+
+                var interrupted = NewWork(journalPath, paths, original);
+                using (new FileStream(paths[1], FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    trace.Check(interrupted.Execute().RequiresRecovery, "a prior interrupted operation leaves a recoverable journal");
+                    trace.Check(Begin(originalDriver, 1, originalUnits, .2f, false, null, out var blocked, out var blockedError) &&
+                        !string.IsNullOrEmpty(blockedError) && blocked.State == PreferenceCommit.OwnerApplyState.RecoveryRequired &&
+                        PreferenceWriteLease.IsHeld && !blocked.TryRecover(out _),
+                        "failed preflight recovery retains an owner operation with no new file work");
+                    locked = blocked;
+                }
+                trace.Check(locked.TryRecover(out _) && !PreferenceWriteLease.IsHeld && Exactly(paths, changed),
+                    "settling retained preflight recovery releases the lease without applying the new draft");
+
+                fence = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!Begin(changedDriver, 2, changedUnits, .8f, true, fence.Task, out var single, out beginError))
+                    throw new InvalidOperationException(beginError);
+                using (new FileStream(paths[1], FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    fence.SetResult(true);
+                    PollOwnerApply(single);
+                    trace.Check(single.State == PreferenceCommit.OwnerApplyState.Failed && !PreferenceWriteLease.IsHeld &&
+                        !string.IsNullOrEmpty(single.Error) && !File.Exists(journalPath) && Exactly(paths, changed),
+                        "settled single-file failure releases the lease and preserves its original files");
+                }
+                if (!Begin(changedDriver, 2, changedUnits, .8f, true, null, out var retry, out beginError))
+                    throw new InvalidOperationException(beginError);
+                PollOwnerApply(retry);
+                trace.Check(retry.State == PreferenceCommit.OwnerApplyState.PublicationRequired && !File.Exists(journalPath) &&
+                    retry.TryPublish(() => { }, out _) && !PreferenceWriteLease.IsHeld && SharedAudioSettings.MasterVolume == .8f,
+                    "settled write failure retries with a fresh one-file capture and owner publication");
+            }));
+        }
+
         public static void RunStandalone()
         {
             if (!Application.isBatchMode || EditorApplication.isPlaying)
@@ -731,7 +955,9 @@ namespace DragLab.Runtime
                 CheckAudioEncoding(trace);
                 CheckTypedPublication(trace, folder);
                 CheckPreparedApplyOwnership(trace, folder);
-                trace.Note("scope=PreferenceCommit.FileWork and synchronous owner publication; live worker UI remains an activation gate.");
+                CheckWriterLease(trace);
+                CheckRetainedOwnerApply(trace, folder);
+                trace.Note("scope=preference file work, shared writer lease and retained owner outcome; live worker UI remains an activation gate.");
                 trace.Write();
                 Debug.Log("Preference file work checks passed in " + folder);
             }
