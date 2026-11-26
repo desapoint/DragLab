@@ -263,10 +263,11 @@ namespace DragLab.Domain.Mechanics
                 {
                     if(car.usedHistory==null||car.usedHistory.Count>16||car.usedHistory.Any(n=>string.IsNullOrWhiteSpace(n)||n.Length>160||n.Any(char.IsControl)))return "Invalid owned history.";
                     if(!MechanicsSchema.Finite(car.mileageKm)||car.mileageKm<0)return "Invalid owned mileage.";
-                    if (MassDynamics.ValidateInputs(explicitCatalog.Spec(car.vehicleId),car.tune) != null) return "Invalid owned mass/placement inputs.";
-                    if(car.serviceHardwareVersion!=1||car.fluids==null||car.fluids.Validate(explicitCatalog.Spec(car.vehicleId).fluids)!=null)return "Invalid owned fluids/service migration.";
+                    var vehicleSpec=explicitCatalog.Spec(car.vehicleId);
+                    if (MassDynamics.ValidateInputs(vehicleSpec,car.tune) != null) return "Invalid owned mass/placement inputs.";
+                    if(car.serviceHardwareVersion!=1||car.fluids==null||car.fluids.Validate(vehicleSpec.fluids)!=null)return "Invalid owned fluids/service migration.";
                     if(car.thermalUtcTicks<0||car.thermalUtcTicks>DateTime.MaxValue.Ticks)return "Invalid owned thermal clock.";
-                    if (car.fuel == null || car.fuel.Validate(explicitCatalog.Spec(car.vehicleId).fuel) != null || !car.fuelInitialized || car.massVersion != 1) return "Invalid fuel/mass state.";
+                    if (car.fuel == null || car.fuel.Validate(vehicleSpec.fuel) != null || !car.fuelInitialized || car.massVersion != 1) return "Invalid fuel/mass state.";
                     if (!unique(car.instanceId) || !unique(car.chassisId) || car.installed == null || car.installed.version != MechanicsSchema.Version || car.installed.instanceId != car.instanceId || car.installed.vehicleDefinitionId != car.vehicleId) return "Invalid vehicle/chassis/build identity.";
                     var engine = lookup.FindEngine(car.engineAssemblyId);
                     if (string.IsNullOrEmpty(car.engineAssemblyId)) {
@@ -281,20 +282,22 @@ namespace DragLab.Domain.Mechanics
                         var definition = item == null ? null : explicitCatalog.FindDefinition(item.definitionId);
                         var location = MechanicalCatalog.EngineSlot(category) ? PartLocation.Assembly : PartLocation.Vehicle;
                         string owner = location == PartLocation.Assembly ? car.engineAssemblyId : car.instanceId;
-                        if (item == null || definition == null || definition.category != category || item.location != location || item.ownerId != owner || item.slot != binding.slot || !explicitCatalog.Fits(explicitCatalog.Spec(car.vehicleId), definition)) return "Part parent/fitment does not match its slot.";
+                        if (item == null || definition == null || definition.category != category || item.location != location || item.ownerId != owner || item.slot != binding.slot || !explicitCatalog.Fits(vehicleSpec, definition)) return "Part parent/fitment does not match its slot.";
                     }
                 }
                 foreach (var engine in profile.engines) {
                     if(engine.customName!=null&&(engine.customName.Length>VehicleCollection.NameLimit||engine.customName.Any(char.IsControl)))return "Invalid engine name.";
                     if(!unique(engine.instanceId)||engine.slots==null||engine.tune==null)return "Invalid/duplicate engine assembly.";
                     if(!string.IsNullOrEmpty(engine.parentVehicleId)) { var parent=lookup.FindCar(engine.parentVehicleId);if(parent==null||parent.engineAssemblyId!=engine.instanceId)return "Orphan attached engine assembly."; continue; }
-                    if(engine.fluids==null||engine.fluids.Validate(explicitCatalog.Spec(engine.vehicleDefinitionId).fluids)!=null)return "Invalid stored engine fluids.";
+                    if(engine.fluids==null)return "Invalid stored engine fluids.";
+                    var engineSpec=explicitCatalog.Spec(engine.vehicleDefinitionId);
+                    if(engine.fluids.Validate(engineSpec.fluids)!=null)return "Invalid stored engine fluids.";
                     var slots=new HashSet<string>();
                     foreach(var binding in engine.slots){
                         PartCategory category;
                         if(!Enum.TryParse(binding.slot,out category)||!MechanicalCatalog.EngineSlot(category)||!slots.Add(binding.slot)||!bindings.Add(binding.partInstanceId))return "Invalid/duplicate stored engine slot.";
                         var item=lookup.FindPart(binding.partInstanceId);var d=item==null?null:explicitCatalog.FindDefinition(item.definitionId);
-                        if(d==null||d.category!=category||item.location!=PartLocation.Assembly||item.ownerId!=engine.instanceId||item.slot!=binding.slot||!explicitCatalog.Fits(explicitCatalog.Spec(engine.vehicleDefinitionId),d))return "Invalid stored engine descendant/fitment.";
+                        if(d==null||d.category!=category||item.location!=PartLocation.Assembly||item.ownerId!=engine.instanceId||item.slot!=binding.slot||!explicitCatalog.Fits(engineSpec,d))return "Invalid stored engine descendant/fitment.";
                     }
                 }
                 foreach(var setup in profile.savedSetups)if(SavedSetups.Validate(setup,explicitCatalog)!=null||!unique(setup.id))return "Invalid/duplicate saved setup.";
