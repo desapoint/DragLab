@@ -430,7 +430,8 @@ namespace DragLab.Runtime
 
         internal void QueueNativeNavigation(string route,bool resetMenu=false,PartCategory? shopCategory=null,Action arrived=null)
         {
-            if ((!NativeMenuShell.Supports(route) && route != SettingsReturnRoute) || (screen == route&&!resetMenu) || pendingAction != null) return;
+            bool legacySettingsDestination = screen == "Settings" && (route == "Career" || route == "Driving");
+            if ((!NativeMenuShell.Supports(route) && route != SettingsReturnRoute && !legacySettingsDestination) || (screen == route&&!resetMenu) || pendingAction != null) return;
             pendingAction = () => {
                 if (route == "Settings"&&screen!=route) SettingsReturnRoute = screen;
                 resetGameConfirm = false;

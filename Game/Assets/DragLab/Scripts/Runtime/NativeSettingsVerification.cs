@@ -189,7 +189,41 @@ namespace DragLab.Runtime
             yield return Click(input,"modalClose");
             yield return Click(input,"navGarage");Check(shell.ModalOpen && game.ScreenName=="Settings","Dirty navigation asks Apply/Discard/Stay");
             yield return Click(input,"dialogStay");Check(game.ScreenName=="Settings" && shell.SettingsDirty,"Stay retains draft");
-            yield return Click(input,"applySettings"); yield return Click(input,"dialogApply");
+            yield return Click(input,"applySettings");
+            ProfileStore.Flush();
+            var checkpointWorker=typeof(RaceCheckpointStore).GetField("worker",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+            var priorCheckpoint=checkpointWorker.GetValue(null);
+            var heldApply=new System.Threading.Tasks.TaskCompletionSource<bool>(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+            string[] applyTargets={DrivingPreferences.FilePath,SharedAudioSettings.FilePath,SharedUnitSettings.FilePath};
+            var beforeApplyFiles=Array.ConvertAll(applyTargets,File.ReadAllBytes);
+            int confirmFrame=Time.frameCount;
+            string beforeApplyPhase=FramePacingProbe.OverridePhase;
+            checkpointWorker.SetValue(null,heldApply.Task);
+            FramePacingProbe.OverridePhase="settings/multi-file-held-confirmation";
+            try
+            {
+                yield return Click(input,"dialogApply");
+                Check(shell.ModalOpen&&root.Q<Label>("settingsWriteStatus")!=null&&PreferenceWriteLease.IsReadFenced&&Time.frameCount>confirmFrame,
+                    "Real multi-file Apply returns to advancing owner frames with the confirmation retained");
+                Check(!root.Q("modalClose").enabledInHierarchy&&!root.Q("navGarage").enabledInHierarchy&&
+                    (root.Q("dialogApply")==null||!root.Q("dialogApply").enabledInHierarchy),
+                    "A pending confirmation disables close, navigation and duplicate Apply");
+                yield return Key(input,0x1b);
+                yield return Key(input,0x77);
+                Check(shell.ModalOpen&&shell.Visible&&game.ScreenName=="Settings"&&shell.SettingsDirty&&
+                    JsonUtility.ToJson(game.Profile)==before&&applyTargets.Select(File.ReadAllBytes).Zip(beforeApplyFiles,(actual,prior)=>actual.SequenceEqual(prior)).All(same=>same),
+                    "Escape and F8 keep the exact draft, live profile and files while the worker is held");
+                yield return Capture("settings-apply-pending");
+            }
+            finally
+            {
+                heldApply.TrySetResult(true);
+                checkpointWorker.SetValue(null,priorCheckpoint);
+                FramePacingProbe.OverridePhase=beforeApplyPhase;
+            }
+            FramePacingProbe.OverridePhase="settings/multi-file-publication";
+            try { yield return WaitForSettingsOutcome(()=>!shell.ModalOpen,"Confirmed native Settings closes after durable worker publication"); }
+            finally { FramePacingProbe.OverridePhase=beforeApplyPhase; }
             Check(!shell.ModalOpen && !shell.SettingsDirty && game.settings.shifting==ShiftMode.ManualClutch && game.settings.launch==LaunchMode.Manual,"Confirmed Apply publishes whole driving draft");
             Check(game.settings.wearMode==WearMode.Partial && game.settings.fuelUsage==FuelUsageMode.Reduced && game.Profile.difficulty==2,"Reduced rules and opponent difficulty persist together");
             Check(Mathf.Abs(SharedAudioSettings.MasterVolume-.32f)<.06f && SharedAudioSettings.OpponentVolume==.41f,"Confirmed Apply publishes shared audio gains");
@@ -354,6 +388,86 @@ namespace DragLab.Runtime
             Check(SamePreferences()&&SameProgression(),"Preset probe restores preference and profile files byte for byte");
             Check(originalDraft==null?shell.DraftDriver==null:originalDraft.HasSameValues(shell.DraftDriver),"Preset probe leaves deterministic native draft state");
             yield return PreferenceSuspendChecks();
+            yield return PreferenceConfirmationRecoveryChecks(input);
+        }
+
+        IEnumerator WaitForSettingsOutcome(Func<bool> settled,string label)
+        {
+            float until=Time.realtimeSinceStartup+8f;
+            while(!settled()&&Time.realtimeSinceStartup<until)yield return null;
+            Check(settled(),label);
+        }
+
+        IEnumerator PreferenceConfirmationRecoveryChecks(WindowsKeyboardProbe input)
+        {
+            var owner=game.Profile;
+            var originalDriver=game.settings.Copy();
+            var originalUnits=SharedUnitSettings.Current.Copy();
+            float master=SharedAudioSettings.MasterVolume,opponent=SharedAudioSettings.OpponentVolume;
+            int ai=owner.difficulty;
+            long commit=owner.storageCommit,revision=owner.revision;
+            string database=ProfileStore.FilePath;
+            byte[] prior=File.ReadAllBytes(database);
+            string journal=Path.Combine(Path.GetDirectoryName(database),"settings-commit.json");
+            var speed=originalUnits.speed==SpeedUnit.MilesPerHour?SpeedUnit.KilometresPerHour:SpeedUnit.MilesPerHour;
+            float newMaster=master<.8f?.86f:.47f;
+            yield return Click(input,"tabSound");
+            shell.Root.Q<FloatField>("masterVolumeValue").value=newMaster*100f;
+            yield return Click(input,"tabUnits");
+            yield return Click(input,"speed"+(int)speed);
+            yield return Click(input,"navBusiness");
+            yield return Click(input,"dialogApply");
+            using(var locked=new FileStream(SharedUnitSettings.FilePath,FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                yield return Click(input,"dialogApply");
+                yield return WaitForSettingsOutcome(()=>shell.Root.Q<Label>("settingsError")!=null,"Locked live Apply reports its recoverable error");
+                Check(shell.Root.Q<Button>("dialogApply").Q<Label>().text=="Retry",
+                    "The themed recovery action visibly says Retry");
+                Check(File.Exists(journal)&&PreferenceWriteLease.IsReadFenced&&shell.ModalOpen&&shell.SettingsDirty&&
+                    game.ScreenName=="Settings"&&SharedAudioSettings.MasterVolume==master&&SharedUnitSettings.Current.speed==originalUnits.speed,
+                    "Locked multi-file Apply retains the original caches, draft, journal and navigation destination");
+                yield return Key(input,0x1b);
+                Check(shell.ModalOpen&&PreferenceWriteLease.IsHeld,"Escape preserves the incomplete recovery dialog");
+            }
+            var checkpointField=typeof(RaceCheckpointStore).GetField("worker",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+            var previousCheckpoint=checkpointField.GetValue(null);
+            var checkpoint=new System.Threading.Tasks.TaskCompletionSource<bool>(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+            checkpointField.SetValue(null,checkpoint.Task);
+            try
+            {
+                yield return Click(input,"dialogApply");
+                Check(PreferenceWriteLease.IsHeld&&shell.ModalOpen,"Retry retains the Apply-and-leave dialog while its new file work runs");
+                checkpoint.TrySetResult(true);
+                float deadline=Time.realtimeSinceStartup+8f;
+                while(PreferenceWriteLease.IsHeld&&Time.realtimeSinceStartup<deadline)yield return null;
+                Check(!PreferenceWriteLease.IsHeld,"Retry publishes preferences to the game owner");
+                Check(shell.ModalOpen,"The confirmation still owns navigation for the publication frame");
+                shell.TouchBack();
+                Check(shell.ModalOpen,"Touch Back cannot dismiss the publication frame before the view consumes the result");
+            }
+            finally
+            {
+                checkpoint.TrySetResult(true);
+                checkpointField.SetValue(null,previousCheckpoint);
+            }
+            yield return WaitForSettingsOutcome(()=>game.ScreenName=="Business"&&!shell.ModalOpen,"Explicit Recovery and Apply navigates only after success");
+            Check(!File.Exists(journal)&&!PreferenceWriteLease.IsHeld&&ReferenceEquals(game.Profile,owner)&&owner.storageCommit==commit&&owner.revision==revision&&
+                SharedUnitSettings.Current.speed==speed&&Mathf.Abs(SharedAudioSettings.MasterVolume-newMaster)<.001f&&File.ReadAllBytes(database).SequenceEqual(prior),
+                "Successful retry publishes the confirmed values without changing the progression file or owner");
+            yield return Click(input,"settingsButton");
+            Check(game.ApplyNativeSettings(originalDriver,ai,originalUnits,master,opponent,out var restoreError),
+                "Confirmation recovery probe restores original preferences: "+restoreError);
+
+            yield return Click(input,"tabSound");
+            shell.Root.Q<FloatField>("masterVolumeValue").value=newMaster*100f;
+            Check(shell.GuardLegacyNavigation("Driving"),"Dirty native Settings handle a legacy Driving destination");
+            yield return Click(input,"dialogApply");
+            yield return Click(input,"dialogApply");
+            yield return WaitForSettingsOutcome(()=>game.ScreenName=="Driving"&&!shell.ModalOpen,"Confirmed native settings retain the legacy Driving destination");
+            game.QueueNativeNavigation("Settings");
+            yield return WaitForSettingsOutcome(()=>game.ScreenName=="Settings","Returned from legacy Driving after destination check");
+            Check(game.ApplyNativeSettings(originalDriver,ai,originalUnits,master,opponent,out restoreError),
+                "Legacy destination probe restores original preferences: "+restoreError);
         }
 
         IEnumerator PreferenceSuspendChecks()

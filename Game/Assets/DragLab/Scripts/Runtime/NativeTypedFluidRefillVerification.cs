@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.UIElements;
 using DragLab.Domain;
@@ -17,7 +18,7 @@ namespace DragLab.Runtime
     internal sealed partial class NativeMenuVerification
     {
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
-        [Serializable] sealed class AudioSettingsProof { public float masterVolume; }
+        [Serializable] sealed class AudioSettingsProof { public float masterVolume,opponentVolume; }
 
         PlayerProfile ReloadVerifiedNativeProfile()
         {
@@ -388,6 +389,7 @@ namespace DragLab.Runtime
                 Check(shell.SettingsDirty&&Mathf.Abs(volumeDraft.value-pendingVolumeDraft)<.01f&&
                     game.ManualRefillPending&&game.Profile.cash==cash&&car.fluids.oilLitres==oil,
                     "an unsaved native Settings draft remains editable while the typed refill worker is pending");
+
             }
             finally
             {
@@ -446,7 +448,152 @@ namespace DragLab.Runtime
             game.Profile.driving.shifting=priorShift;
             Check(ProfileStore.TrySavePreferences(game.Profile,out var restoreError),"native verification restores the isolated profile's original driving preference: "+restoreError);
             SharedAudioSettings.SetMasterVolume(originalAppliedMaster,true);
+            yield return TypedFluidRefillMultiFileSettingsOverlap(input,carId);
             FramePacingProbe.OverridePhase=null;
+        }
+
+        IEnumerator TypedFluidRefillMultiFileSettingsOverlap(WindowsKeyboardProbe input,string carId)
+        {
+            var originalDriver=game.settings.Copy();
+            var originalUnits=SharedUnitSettings.Current.Copy();
+            float originalMaster=SharedAudioSettings.MasterVolume;
+            float originalOpponent=SharedAudioSettings.OpponentVolume;
+            float originalEngine=SharedAudioSettings.EngineVolume,originalTires=SharedAudioSettings.TireVolume;
+            float originalCompressor=SharedAudioSettings.CompressorNoise;
+            Check(PersistNativeFluidCapacityFixture(carId,out var fixtureError),
+                "separate multi-file overlap uses a fresh persisted/reloaded oil capacity fixture: "+fixtureError);
+            yield return RefreshTypedOwnedCar(input,carId);
+            yield return TypedRefillMaintenanceClick(input,"maintenanceOil");
+            var slider=shell.Root.Q<Slider>("maintenanceQuantitySlider");
+            slider.value=Mathf.Min(slider.highValue,Mathf.Max(.01f,(float)((slider.highValue-slider.lowValue)*.2f)));
+            yield return new WaitForSecondsRealtime(.1f);
+            var owner=game.Profile;var car=owner.cars.Find(c=>c.instanceId==carId);
+            int cashBefore=owner.cash;double oilBefore=car.fluids.oilLitres;
+            long revisionBefore=owner.revision,commitBefore=owner.storageCommit;
+            byte[] drivingBefore=File.ReadAllBytes(DrivingPreferences.FilePath);
+            byte[] unitsBefore=File.ReadAllBytes(SharedUnitSettings.FilePath);
+            byte[] audioBefore=File.ReadAllBytes(SharedAudioSettings.FilePath);
+            long completionBefore=game.ManualRefillCompletion;
+            var priorFailure=SqliteStateStore.FailureInjection;
+            var refillEntered=new ManualResetEventSlim(false);
+            var refillRelease=new ManualResetEventSlim(false);
+            var refillWorkerDone=new ManualResetEventSlim(false);
+            SqliteStateStore.FailureInjection=label=>
+            {
+                if(label==null||!label.EndsWith(":before-commit",StringComparison.Ordinal))return;
+                refillEntered.Set();
+                try{if(!refillRelease.Wait(TimeSpan.FromSeconds(25)))throw new TimeoutException("Multi-file overlap refill release expired.");}
+                finally{refillWorkerDone.Set();}
+            };
+            TaskCompletionSource<bool> checkpointFence=null;
+            FieldInfo checkpointField=null;
+            object previousCheckpoint=null;
+            var expectedDriver=originalDriver.Copy();expectedDriver.optimalThermals=!originalDriver.optimalThermals;
+            expectedDriver.simulationDifficulty=SimulationDifficulty.Custom;
+            var expectedUnits=originalUnits.Copy();expectedUnits.speed=originalUnits.speed==SpeedUnit.MilesPerHour?SpeedUnit.KilometresPerHour:SpeedUnit.MilesPerHour;
+            float savedMaster=originalMaster<.5f?.58f:.42f;
+            try
+            {
+                FramePacingProbe.OverridePhase="typed-refill/native-settings-multifile-overlap-pending";
+                yield return Click(input,"dialogConfirm");
+                float deadline=Time.realtimeSinceStartup+5;
+                while(!refillEntered.IsSet&&Time.realtimeSinceStartup<deadline)yield return null;
+                Check(refillEntered.IsSet&&game.ManualRefillPending&&owner.revision==revisionBefore&&owner.storageCommit==commitBefore,
+                    "second actual refill is held before SQLite COMMIT with original owner revision and commit");
+                yield return Click(input,"modalClose");
+                yield return Click(input,"settingsButton");
+                yield return Click(input,"tabDifficulty");
+                yield return RevealClick(input,"heatManagement");
+                Check(shell.DraftDriver.HasSameValues(expectedDriver),"heat toggle captures the expected driving change and Custom preset");
+                yield return Click(input,"tabUnits");
+                yield return Click(input,originalUnits.speed==SpeedUnit.MilesPerHour?"speed0":"speed1");
+                yield return Click(input,"tabSound");
+                shell.Root.Q<FloatField>("masterVolumeValue").value=savedMaster*100f;
+                yield return Click(input,"applySettings");
+                Check(shell.ModalOpen,"actual confirmation contains driving, units and audio changes during a second held refill");
+                checkpointField=typeof(RaceCheckpointStore).GetField("worker",BindingFlags.Static|BindingFlags.NonPublic);
+                if(checkpointField==null)throw new InvalidOperationException("Could not capture the actual preference checkpoint worker fence.");
+                previousCheckpoint=checkpointField.GetValue(null);
+                checkpointFence=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                checkpointField.SetValue(null,checkpointFence.Task);
+                yield return Click(input,"dialogApply");
+                deadline=Time.realtimeSinceStartup+8;
+                while((shell.Root.Q<Label>("settingsWriteStatus")==null||string.IsNullOrEmpty(shell.Root.Q<Label>("settingsWriteStatus").text))&&Time.realtimeSinceStartup<deadline)yield return null;
+                var status=shell.Root.Q<Label>("settingsWriteStatus");
+                Check(status!=null&&status.text.Length>0&&game.ManualRefillPending&&ReferenceEquals(game.Profile,owner)&&
+                    owner.revision==revisionBefore&&owner.storageCommit==commitBefore&&
+                    ExactBytesMatch(drivingBefore,File.ReadAllBytes(DrivingPreferences.FilePath))&&
+                    ExactBytesMatch(unitsBefore,File.ReadAllBytes(SharedUnitSettings.FilePath))&&
+                    ExactBytesMatch(audioBefore,File.ReadAllBytes(SharedAudioSettings.FilePath))&&
+                    game.settings.HasSameValues(originalDriver)&&SharedUnitSettings.Current.speed==originalUnits.speed&&
+                    SharedUnitSettings.Current.pressure==originalUnits.pressure&&SharedUnitSettings.Current.torque==originalUnits.torque&&
+                    Math.Abs(SharedAudioSettings.MasterVolume-originalMaster)<.001f&&Math.Abs(SharedAudioSettings.OpponentVolume-originalOpponent)<.001f&&
+                    Math.Abs(SharedAudioSettings.EngineVolume-originalEngine)<.001f&&Math.Abs(SharedAudioSettings.TireVolume-originalTires)<.001f&&
+                    Math.Abs(SharedAudioSettings.CompressorNoise-originalCompressor)<.001f,
+                    "fenced real multi-file GUI worker leaves all preference bytes and applied caches unchanged");
+
+                refillRelease.Set();
+                deadline=Time.realtimeSinceStartup+10;
+                while(game.ManualRefillPending&&Time.realtimeSinceStartup<deadline)yield return null;
+                long refilledRevision=owner.revision,refilledCommit=owner.storageCommit;
+                int refilledCash=owner.cash;double refilledOil=car.fluids.oilLitres;
+                Check(!game.ManualRefillPending&&game.ManualRefillLastSucceeded&&game.ManualRefillCompletion>completionBefore&&
+                    ReferenceEquals(game.Profile,owner)&&refilledRevision>revisionBefore&&refilledCommit>commitBefore&&
+                    refilledCash<cashBefore&&refilledOil>oilBefore,
+                    "held SQLite refill durably advances the same owner's revision, commit, cash and oil before preference publication");
+                Check(shell.Root.Q<Label>("settingsWriteStatus")!=null&&
+                    ExactBytesMatch(drivingBefore,File.ReadAllBytes(DrivingPreferences.FilePath))&&
+                    ExactBytesMatch(unitsBefore,File.ReadAllBytes(SharedUnitSettings.FilePath))&&
+                    ExactBytesMatch(audioBefore,File.ReadAllBytes(SharedAudioSettings.FilePath))&&
+                    game.settings.HasSameValues(originalDriver)&&SharedUnitSettings.Current.speed==originalUnits.speed&&
+                    SharedUnitSettings.Current.pressure==originalUnits.pressure&&SharedUnitSettings.Current.torque==originalUnits.torque&&
+                    Math.Abs(SharedAudioSettings.MasterVolume-originalMaster)<.001f&&Math.Abs(SharedAudioSettings.OpponentVolume-originalOpponent)<.001f&&
+                    Math.Abs(SharedAudioSettings.EngineVolume-originalEngine)<.001f&&Math.Abs(SharedAudioSettings.TireVolume-originalTires)<.001f&&
+                    Math.Abs(SharedAudioSettings.CompressorNoise-originalCompressor)<.001f,
+                    "refill commit and publication leave the actual held Settings worker unapplied");
+
+                checkpointFence.TrySetResult(true);
+                deadline=Time.realtimeSinceStartup+10;
+                while(shell.ModalOpen&&Time.realtimeSinceStartup<deadline)yield return null;
+                SharedUnitSettings.Reload();SharedAudioSettings.Reload();
+                var savedDriving=JsonUtility.FromJson<DrivingPreferences.Data>(File.ReadAllText(DrivingPreferences.FilePath,Encoding.UTF8));
+                var savedUnits=JsonUtility.FromJson<UnitPreferences>(File.ReadAllText(SharedUnitSettings.FilePath,Encoding.UTF8));
+                var savedAudio=JsonUtility.FromJson<AudioSettingsProof>(File.ReadAllText(SharedAudioSettings.FilePath,Encoding.UTF8));
+                Check(!shell.ModalOpen&&ReferenceEquals(game.Profile,owner)&&owner.revision==refilledRevision&&owner.storageCommit==refilledCommit&&
+                    owner.cash==refilledCash&&car.fluids.oilLitres==refilledOil&&
+                    !ExactBytesMatch(drivingBefore,File.ReadAllBytes(DrivingPreferences.FilePath))&&
+                    !ExactBytesMatch(unitsBefore,File.ReadAllBytes(SharedUnitSettings.FilePath))&&
+                    !ExactBytesMatch(audioBefore,File.ReadAllBytes(SharedAudioSettings.FilePath))&&
+                    savedDriving!=null&&savedDriving.driving.HasSameValues(expectedDriver)&&savedUnits!=null&&
+                    savedUnits.speed==expectedUnits.speed&&savedUnits.pressure==expectedUnits.pressure&&savedUnits.torque==expectedUnits.torque&&
+                    savedAudio!=null&&Math.Abs(savedAudio.masterVolume-savedMaster)<.001f&&Math.Abs(savedAudio.opponentVolume-originalOpponent)<.001f&&
+                    game.settings.HasSameValues(expectedDriver)&&SharedUnitSettings.Current.speed==expectedUnits.speed&&
+                    SharedUnitSettings.Current.pressure==expectedUnits.pressure&&SharedUnitSettings.Current.torque==expectedUnits.torque&&
+                    Math.Abs(SharedAudioSettings.MasterVolume-savedMaster)<.001f&&
+                    Math.Abs(SharedAudioSettings.OpponentVolume-originalOpponent)<.001f&&
+                    Math.Abs(SharedAudioSettings.EngineVolume-originalEngine)<.001f&&Math.Abs(SharedAudioSettings.TireVolume-originalTires)<.001f&&
+                    Math.Abs(SharedAudioSettings.CompressorNoise-originalCompressor)<.001f,
+                    "released three-file Apply durably saves its confirmed fields while preserving the exact refill result and commit");
+            }
+            finally
+            {
+                refillRelease.Set();
+                checkpointFence?.TrySetResult(true);
+                if(checkpointField!=null)checkpointField.SetValue(null,previousCheckpoint);
+                SqliteStateStore.FailureInjection=priorFailure;
+            }
+            float workerDeadline=Time.realtimeSinceStartup+8;
+            while(!refillWorkerDone.IsSet&&Time.realtimeSinceStartup<workerDeadline)yield return null;
+            Check(refillWorkerDone.IsSet,"second held SQLite worker leaves its commit fence before fixture cleanup");
+            refillEntered.Dispose();refillRelease.Dispose();refillWorkerDone.Dispose();
+            float preferenceDeadline=Time.realtimeSinceStartup+8;
+            while(PreferenceWriteLease.IsHeld&&Time.realtimeSinceStartup<preferenceDeadline)yield return null;
+            Check(!PreferenceWriteLease.IsHeld,"combined Settings worker releases its captured preference lease after settlement");
+            game.Profile.driving=originalDriver.Copy();game.settings=game.Profile.driving;
+            SharedUnitSettings.Set(originalUnits.speed,originalUnits.pressure,originalUnits.torque);
+            SharedAudioSettings.SetMasterVolume(originalMaster,true);
+            SharedAudioSettings.SetOpponentVolume(originalOpponent,true);
+            Check(ProfileStore.TrySavePreferences(game.Profile,out var restoreError),"separate overlap fixture restores its scoped driving preference: "+restoreError);
         }
 
         static bool ExactBytesMatch(byte[] left,byte[] right)

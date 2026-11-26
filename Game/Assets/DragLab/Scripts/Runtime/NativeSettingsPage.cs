@@ -26,6 +26,15 @@ namespace DragLab.Runtime
         readonly List<RacingSurface> dialogSurfaces = new List<RacingSurface>();
         Action dismissDialog;
         string dialogRoute;
+        PrototypeGame.NativeSettingsWrite settingsWrite;
+        string settingsWriteDestination;
+        DriverSettings settingsWriteDriver;
+        UnitPreferences settingsWriteUnits;
+        int settingsWriteAi;
+        float settingsWriteMaster, settingsWriteOpponent, settingsWriteCompressor, settingsWriteEngine, settingsWriteTires;
+        bool settingsWriteReverse;
+        PreferenceCommit.OwnerApplyState? settingsWriteRenderedState;
+        string settingsWriteRenderedError;
         VisualElement returnFocus;
         internal bool ModalOpen => root != null && !root.Q("modalLayer").ClassListContains("hidden");
         internal bool EditingText
@@ -50,7 +59,7 @@ namespace DragLab.Runtime
             foreach (string id in new[] { "revertSettings", "cancelSettings", "applySettings" })
                 AddSurface(root.Q(id), id == "applySettings" ? RacingSurface.Kind.Action : RacingSurface.Kind.SecondaryAction);
             root.Q<Button>("revertSettings").clicked += () => { ReadApplied(); UpdateControls(); };
-            root.Q<Button>("cancelSettings").clicked += () => { ReadApplied(); game.QueueNativeNavigation(game.SettingsReturnRoute); };
+            root.Q<Button>("cancelSettings").clicked += () => { if (SettingsWriteHeld) return; ReadApplied(); game.QueueNativeNavigation(game.SettingsReturnRoute); };
             root.Q<Button>("applySettings").clicked += () => ConfirmApply(null);
             root.Q<Button>("modalClose").clicked += CloseDialog;
             for (int i = 0; i < categories.Length; i++)
@@ -71,12 +80,82 @@ namespace DragLab.Runtime
         }
         void SyncSettingsEntry(string route)
         {
+            SyncSettingsWrite();
+            if (SettingsWriteHeld && route != "Settings") return;
             if (ModalOpen && route != dialogRoute) CloseDialog();
             if (route != "Settings") { draftDriver = null; return; }
             if (draftDriver == null) { ReadApplied(); UpdateControls(); }
-            if (Time.realtimeSinceStartup < nextPreferenceCheck) return;
+            if (SettingsWriteHeld || Time.realtimeSinceStartup < nextPreferenceCheck) return;
             nextPreferenceCheck = Time.realtimeSinceStartup + .25f;
             ReconcileApplied();
+        }
+        bool SettingsWriteHeld => settingsWrite != null;
+        void SyncSettingsWrite()
+        {
+            if (settingsWrite == null) return;
+            var state = settingsWrite.State;
+            if (state == PreferenceCommit.OwnerApplyState.Succeeded)
+            { CompleteSettingsWrite(); return; }
+            if (state == PreferenceCommit.OwnerApplyState.Failed)
+            {
+                var error = settingsWrite.Error;
+                settingsWrite = null;
+                RenderSettingsWriteFailure(string.IsNullOrEmpty(error) ? "Settings could not be saved." : error);
+                return;
+            }
+            if (ModalOpen && dialogRoute == "Settings" && (settingsWriteRenderedState != state || settingsWriteRenderedError != settingsWrite.Error)) RenderSettingsWritePending(state);
+        }
+        void CompleteSettingsWrite()
+        {
+            var destination = settingsWriteDestination;
+            settingsWrite = null;
+            if (ModalOpen) CloseDialog();
+            ReadApplied(); UpdateControls();
+            settingsWriteDestination = null;
+            if (destination != null) game.QueueNativeNavigation(destination, true);
+        }
+        void RenderSettingsWritePending(PreferenceCommit.OwnerApplyState state)
+        {
+            var content = root.Q<ScrollView>("modalContent");
+            var status = content.Q<Label>("settingsWriteStatus");
+            if (status == null) { status = new Label { name = "settingsWriteStatus" }; content.Insert(0, status); }
+            status.text = state switch
+            {
+                PreferenceCommit.OwnerApplyState.Writing => "Saving settings…",
+                PreferenceCommit.OwnerApplyState.PublicationRequired => "Settings were saved. Retry to finish applying them.",
+                _ => "Settings need recovery before they can be applied."
+            };
+            if (state == PreferenceCommit.OwnerApplyState.Writing) content.Q<Label>("settingsError")?.RemoveFromHierarchy();
+            if (state == PreferenceCommit.OwnerApplyState.RecoveryRequired || state == PreferenceCommit.OwnerApplyState.PublicationRequired)
+            {
+                var error = content.Q<Label>("settingsError");
+                if (error == null) { error = new Label { name = "settingsError" }; content.Insert(1, error); }
+                error.text = string.IsNullOrEmpty(settingsWrite.Error) ? "Retry to continue applying the confirmed settings." : settingsWrite.Error;
+            }
+            var actions = root.Q("modalActions");
+            foreach (var button in actions.Children()) button.SetEnabled(false);
+            var retry = actions.Q<Button>("dialogApply");
+            if (retry != null)
+            {
+                var canRetry = state == PreferenceCommit.OwnerApplyState.RecoveryRequired || state == PreferenceCommit.OwnerApplyState.PublicationRequired;
+                retry.Q<Label>().text = canRetry ? "Retry" : "Apply";
+                retry.SetEnabled(canRetry);
+            }
+            root.Q<Button>("modalClose").SetEnabled(false);
+            settingsWriteRenderedState = state;
+            settingsWriteRenderedError = settingsWrite.Error;
+        }
+        void RenderSettingsWriteFailure(string error)
+        {
+            var content = root.Q<ScrollView>("modalContent");
+            content.Q<Label>("settingsWriteStatus")?.RemoveFromHierarchy();
+            content.Q<Label>("settingsError")?.RemoveFromHierarchy();
+            content.Insert(0, new Label(error) { name = "settingsError" });
+            var retry = root.Q("modalActions").Q<Button>("dialogApply");
+            var cancel = root.Q("modalActions").Q<Button>("dialogCancel");
+            if (retry != null) { retry.Q<Label>().text = "Apply"; retry.SetEnabled(true); }
+            if (cancel != null) cancel.SetEnabled(true);
+            root.Q<Button>("modalClose").SetEnabled(true);
         }
         void ReconcileApplied()
         {
@@ -122,6 +201,7 @@ namespace DragLab.Runtime
         { for (int i = 0; i < pages.Count; i++) pages[i].EnableInClassList("hidden", i != category); }
         void Navigate(string route)
         {
+            if (SettingsWriteHeld) return;
             if (ModalOpen) return;
             if (game.ScreenName == "Settings" && route != "Settings" && SettingsDirty)
             {
@@ -135,6 +215,7 @@ namespace DragLab.Runtime
         }
         internal bool GuardLegacyNavigation(string route)
         {
+            if (SettingsWriteHeld) { InterfaceComparison.SetReplacement("Settings", true); return true; }
             if (game.ScreenName != "Settings" || route == "Settings" || !SettingsDirty) return false;
             InterfaceComparison.SetReplacement("Settings", true); Navigate(route); return true;
         }
@@ -170,13 +251,45 @@ namespace DragLab.Runtime
             if (!SettingsDirty || conflicted) return;
             string summary = string.Join("\n", Changes());
             OpenDialog("Apply settings?", summary, new[] { new DialogAction("Cancel", CloseDialog), new DialogAction("Apply", () => {
+                if (settingsWrite != null) { RetrySettingsWrite(); return; }
                 ReconcileApplied();
                 if (conflicted) { CloseDialog(); UpdateControls(); return; }
                 if (summary != string.Join("\n", Changes())) { CloseDialog(); ConfirmApply(destination); return; }
-                if (!game.ApplyNativeSettings(draftDriver, draftAi, draftUnits, draftMaster, draftOpponent, out var error, draftReverseTouchShifting,compressorNoise:draftCompressorNoise,engineVolume:draftEngine,tireVolume:draftTires))
-                { root.Q<ScrollView>("modalContent").Add(new Label(error) { name = "settingsError" }); return; }
-                CloseDialog(); ReadApplied(); UpdateControls(); if (destination != null) game.QueueNativeNavigation(destination,true);
-            }, true) });
+                settingsWriteDestination = destination;
+                settingsWriteDriver = draftDriver.Copy(); settingsWriteUnits = draftUnits.Copy(); settingsWriteAi = draftAi;
+                settingsWriteMaster = draftMaster; settingsWriteOpponent = draftOpponent; settingsWriteCompressor = draftCompressorNoise;
+                settingsWriteEngine = draftEngine; settingsWriteTires = draftTires; settingsWriteReverse = draftReverseTouchShifting;
+                BeginConfirmedSettingsWrite();
+            }, true, "dialogApply") });
+        }
+        void BeginConfirmedSettingsWrite()
+        {
+            settingsWriteRenderedState = null; settingsWriteRenderedError = null;
+            if (!game.TryBeginNativeSettingsWrite(settingsWriteDriver, settingsWriteAi, settingsWriteUnits, settingsWriteMaster, settingsWriteOpponent, out settingsWrite, out var error, settingsWriteReverse, settingsWriteCompressor, settingsWriteEngine, settingsWriteTires))
+            { settingsWrite = null; RenderSettingsWriteFailure(error); return; }
+            if (settingsWrite.State == PreferenceCommit.OwnerApplyState.Failed)
+            { var failure = settingsWrite.Error; settingsWrite = null; RenderSettingsWriteFailure(failure); return; }
+            if (settingsWrite.State == PreferenceCommit.OwnerApplyState.Succeeded) { CompleteSettingsWrite(); return; }
+            RenderSettingsWritePending(settingsWrite.State);
+        }
+        void RetrySettingsWrite()
+        {
+            if (settingsWrite == null) return;
+            if (!game.TryRetryNativeSettingsWrite(out var error))
+            {
+                var content = root.Q<ScrollView>("modalContent");
+                var label = content.Q<Label>("settingsError");
+                if (label == null) { label = new Label { name = "settingsError" }; content.Insert(1, label); }
+                label.text = string.IsNullOrEmpty(error) ? settingsWrite.Error : error;
+                settingsWriteRenderedState = settingsWrite.State;
+                settingsWriteRenderedError = settingsWrite.Error;
+                return;
+            }
+            if (settingsWrite.State == PreferenceCommit.OwnerApplyState.Succeeded) { CompleteSettingsWrite(); return; }
+            // A successful recovery releases the lease. The confirmed draft starts
+            // again only because the player explicitly selected Retry.
+            if (settingsWrite.State == PreferenceCommit.OwnerApplyState.Failed)
+            { settingsWrite = null; BeginConfirmedSettingsWrite(); }
         }
         sealed class DialogAction
         {
@@ -190,6 +303,7 @@ namespace DragLab.Runtime
             dismissDialog = dismiss;
             dialogRoute = game.ScreenName;
             root.Q<Label>("modalTitle").text = title;
+            root.Q<Button>("modalClose").SetEnabled(true);
             foreach (var surface in dialogSurfaces) surfaces.Remove(surface); dialogSurfaces.Clear();
             var content = root.Q<ScrollView>("modalContent"); content.Clear(); content.scrollOffset = Vector2.zero; content.horizontalScrollerVisibility = ScrollerVisibility.Hidden; if (!string.IsNullOrEmpty(text)) content.Add(new Label(text)); populate?.Invoke(content);
             var buttons = root.Q("modalActions");
@@ -207,12 +321,17 @@ namespace DragLab.Runtime
         }
         void CloseDialog()
         {
+            if (SettingsWriteHeld) return;
             root.Q("partPurchaseReview")?.RemoveFromHierarchy();
             ClearPartCartSwitches();
             var cancel = dismissDialog; dismissDialog = null; cancel?.Invoke();
+            settingsWriteDestination = null;
+            settingsWriteDriver = null;
+            settingsWriteUnits = null;
             root.Q("modalLayer").AddToClassList("hidden");
             dialogRoute = null; root.Q(className:"workspace").SetEnabled(true);
             foreach (string id in new[] { "navBar", "settingsTabs", "settingsBody", "settingsActions" }) root.Q(id).SetEnabled(true);
+            root.Q<Button>("modalClose").SetEnabled(true);
             UpdateControls(); if(!NativeMobile.Touch)returnFocus?.Focus();
         }
         VisualElement Row(int page, string id, string label, string help = null)

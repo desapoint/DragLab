@@ -25,7 +25,7 @@ namespace DragLab.Infrastructure
             public void Dispose() { if (active) timingTicks = previous; }
         }
 
-        readonly struct TimingScope : IDisposable
+        internal readonly struct TimingScope : IDisposable
         {
             readonly long[] ticks;
             readonly int phase;
@@ -44,6 +44,7 @@ namespace DragLab.Infrastructure
         }
 
         internal static TimingAttachment AttachTiming(long[] ticks) => new TimingAttachment(ticks);
+        internal static TimingScope MeasureOwnerApply() => Measure(WorkPhase.Total);
         static TimingScope Measure(WorkPhase phase) => new TimingScope(phase);
 
         [Serializable] sealed class Entry { public bool exists; public string text; }
@@ -73,6 +74,8 @@ namespace DragLab.Infrastructure
                     Original = Existed ? File.ReadAllText(path, Encoding.UTF8) : null;
                 }
             }
+
+            internal int ChangedFileCount => changedCount;
 
             readonly string journalPath;
             readonly FileEntry[] files;
@@ -408,9 +411,16 @@ namespace DragLab.Infrastructure
                     }
 
                     pending.prepared = prepared;
-                    var input = new WorkerInput(prepared.Work, checkpointFence);
                     lease.FenceReaders();
-                    pending.worker = Task.Run(input.Execute);
+                    bool checkpointReadyOnOwner = checkpointFence == null || checkpointFence.Status == TaskStatus.RanToCompletion;
+                    if (prepared.Work.ChangedFileCount <= 1 && checkpointReadyOnOwner)
+                    {
+                        // Single-file replacement and no-op settlement are bounded owner
+                        // work when no checkpoint writer must be awaited. Multi-file
+                        // journal transactions always stay off the UI thread.
+                        pending.worker = Task.FromResult(prepared.Work.Execute());
+                    }
+                    else pending.worker = Task.Run(new WorkerInput(prepared.Work, checkpointFence).Execute);
                     operation = pending;
                     return true;
                 }

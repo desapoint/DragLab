@@ -34,8 +34,6 @@ namespace DragLab.Runtime
             }
             internal bool TryPublish(PrototypeGame game, out string error)
             {
-                if (!game.IsCurrentNativeSettingsOwner(owner))
-                { error = "The selected Settings owner changed."; return false; }
                 return operation.TryPublish(() => game.PublishNativeSettings(owner, driver, ai), out error);
             }
             internal bool TryRecover(out string error) => operation.TryRecover(out error);
@@ -81,6 +79,8 @@ namespace DragLab.Runtime
             float master, float opponent, out NativeSettingsWrite write, out string error,
             bool? reverseTouchShifting=null, float? compressorNoise=null, float? engineVolume=null, float? tireVolume=null)
         {
+            using var timing = FramePacingProbe.MeasureNativeSettingsApply();
+            using var ownerTiming = PreferenceCommit.MeasureOwnerApply();
             write = null;
             error = null;
             if (screen != "Settings" || pendingAction != null) { error = "Settings are no longer open."; return false; }
@@ -96,6 +96,12 @@ namespace DragLab.Runtime
 
             write = new NativeSettingsWrite(owner, capturedDriver, ai, operation);
             nativeSettingsWrite = write;
+            // Owner execution for a zero/one-file change may already be complete.
+            // Settle it here so legacy one-control saves still close on the click.
+            if (write.PollAndNeedsPublication())
+                TryPublishNativeSettingsWrite(write, out _);
+            else if (write.State == PreferenceCommit.OwnerApplyState.Failed)
+                nativeSettingsWrite = null;
             return true;
         }
 
@@ -108,6 +114,8 @@ namespace DragLab.Runtime
             if (write == null) return;
             if (write.PollAndNeedsPublication())
             {
+                using var timing = FramePacingProbe.MeasureNativeSettingsApply();
+                using var ownerTiming = PreferenceCommit.MeasureOwnerApply();
                 TryPublishNativeSettingsWrite(write, out _);
                 return;
             }
@@ -151,8 +159,6 @@ namespace DragLab.Runtime
             if (published) nativeSettingsWrite = null;
             return published;
         }
-
-        bool IsCurrentNativeSettingsOwner(PlayerProfile owner) => ReferenceEquals(profile, owner);
 
         void PublishNativeSettings(PlayerProfile owner, DriverSettings driver, int ai)
         {
