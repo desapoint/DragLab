@@ -10,6 +10,12 @@ This is the execution/agent breakdown of [ARCHITECTURE_PERFORMANCE_PLAN.md](ARCH
 
 Implementation proceeds **one checkpoint at a time** through the authorized backlog. Parallel agent work is limited to disjoint subtasks inside that checkpoint. Each checkpoint ends with checks, a runnable build where appropriate, a local commit, measurements and a ledger update. A Luna-high reviewer must approve technical correctness before advancing; fix and re-review any blockers. The user authorized the full sequence, including review of schema proposals before their implementation, without a further per-step permission pause. User visual/device acceptance and technical completion remain separate.
 
+## Pre-release save compatibility
+
+**User decision, 2026-11-26.** Backward compatibility for earlier pre-release progression saves is outside the refactor. An incompatible update may start fresh progression through the normal reset and new-game initialization. Preserve compatible preferences in their separate files. Compatible saves still retain their progression. This decision supersedes earlier legacy-import and cross-version preservation requirements in this plan, the architecture plan and the storage proposal. Completed reports remain historical evidence.
+
+Maintain versioned schema creation, supported-format backups, transactional updates and current-format recovery across failure, suspension and restart. Fence writes across reset generations and recognize incompatible and future schemas safely. Verify fresh creation, compatible reopen, incompatible reset, rollback and crash recovery for the supported format. Older JSON profile imports, older SQLite conversion and old-format journal replay require no further compatibility work or release gates. Retain or retire existing bridges in their ordered cleanup checkpoints. The desktop F8 interface remains in scope for current-format saves.
+
 ## Current evidence — distinguish progress from remaining work
 
 Code inspected on local `main` after `25b1bd8`; preserve unrelated local report changes and attachments. No checkout, merge, push or worktree is part of this planning request.
@@ -78,7 +84,7 @@ Start with one preparation lane plus the storage writer; select actual worker li
 
 ## Database evolution
 
-Keep authored content in project assets and settings in their separate recoverable file. Preserve schema, build, content and physics/replay version distinctions. Prefer direct deltas against existing tables first; normalize another hot family only when its actual projection/query cost justifies a migration.
+Keep authored content in project assets and settings in their separate recoverable file. Preserve schema, build, content and physics/replay version distinctions. Prefer direct deltas against existing tables first. Normalize another hot family when its projection or query cost justifies the change.
 
 | Record family | Intended authoritative representation |
 | --- | --- |
@@ -87,9 +93,9 @@ Keep authored content in project assets and settings in their separate recoverab
 | Stock / discovery / reservations | Seed/epoch, canonical product, delivered/free/held units and exact source/expiry; preserve used listings and new-supply behavior independently |
 | Balances / progression / receipts | Transactional deltas plus idempotent operation receipts and exact-once race/business outcomes |
 | Fluids / wear / checkpoints | Quantities and cumulative history, run ID/tick, monotonic resource advance; no healing during normalization or late publication |
-| Cold history / flexible player-state records | Typed records/columns with explicit versions. Existing JSON is converted through versioned migration; retain JSON only at explicit legacy/external boundaries, not for runtime manipulation. |
+| Cold history / flexible player-state records | Typed records and columns with explicit versions. Bootstrap new state in the supported schema and remove the active JSON projection. Keep JSON for the documented file boundaries. |
 
-New migrations append immutable versioned scripts, create recoverable backups, convert/validate transactionally and refuse future schemas safely. Include legacy import, reset floors, corrupt-primary recovery and missing-content policy. Never replace player data with authored defaults, invent removed OEM parts, change IDs or clear faults to pass validation.
+Schema changes keep versioned initialization scripts, validate transactions and refuse unknown future schemas safely. Include reset floors, supported-format corrupt-primary recovery and missing-content policy. An explicit incompatible reset initializes defaults. Ordinary validation preserves component IDs and faults and never fabricates missing OEM parts.
 
 ## Planned Luna-medium team
 
@@ -129,9 +135,9 @@ Each row is a reviewable increment. Rows with several command families are a bac
 | **S08 / AP10** | One maintenance action through existing cart/stock planner | Start S08a Replace broken, then S08b Replace under X%. L1 planner adapter; L3 selection/member/threshold tests; L2 audits complete delta. | Common slider retained; stable drag layout; correct partial-stock express counts/fees and exact selected members. Preserve removed faults/wear; one logical transaction. |
 | **S09 / AP11** | Inventory/workshop, one named command per suffix | S09a move; b individual member install/swap; c rebuild; d prepared-engine swap; e sale. L1 one command; L2 needed delta support; L3 topology/rollback/real-flow tests. | Exclusive locations/ownership, matching rules, exact member positions, engine fluids and histories; sale quote authority and recovery guards retained. No new normalization or fabricated missing parts. |
 | **S10 / AP12** | Remaining commands one at a time | Tune Apply, setup load, vehicle purchase, vehicle sale, race entry, business claim/expansion, reset each get their own suffix and owner manifest. | Existing confirmations, quote staleness, funds/resources, saved preferences and exact-once progression remain. Reset must fence/drain/cancel old generations safely. |
-| **S11 / AP13–14** | Schema review first, then at most one approved hot record family per migration | L2 schema/query-plan/migration proposal; L1 domain mapping; L3 independent import/recovery fixtures. **Separate review gate before migration implementation.** | Measured need, canonical field authority, indexes/constraints, compatibility and rollback policy. Versioned fixtures, backup/reset/future-schema tests. No wholesale default-content migration. |
+| **S11 / AP13–14** | Schema review first, then at most one approved hot record family per change | L2 schema/query-plan proposal; L1 domain mapping; L3 independent bootstrap and recovery fixtures. **Separate review gate before schema implementation.** | Measured need, canonical authority, indexes, constraints and rollback policy. Verify fresh creation, supported-format backup and recovery, incompatible reset and future-schema refusal. |
 | **S12 / AP15** | Coordinate existing race checkpoints/settlement and deterministic market preparation with command writer | L1 monotonic state merge; L2 writer ordering/checkpoint retirement; L3 race/finish/forced-kill contention tests. Keep live race ownership unchanged. | Correct winner/timing, once-only reward and three-race market epoch; later shutdown wear/fuel survive; no stock reroll, UI/other-car teleport or audio starvation. Early quit before rival finish remains valid. |
-| **S13 / AP16** | Remove only converted legacy bridges and duplicate normalization/caches | Assign each obsolete path to one owner; independent L3 review. Coordinator verifies all callers before removal. | No obsolete caller, dual write or new fallback silently reintroduces full cloning. Keep load/import/migration full validation and independent golden references. |
+| **S13 / AP16** | Remove converted legacy bridges and duplicate normalization/caches | Assign each obsolete path to one owner. The coordinator verifies all callers before removal and L3 reviews independently. | No obsolete caller, dual write or fallback reintroduces full cloning. Keep full validation of supported loads and independent golden references. |
 | **S14 / AP17** | Whole-system soak, scaled memory/performance comparison and final builds | L1 state/leak audit; L2 durability/recovery audit; L3 packaged input/frame/audio tests, run interactively one at a time. Coordinator releases builds. | Windows and Android, actual phone when available, exact workload parity, crash/restart and long-session evidence. Explicit remaining limits and user review. |
 
 ### S06 execution checkpoints and remaining gate
@@ -153,7 +159,7 @@ Provisional goals to validate against devices: ordinary main-thread capture/publ
 Required correctness matrix:
 
 - Exact legacy/new output parity for successful commands and rejection parity for invalid/stale quotes; expected semantic changes require separate authorization.
-- Current schema, each supported migration/import, missing/corrupt primary+backup, future-schema refusal, reset-generation fences and restart at each transaction stage.
+- Fresh schema creation, compatible reopen, missing or corrupt current primary and backup, incompatible reset, future-schema refusal, reset-generation fences and restart at each transaction stage.
 - Injected SQL/write/flush failure, writer contention, duplicate operation IDs, cancellation, view closure, process death before/after COMMIT and publication failure reconciliation.
 - Partial stock, active holds, express fees, seeded used/new markets, discovery and full-set/member quantities remain exact. New-supply rules never leak into used generation.
 - Mixed tires/pistons/etc, proper component fault types, exact condition/fluids and cumulative resource history; no heal or double ownership.
