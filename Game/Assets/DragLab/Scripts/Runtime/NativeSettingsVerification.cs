@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.IO;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.UIElements;
 using DragLab.Domain;
@@ -261,6 +262,97 @@ namespace DragLab.Runtime
             var prior=RenderTexture.active;RenderTexture.active=target;var image=new Texture2D(3840,2160,TextureFormat.RGB24,false);
             image.ReadPixels(new Rect(0,0,3840,2160),0,0);image.Apply();File.WriteAllBytes(Path.Combine(folder,"settings-populated-4k.png"),image.EncodeToPNG());
             RenderTexture.active=prior;shell.Panel.targetTexture=null;target.Release();Destroy(target);Destroy(image);
+
+            // Exercise the real legacy preset while a process-wide preference owner fences readers.
+            // Keep this after the established captures so the probe cannot perturb their inputs.
+            var originalReplacement=InterfaceComparison.IsReplacement("Settings");
+            var originalDriver=game.settings.Copy();
+            var originalDraft=shell.DraftDriver?.Copy();
+            var targetPreset=originalDriver.simulationDifficulty==SimulationDifficulty.Arcade?SimulationDifficulty.Balanced:SimulationDifficulty.Arcade;
+            string targetPresetKey=targetPreset.ToString();
+            string[] preferencePaths={DrivingPreferences.FilePath,SharedAudioSettings.FilePath,SharedUnitSettings.FilePath};
+            var preferenceBytes=Array.ConvertAll(preferencePaths,File.ReadAllBytes);
+            string profilePath=ProfileStore.FilePath;
+            byte[] profileBytes=File.ReadAllBytes(profilePath);
+            string profileJson=JsonUtility.ToJson(game.Profile);
+            long profileCommit=game.Profile.storageCommit;
+            bool SameProgression()=>game.Profile.storageCommit==profileCommit&&File.ReadAllBytes(profilePath).SequenceEqual(profileBytes);
+            bool SamePreferences()
+            {
+                for(int i=0;i<preferencePaths.Length;i++)
+                    if(!File.ReadAllBytes(preferencePaths[i]).SequenceEqual(preferenceBytes[i]))return false;
+                return true;
+            }
+            var gameType=typeof(PrototypeGame);
+            var dirtyField=gameType.GetField("drivingPreferencesDirty",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+            var delayField=gameType.GetField("saveDelay",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+            bool dirtyBefore=(bool)dirtyField.GetValue(game);float delayBefore=(float)delayField.GetValue(game);
+            string restoreError=null;
+            try
+            {
+                InterfaceComparison.SetReplacement("Settings",false);shell.Refresh();
+                yield return new WaitForSecondsRealtime(.2f);
+                Check(game.ScreenName=="Settings"&&!shell.Visible,"Legacy Settings is active for the held-writer preset probe");
+                Check(PreferenceWriteLease.TryAcquire(out var preferenceOwner),"Acquire settings owner for a real legacy preset click");
+                if(preferenceOwner!=null)
+                {
+                    try
+                    {
+                        preferenceOwner.FenceReaders();
+                        dirtyField.SetValue(game,true);
+                        delayField.SetValue(game,.5f);
+                        Rect preset;
+                        Check(SimulationSettingsView.presetRects.TryGetValue(targetPresetKey,out preset)&&preset.height>0&&preset.center.y<Screen.height,"Legacy distinct simulation preset has a real visible click target: "+targetPresetKey);
+                        if(preset.height>0&&preset.center.y<Screen.height)
+                        {
+                            input.MouseButtonAt((int)preset.center.x,(int)preset.center.y,true);yield return new WaitForSecondsRealtime(.06f);
+                            input.MouseButtonAt((int)preset.center.x,(int)preset.center.y,false);yield return new WaitForSecondsRealtime(.12f);
+                        }
+                        Check(game.settings.HasSameValues(originalDriver)&&game.settings.simulationDifficulty==originalDriver.simulationDifficulty,"Held legacy preset click cannot mutate live driving values or preset phase");
+                        Check(originalDraft==null?shell.DraftDriver==null:originalDraft.HasSameValues(shell.DraftDriver),"Held legacy preset click preserves the native Settings draft");
+                        Check((bool)dirtyField.GetValue(game)&&((float)delayField.GetValue(game)).Equals(.5f),"Held legacy autosave keeps its pending delay and dirty flag across frames");
+                        Check(SamePreferences()&&SameProgression(),"Held legacy edit leaves preference and progression files byte-identical");
+                    }
+                    finally
+                    {
+                        dirtyField.SetValue(game,dirtyBefore);
+                        delayField.SetValue(game,delayBefore);
+                        preferenceOwner.Release();
+                    }
+                }
+
+                Check(SimulationSettingsView.presetRects.TryGetValue(targetPresetKey,out var releasedPreset)&&releasedPreset.height>0&&releasedPreset.center.y<Screen.height,
+                    "The same legacy simulation preset remains visible after release");
+                if(releasedPreset.height>0&&releasedPreset.center.y<Screen.height)
+                {
+                    var expected=originalDriver.Copy();expected.ApplySimulationPreset(targetPreset);
+                    string expectedFile=DrivingPreferences.Encode(expected,game.Profile.difficulty);
+                    input.MouseButtonAt((int)releasedPreset.center.x,(int)releasedPreset.center.y,true);yield return new WaitForSecondsRealtime(.06f);
+                    input.MouseButtonAt((int)releasedPreset.center.x,(int)releasedPreset.center.y,false);
+                    float presetDeadline=Time.realtimeSinceStartup+3f;
+                    do { yield return new WaitForEndOfFrame(); }
+                    while((!game.settings.HasSameValues(expected)||(float)delayField.GetValue(game)>0)&&Time.realtimeSinceStartup<presetDeadline);
+                    Check(game.settings.HasSameValues(expected),"Released real legacy preset click applies the typed "+targetPresetKey+" settings");
+                    Check(!(bool)dirtyField.GetValue(game)&&(float)delayField.GetValue(game)==0&&
+                        File.ReadAllText(preferencePaths[0],System.Text.Encoding.UTF8)==expectedFile&&SameProgression(),
+                        "Released legacy simulation edit saves driving preferences with no progression write");
+                }
+            }
+            finally
+            {
+                foreach(var field in typeof(DriverSettings).GetFields())field.SetValue(game.settings,field.GetValue(originalDriver));
+                // Maintain the selected profile's existing shared DriverSettings identity.
+                game.Profile.driving=game.settings;
+                if(!File.ReadAllBytes(preferencePaths[0]).SequenceEqual(preferenceBytes[0]))
+                    ProfileStore.TrySavePreferences(game.Profile,out restoreError);
+                dirtyField.SetValue(game,dirtyBefore);delayField.SetValue(game,delayBefore);
+                InterfaceComparison.SetReplacement("Settings",originalReplacement);shell.Refresh();
+            }
+            yield return new WaitForSecondsRealtime(.35f);
+            Check(restoreError==null,"Legacy preset probe restores driving preferences through the separate save path: "+restoreError);
+            Check(game.settings.HasSameValues(originalDriver)&&game.Profile.driving==game.settings&&JsonUtility.ToJson(game.Profile)==profileJson,"Preset probe restores live driving and profile state");
+            Check(SamePreferences()&&SameProgression(),"Preset probe restores preference and profile files byte for byte");
+            Check(originalDraft==null?shell.DraftDriver==null:originalDraft.HasSameValues(shell.DraftDriver),"Preset probe leaves deterministic native draft state");
         }
 #endif
     }

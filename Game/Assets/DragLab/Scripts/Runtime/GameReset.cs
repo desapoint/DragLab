@@ -24,12 +24,27 @@ namespace DragLab.Runtime
         }
         void SettingsGUI()
         {
-            AudioSettingsView.Draw(Audio);
-            GUILayout.Space(16);
-            ResetSettingsGUI();
-            GUILayout.Space(12);
-            if (SimulationSettingsView.Draw(settings)) saveDelay = .5f;
-            GUILayout.Space(12); UnitSettingsView.Draw();
+            bool previousEnabled = GUI.enabled;
+            bool preferenceWriteHeld = PreferenceWriteLease.IsHeld;
+            try
+            {
+                GUI.enabled = previousEnabled && !preferenceWriteHeld;
+                AudioSettingsView.Draw(Audio);
+                GUILayout.Space(16);
+                ResetSettingsGUI();
+                GUILayout.Space(12);
+                DriverSettings displayedSettings = preferenceWriteHeld ? settings.Copy() : settings;
+                if (SimulationSettingsView.Draw(displayedSettings) && !preferenceWriteHeld)
+                {
+                    drivingPreferencesDirty = true;
+                    saveDelay = .5f;
+                }
+                GUILayout.Space(12); UnitSettingsView.Draw();
+            }
+            finally
+            {
+                GUI.enabled = previousEnabled;
+            }
         }
         void ResetSettingsGUI()
         {
@@ -54,6 +69,8 @@ namespace DragLab.Runtime
         }
         internal bool CommitGameReset(long expectedRevision)
         {
+            if (PreferenceWriteLease.IsHeld)
+            { notice = PreferenceWriteLease.BusyMessage; return false; }
             if(BlockForManualRefill())return false;
             if (screen != "Settings" || !resetGameConfirm || profile.revision != expectedRevision)
             { resetGameConfirm = false; notice = "Reset cancelled; reopen Settings and try again."; return false; }

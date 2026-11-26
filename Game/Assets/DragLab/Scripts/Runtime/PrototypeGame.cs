@@ -268,7 +268,14 @@ namespace DragLab.Runtime
             }
             if(profile.vehicleStock!=null&&screen!="Race"&&Time.realtimeSinceStartup>.25f&&!Input.GetMouseButton(0)&&!Input.GetMouseButton(1)&&GUIUtility.hotControl==0){string key=profile.vehicleStock.seed+"/"+profile.vehicleStock.generation+"/"+profile.firstPurchasePending;if(key!=marketWarmKey){marketWarmKey=key;marketWarm=VehicleListings.WarmNext(profile).GetEnumerator();}if(marketWarm!=null&&!marketWarm.MoveNext())marketWarm=null;}
             if (pendingAction != null) { var action = pendingAction; pendingAction = null; action(); }
-            if (saveDelay > 0 && (!ManualRefillBlocksMutation || drivingPreferencesDirty) && GUIUtility.hotControl == 0 && !Input.GetMouseButton(0) && !Input.GetMouseButton(1)) { if(drivingPreferencesDirty){if(!ProfileStore.TrySavePreferences(profile,out var error))notice="Settings save failed: "+error;drivingPreferencesDirty=false;}else ProfileStore.Save(profile);saveDelay=0; }
+            if (saveDelay > 0 && !PreferenceWriteLease.IsHeld && (!ManualRefillBlocksMutation || drivingPreferencesDirty) &&
+                GUIUtility.hotControl == 0 && !Input.GetMouseButton(0) && !Input.GetMouseButton(1))
+            {
+                if (drivingPreferencesDirty && !ProfileStore.TrySavePreferences(profile, out var error))
+                    notice = "Settings save failed: " + error;
+                drivingPreferencesDirty = false;
+                saveDelay = 0;
+            }
             if (screen == "Garage" && !(nativeMenu != null && (nativeMenu.ModalOpen || nativeMenu.OwnedDetailsOpen || nativeMenu.DealerPageOpen || nativeMenu.EditingText)) && Input.GetKeyDown(KeyCode.P)) StartPractice();
             if(NativeMobile.Touch&&screen!="Race"&&Input.GetKeyDown(KeyCode.Escape))nativeMenu?.TouchBack();
             if (screen != "Race" || race == null) return;
@@ -579,27 +586,48 @@ namespace DragLab.Runtime
         }
         void DifficultyGUI()
         {
-            float old = difficulty;
-            difficulty = GUILayout.SelectionGrid((int)difficulty, new[] { "Easy AI", "Normal AI", "Hard AI" }, 3);
-            if (old != difficulty) { profile.difficulty = (int)difficulty;drivingPreferencesDirty=true;saveDelay = .5f; }
+            bool enabled = GUI.enabled;
+            bool canEdit = !PreferenceWriteLease.IsHeld;
+            int choice;
+            try
+            {
+                GUI.enabled = enabled && canEdit;
+                choice = GUILayout.SelectionGrid((int)difficulty, new[] { "Easy AI", "Normal AI", "Hard AI" }, 3);
+            }
+            finally { GUI.enabled = enabled; }
+            if (canEdit && choice != difficulty)
+            {
+                profile.difficulty = choice;
+                difficulty = choice;
+                drivingPreferencesDirty = true;
+                saveDelay = .5f;
+            }
             GUILayout.Label("Difficulty changes AI reaction time. Both cars use identical physics.");
         }
         void DrivingGUI()
         {
-            var before = settings.Copy();
+            bool canEdit = !PreferenceWriteLease.IsHeld;
+            var before = canEdit ? settings.Copy() : null;
+            var controls = canEdit ? settings : settings.Copy();
             GUILayout.Label("DRIVING ASSISTS", heading);
-            GUILayout.BeginHorizontal();
-            foreach (DrivingPreset preset in Enum.GetValues(typeof(DrivingPreset)))
-                if (GUILayout.Button(preset == DrivingPreset.Automatic ? "Drive automatically" : preset == DrivingPreset.Sequential ? "Shift myself" : "Full manual")) settings.ApplyPreset(preset);
-            GUILayout.EndHorizontal();
-            GUILayout.Label("Presets change launch, shifting, throttle, traction and rev matching. Other preferences remain yours.");
-            settings.shifting = (ShiftMode)GUILayout.SelectionGrid((int)settings.shifting, new[] { "Automatic shifts", "Shift myself", "Manual clutch" }, 3);
-            GUILayout.Label("Shift myself controls E/Q with clutch assistance. Install sequential manual hardware in Parts for faster selection.");
-            settings.launch = (LaunchMode)GUILayout.SelectionGrid((int)settings.launch, new[] { "Auto launch", "Assisted launch", "Manual launch" }, 3);
-            settings.throttleAssist = GUILayout.Toggle(settings.throttleAssist, "Automatic throttle after launch");
-            SimulationSettingsView.Draw(settings);
-            settings.shutdownBrakeAssist = GUILayout.Toggle(settings.shutdownBrakeAssist, "Automatic braking in shutdown lane after finish");
-            Slider("Digital clutch release time (seconds)", ref settings.clutchReleaseSeconds, .02f, .6f, "F2");
+            bool enabled = GUI.enabled;
+            try
+            {
+                GUI.enabled = enabled && canEdit;
+                GUILayout.BeginHorizontal();
+                foreach (DrivingPreset preset in Enum.GetValues(typeof(DrivingPreset)))
+                    if (GUILayout.Button(preset == DrivingPreset.Automatic ? "Drive automatically" : preset == DrivingPreset.Sequential ? "Shift myself" : "Full manual")) controls.ApplyPreset(preset);
+                GUILayout.EndHorizontal();
+                GUILayout.Label("Presets change launch, shifting, throttle, traction and rev matching. Other preferences remain yours.");
+                controls.shifting = (ShiftMode)GUILayout.SelectionGrid((int)controls.shifting, new[] { "Automatic shifts", "Shift myself", "Manual clutch" }, 3);
+                GUILayout.Label("Shift myself controls E/Q with clutch assistance. Install sequential manual hardware in Parts for faster selection.");
+                controls.launch = (LaunchMode)GUILayout.SelectionGrid((int)controls.launch, new[] { "Auto launch", "Assisted launch", "Manual launch" }, 3);
+                controls.throttleAssist = GUILayout.Toggle(controls.throttleAssist, "Automatic throttle after launch");
+                SimulationSettingsView.Draw(controls);
+                controls.shutdownBrakeAssist = GUILayout.Toggle(controls.shutdownBrakeAssist, "Automatic braking in shutdown lane after finish");
+                Slider("Digital clutch release time (seconds)", ref controls.clutchReleaseSeconds, .02f, .6f, "F2");
+            }
+            finally { GUI.enabled = enabled; }
             GUILayout.Label("Sound level: " + SharedAudioSettings.MasterVolume.ToString("P0") + " / change it on Settings.");
             GUILayout.Label("Staging: neutral, brakes held. Hold W/Space to rev freely; no clutch needed.");
             GUILayout.Label("Auto launch reacts in 0.18 s. E engages first for assisted/manual after green (Enter also works).");
@@ -608,7 +636,7 @@ namespace DragLab.Runtime
             GUILayout.Label("Manual clutch shifting: keep W/Space held, hold Left Shift, E/Q to change gear, then release Shift. Disable rev match assist and blip gas for downshifts.");
             GUILayout.Label("Touch/mouse pedals: hold middle/right for full input; slide left for partial pressure. Different fingers can hold each pedal. S applies brakes during a run and after finish.");
             GUILayout.Label("Hardware determines clutch / converter / DCT / CVT behavior and downshift protection. Manual clutch can stall; clutch in + Enter restarts. Shared mechanical wear/failure persists on owned parts.");
-            if (!settings.HasSameValues(before)){drivingPreferencesDirty=true;saveDelay=.5f;}
+            if (canEdit && !settings.HasSameValues(before)) { drivingPreferencesDirty = true; saveDelay = .5f; }
         }
 
         void RaceGUI(float width, float height, bool nativeGauges = false)
