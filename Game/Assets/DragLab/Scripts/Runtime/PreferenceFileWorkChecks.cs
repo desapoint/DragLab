@@ -1,0 +1,476 @@
+#if UNITY_EDITOR
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using DragLab.Infrastructure;
+using UnityEditor;
+using UnityEngine;
+using Stopwatch = System.Diagnostics.Stopwatch;
+
+namespace DragLab.Runtime
+{
+    /// <summary>Isolated Editor checks for the staged settings-file transaction.</summary>
+    public static class PreferenceFileWorkChecks
+    {
+        const string ReportFlag = "-draglabL1DQueryReportFolder";
+        static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
+
+        sealed class Trace
+        {
+            readonly string path;
+            readonly StringBuilder text = new StringBuilder();
+            int count;
+
+            internal Trace(string reportPath)
+            {
+                path = reportPath;
+                text.AppendLine("S06 preference file work; isolated authored files only; no player save or Unity scene.");
+            }
+
+            internal void Check(bool condition, string label)
+            {
+                text.AppendLine((condition ? "PASS: " : "FAIL: ") + label);
+                if (!condition)
+                {
+                    throw new InvalidOperationException(label);
+                }
+                count++;
+            }
+
+            internal void Note(string value) => text.AppendLine(value);
+
+            internal void Write(bool passed = true)
+            {
+                text.AppendLine("RESULT " + (passed ? "PASS" : "FAIL") + " count=" + count);
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, text.ToString(), Utf8NoBom);
+            }
+        }
+
+        static FieldInfo RequiredStaticField(Type type, string name, BindingFlags flags)
+            => type.GetField(name, flags) ?? throw new MissingFieldException(type.FullName, name);
+
+        static void WithVerificationPaths(string profilePath, string audioPath, string unitPath, Action action)
+        {
+            var profile = RequiredStaticField(typeof(ProfileStore), "verificationPath", BindingFlags.Static | BindingFlags.NonPublic);
+            var audio = RequiredStaticField(typeof(SharedAudioSettings), "VerificationPath", BindingFlags.Static | BindingFlags.Public);
+            var units = RequiredStaticField(typeof(SharedUnitSettings), "VerificationPath", BindingFlags.Static | BindingFlags.Public);
+            var controlsPath = RequiredStaticField(typeof(DrivingPreferences), "controlsPath", BindingFlags.Static | BindingFlags.NonPublic);
+            var reverseTouch = RequiredStaticField(typeof(DrivingPreferences), "reverseTouchShifting", BindingFlags.Static | BindingFlags.NonPublic);
+            object oldProfile = profile.GetValue(null), oldAudio = audio.GetValue(null), oldUnits = units.GetValue(null);
+            object oldControlsPath = controlsPath.GetValue(null), oldReverseTouch = reverseTouch.GetValue(null);
+            try
+            {
+                profile.SetValue(null, profilePath);
+                audio.SetValue(null, audioPath);
+                units.SetValue(null, unitPath);
+                action();
+            }
+            finally
+            {
+                profile.SetValue(null, oldProfile);
+                audio.SetValue(null, oldAudio);
+                units.SetValue(null, oldUnits);
+                controlsPath.SetValue(null, oldControlsPath);
+                reverseTouch.SetValue(null, oldReverseTouch);
+            }
+        }
+
+        static string ReportFolder()
+        {
+            var args = Environment.GetCommandLineArgs();
+            for (int i = 0; i + 1 < args.Length; i++)
+                if (string.Equals(args[i], ReportFlag, StringComparison.Ordinal))
+                {
+                    if (string.IsNullOrWhiteSpace(args[i + 1])) break;
+                    return Path.GetFullPath(args[i + 1]);
+                }
+            throw new InvalidOperationException("Pass an isolated report folder with " + ReportFlag + ".");
+        }
+
+        static string RunFolder(string reportFolder)
+        {
+            string folder = Path.Combine(reportFolder, "preference-file-work-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            return folder;
+        }
+
+        static void Put(string path, string value)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, value, Utf8NoBom);
+        }
+
+        static bool ExactUtf8(string path, string expected)
+            => File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(Utf8NoBom.GetBytes(expected));
+
+        static bool NoArtifacts(string journalPath, params string[] paths)
+            => !File.Exists(journalPath) && !File.Exists(journalPath + ".preferences.tmp") &&
+                paths.All(path => !File.Exists(path + ".preferences.tmp"));
+
+        static PreferenceCommit.FileWork NewWork(string journal, string[] paths, string[] outputs)
+            => PreferenceCommit.CaptureFileWork(journal, paths, outputs);
+
+        static PreferenceCommit.FileWorkResult Execute(PreferenceCommit.FileWork work,
+            Action<PreferenceCommit.WorkPhase, int> hook = null)
+            => hook == null ? work.Execute() : work.ExecuteForChecks(hook);
+
+        static void CheckZeroAndSingles(Trace trace, string root)
+        {
+            string journal = Path.Combine(root, "zero", "settings-commit.json");
+            string[] zeroPaths = ThreePaths(root, "zero");
+            string[] zeroValues = { "original-driving", "original-audio", "original-units" };
+            SeedThree(zeroPaths, zeroValues);
+            var zeroCalls = new List<string>();
+            var noChange = Execute(NewWork(journal, (string[])zeroPaths.Clone(), (string[])zeroValues.Clone()),
+                (phase, index) => zeroCalls.Add(phase + ":" + index));
+            trace.Check(noChange.Succeeded && !noChange.RequiresRecovery && Exactly(zeroPaths, zeroValues) &&
+                NoArtifacts(journal, zeroPaths) && zeroCalls.Count == 0,
+                "zero changes do not write, create a journal, invoke a stage, or leave temporary files");
+
+            string existingJournal = Path.Combine(root, "single-existing", "settings-commit.json");
+            string[] existingPaths = ThreePaths(root, "single-existing");
+            string[] existingValues = { "old-existing", "same-audio", "same-units" };
+            string[] existingOutputs = { "new-existing", "same-audio", "same-units" };
+            SeedThree(existingPaths, existingValues);
+            var replaceCalls = new List<string>();
+            var replace = Execute(NewWork(existingJournal, existingPaths, existingOutputs),
+                (phase, index) => replaceCalls.Add(phase + ":" + index));
+            trace.Check(replace.Succeeded && !replace.RequiresRecovery && Exactly(existingPaths, existingOutputs) &&
+                NoArtifacts(existingJournal, existingPaths) && string.Join("|", replaceCalls) == "WriteSettings:0",
+                "single existing target is replaced without a journal and writes only its changed index");
+
+            string missingJournal = Path.Combine(root, "single-missing", "settings-commit.json");
+            string[] missingPaths = ThreePaths(root, "single-missing");
+            string[] missingOutputs = { "same-driving", "new-missing", "same-units" };
+            Put(missingPaths[0], missingOutputs[0]);
+            Put(missingPaths[2], missingOutputs[2]);
+            var moveCalls = new List<string>();
+            var move = Execute(NewWork(missingJournal, missingPaths, missingOutputs),
+                (phase, index) => moveCalls.Add(phase + ":" + index));
+            trace.Check(move.Succeeded && !move.RequiresRecovery && Exactly(missingPaths, missingOutputs) &&
+                NoArtifacts(missingJournal, missingPaths) && string.Join("|", moveCalls) == "WriteSettings:1",
+                "single missing target is moved without a journal and writes only its changed index");
+        }
+
+        static string[] ThreePaths(string root, string leaf)
+            => new[] { "driving-settings", "audio", "units" }.Select(name => Path.Combine(root, leaf, name + ".json")).ToArray();
+
+        static string[] OldValues(string leaf)
+            => new[] { leaf + "-old-driving\n", leaf + "-old-audio\n", leaf + "-old-units\n" };
+
+        static string[] NewValues(string leaf)
+            => new[] { leaf + "-new-driving\n", leaf + "-new-audio\n", leaf + "-new-units\n" };
+
+        static string[] RecoveryValues(string leaf, bool old)
+        {
+            var values = old ? OldValues(leaf) : NewValues(leaf);
+            values[0] = JsonUtility.ToJson(new DrivingPreferences.Data
+            {
+                driving = new DragLab.Domain.DriverSettings
+                {
+                    shifting = old ? DragLab.Domain.ShiftMode.Automatic : DragLab.Domain.ShiftMode.ManualClutch
+                },
+                difficulty = old ? 1 : 2
+            });
+            return values;
+        }
+
+        static void SeedThree(string[] paths, string[] values)
+        {
+            for (int i = 0; i < paths.Length; i++) Put(paths[i], values[i]);
+        }
+
+        static bool Exactly(string[] paths, string[] expected)
+            => paths.Length == expected.Length && paths.Select((path, index) => ExactUtf8(path, expected[index])).All(value => value);
+
+        static void CheckCopiesAndOrderedCommit(Trace trace, string root)
+        {
+            string journal = Path.Combine(root, "copy", "settings-commit.json");
+            string[] paths = ThreePaths(root, "copy");
+            string[] oldValues = OldValues("copy");
+            string[] newValues = NewValues("copy");
+            SeedThree(paths, oldValues);
+            string[] capturedPaths = (string[])paths.Clone();
+            string[] capturedOutputs = (string[])newValues.Clone();
+            var work = NewWork(journal, capturedPaths, capturedOutputs);
+            capturedPaths[0] = Path.Combine(root, "mutated", "wrong.json");
+            capturedOutputs[0] = "mutated-output";
+            string[] order = Array.Empty<string>();
+            var result = Execute(work, (phase, index) =>
+            {
+                string token = phase == PreferenceCommit.WorkPhase.WriteSettings ? "WriteSettings:" + index : phase.ToString();
+                order = order.Concat(new[] { token }).ToArray();
+            });
+            string expectedOrder = "PrepareJournal|WriteSettings:0|WriteSettings:1|WriteSettings:2|CommitJournal|Cleanup";
+            trace.Check(result.Succeeded && !result.RequiresRecovery && Exactly(paths, newValues) &&
+                !File.Exists(Path.Combine(root, "mutated", "wrong.json")),
+                "captured paths and outputs are detached from caller arrays and all three outputs publish");
+            trace.Check(string.Join("|", order) == expectedOrder,
+                "multi-file operation preserves prepared journal, ordered writes, commit marker and cleanup");
+            trace.Check(NoArtifacts(journal, paths), "successful multi-file commit retires journal and temporary files");
+        }
+
+        static void CheckHeldManagedHandoff(Trace trace, string root)
+        {
+            const string leaf = "held-managed-worker";
+            string journal = Path.Combine(root, leaf, "settings-commit.json");
+            string[] paths = ThreePaths(root, leaf);
+            string[] oldValues = OldValues(leaf), newValues = NewValues(leaf);
+            SeedThree(paths, oldValues);
+            var captureTimer = Stopwatch.StartNew();
+            var work = NewWork(journal, paths, newValues);
+            captureTimer.Stop();
+            using var entered = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            Task<(PreferenceCommit.FileWorkResult Result, double WorkerMs)> task = Task.Run(() =>
+            {
+                entered.Set();
+                release.Wait();
+                var workerTimer = Stopwatch.StartNew();
+                var result = work.Execute();
+                workerTimer.Stop();
+                return (result, workerTimer.Elapsed.TotalMilliseconds);
+            });
+            (PreferenceCommit.FileWorkResult Result, double WorkerMs) completed = default;
+            try
+            {
+                bool started = entered.Wait(TimeSpan.FromSeconds(5));
+                trace.Check(started && !task.IsCompleted && Exactly(paths, oldValues) &&
+                    !File.Exists(journal), "held managed worker remains incomplete without changing files before release");
+            }
+            finally
+            {
+                release.Set();
+                completed = task.GetAwaiter().GetResult();
+            }
+            trace.Check(completed.Result.Succeeded && !completed.Result.RequiresRecovery && Exactly(paths, newValues) &&
+                NoArtifacts(journal, paths), "released managed worker completes the immutable file handoff");
+            trace.Note("TIMING held-managed-handoff capture_ms=" + captureTimer.Elapsed.TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture) +
+                " worker_execute_ms=" + completed.WorkerMs.ToString("F3", CultureInfo.InvariantCulture) +
+                " artificial_hold_excluded=true scheduler_and_completion_latency=not_measured");
+        }
+
+        static void CheckInjectedFailures(Trace trace, string root)
+        {
+            foreach (var injection in new[]
+            {
+                (Phase: PreferenceCommit.WorkPhase.PrepareJournal, Index: -1, Name: "before prepared journal"),
+                (Phase: PreferenceCommit.WorkPhase.WriteSettings, Index: 0, Name: "before first target"),
+                (Phase: PreferenceCommit.WorkPhase.WriteSettings, Index: 1, Name: "before second target"),
+                (Phase: PreferenceCommit.WorkPhase.WriteSettings, Index: 2, Name: "before third target"),
+                (Phase: PreferenceCommit.WorkPhase.CommitJournal, Index: -1, Name: "before commit marker")
+            })
+            {
+                string leaf = "failure-" + injection.Index + "-" + injection.Phase;
+                string journal = Path.Combine(root, leaf, "settings-commit.json");
+                string[] paths = ThreePaths(root, leaf);
+                string[] oldValues = OldValues(leaf);
+                SeedThree(paths, oldValues);
+                string[] newValues = NewValues(leaf);
+                bool sawPartialDurableState = false;
+                var result = Execute(NewWork(journal, paths, newValues), (phase, index) =>
+                {
+                    if (phase == PreferenceCommit.WorkPhase.WriteSettings && index == 1)
+                        sawPartialDurableState = File.Exists(journal) && ExactUtf8(paths[0], newValues[0]) &&
+                            ExactUtf8(paths[1], oldValues[1]) && ExactUtf8(paths[2], oldValues[2]);
+                    if (phase == injection.Phase && index == injection.Index)
+                        throw new IOException("injected " + injection.Name);
+                });
+                trace.Check(!result.Succeeded && !result.RequiresRecovery && !string.IsNullOrWhiteSpace(result.Error) && Exactly(paths, oldValues) &&
+                    NoArtifacts(journal, paths), "failure " + injection.Name + " rolls back exact originals and removes the journal");
+                if (injection.Phase == PreferenceCommit.WorkPhase.WriteSettings && injection.Index == 1)
+                    trace.Check(sawPartialDurableState, "second-target boundary observes prepared journal and only the first durable target changed");
+            }
+
+            string missingLeaf = "failure-missing-origin";
+            string missingJournal = Path.Combine(root, missingLeaf, "settings-commit.json");
+            string[] missingPaths = ThreePaths(root, missingLeaf);
+            string[] missingOriginals = OldValues(missingLeaf);
+            Put(missingPaths[0], missingOriginals[0]);
+            Put(missingPaths[1], missingOriginals[1]);
+            var missingResult = Execute(NewWork(missingJournal, missingPaths, NewValues(missingLeaf)), (phase, index) =>
+            {
+                if (phase == PreferenceCommit.WorkPhase.CommitJournal)
+                    throw new IOException("injected marker failure for absent origin");
+            });
+            trace.Check(!missingResult.Succeeded && !missingResult.RequiresRecovery &&
+                ExactUtf8(missingPaths[0], missingOriginals[0]) && ExactUtf8(missingPaths[1], missingOriginals[1]) &&
+                !File.Exists(missingPaths[2]) &&
+                NoArtifacts(missingJournal, missingPaths), "rollback deletes a target that did not exist in the captured origin");
+        }
+
+        static void CheckRecoveryAndCleanup(Trace trace, string root)
+        {
+            string profilePath = Path.Combine(root, "recovery", "save-slot-1.sqlite3");
+            string profileDirectory = Path.GetDirectoryName(profilePath);
+            Directory.CreateDirectory(profileDirectory);
+            string journalPath = Path.Combine(profileDirectory, "settings-commit.json");
+            string[] paths = new[]
+            {
+                Path.Combine(profileDirectory, "driving-settings.json"),
+                Path.Combine(root, "recovery", "audio-settings.json"),
+                Path.Combine(root, "recovery", "unit-settings.json")
+            };
+
+            WithVerificationPaths(profilePath, paths[1], paths[2], () =>
+            {
+                string leaf = "recovery-three";
+                string[] oldValues = RecoveryValues(leaf, true), newValues = RecoveryValues(leaf, false);
+                SeedThree(paths, oldValues);
+                var failed = Execute(NewWork(journalPath, paths, newValues), (phase, index) =>
+                {
+                    if (phase == PreferenceCommit.WorkPhase.WriteSettings && index == 1)
+                        throw new IOException("injected target failure");
+                    if (phase == PreferenceCommit.WorkPhase.Rollback)
+                        throw new IOException("injected rollback failure");
+                });
+                trace.Check(!failed.Succeeded && failed.RequiresRecovery && File.Exists(journalPath),
+                    "failed rollback retains the uncommitted journal and reports recovery required");
+                if (!PreferenceCommit.Recover(out var recoveryError) || recoveryError != null)
+                    throw new InvalidOperationException("Owner-thread recovery failed: " + recoveryError);
+                trace.Check(Exactly(paths, oldValues) && !File.Exists(journalPath),
+                    "existing owner-thread recovery restores exact three-file origins after rollback failure");
+
+                string cleanupLeaf = "cleanup-committed";
+                oldValues = RecoveryValues(cleanupLeaf, true); newValues = RecoveryValues(cleanupLeaf, false);
+                SeedThree(paths, oldValues);
+                bool committedMarkerObserved = false;
+                FileStream cleanupLock = null;
+                PreferenceCommit.FileWorkResult committed;
+                try
+                {
+                    committed = Execute(NewWork(journalPath, paths, newValues), (phase, index) =>
+                    {
+                        if (phase != PreferenceCommit.WorkPhase.Cleanup) return;
+                        var marker = JsonUtility.FromJson<LegacyJournal>(File.ReadAllText(journalPath, Encoding.UTF8));
+                        committedMarkerObserved = marker != null && marker.committed;
+                        if (Application.platform == RuntimePlatform.WindowsEditor)
+                            cleanupLock = new FileStream(journalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        else throw new IOException("injected cleanup failure");
+                    });
+                }
+                finally { cleanupLock?.Dispose(); }
+                trace.Check(committed.Succeeded && !committed.RequiresRecovery && File.Exists(journalPath) && Exactly(paths, newValues),
+                    "cleanup failure after the commit marker remains a successful committed result");
+                trace.Check(committedMarkerObserved &&
+                    (Application.platform != RuntimePlatform.WindowsEditor || cleanupLock != null),
+                    Application.platform == RuntimePlatform.WindowsEditor
+                        ? "real journal FileShare.Read blocks cleanup after the committed marker"
+                        : "committed marker is present before injected cleanup failure");
+                if (!PreferenceCommit.Recover(out recoveryError) || recoveryError != null)
+                    throw new InvalidOperationException("Committed cleanup recovery failed: " + recoveryError);
+                trace.Check(!File.Exists(journalPath) && Exactly(paths, newValues),
+                    "recovery of a committed journal removes it without undoing outputs");
+            });
+        }
+
+        [Serializable]
+        sealed class LegacyEntry
+        {
+            public bool exists;
+            public string text;
+        }
+
+        [Serializable]
+        sealed class LegacyJournal
+        {
+            public bool committed;
+            public LegacyEntry[] entries;
+        }
+
+        static void CheckLegacyFourEntryRecovery(Trace trace, string root)
+        {
+            string profilePath = Path.Combine(root, "legacy-four", "save-slot-1.sqlite3");
+            string directory = Path.GetDirectoryName(profilePath);
+            Directory.CreateDirectory(directory);
+            string legacy = Path.Combine(directory, "profile-v1.json");
+            string backup = legacy + ".bak";
+            string audio = Path.Combine(root, "legacy-four", "audio-settings.json");
+            string units = Path.Combine(root, "legacy-four", "unit-settings.json");
+            string[] paths = { legacy, backup, audio, units };
+            string[] before = { "legacy-profile-original", "", "legacy-audio-original", "legacy-units-original" };
+            string[] after = { "legacy-profile-replaced", "legacy-backup-created", "legacy-audio-replaced", "legacy-units-replaced" };
+            for (int i = 0; i < paths.Length; i++) Put(paths[i], after[i]);
+            var entries = paths.Select((path, index) => new LegacyEntry
+            {
+                exists = index != 1,
+                text = index == 1 ? null : before[index]
+            }).ToArray();
+            string journal = Path.Combine(directory, "settings-commit.json");
+            Put(journal, JsonUtility.ToJson(new LegacyJournal { committed = false, entries = entries }));
+
+            WithVerificationPaths(profilePath, audio, units, () =>
+            {
+                if (!PreferenceCommit.Recover(out var error) || error != null)
+                    throw new InvalidOperationException("Legacy four-entry recovery failed: " + error);
+                trace.Check(ExactUtf8(legacy, before[0]) && !File.Exists(backup) &&
+                    ExactUtf8(audio, before[2]) && ExactUtf8(units, before[3]) &&
+                    !File.Exists(journal), "historical four-entry recovery restores legacy profile/backup/audio/units mapping");
+            });
+        }
+
+        static void CheckActualWindowsLock(Trace trace, string root)
+        {
+            if (Application.platform != RuntimePlatform.WindowsEditor)
+            {
+                trace.Note("SKIP: Windows FileShare.Read replacement semantics are only checked on Windows Editor.");
+                return;
+            }
+            string leaf = "actual-lock";
+            string journal = Path.Combine(root, leaf, "settings-commit.json");
+            string[] paths = ThreePaths(root, leaf);
+            string[] oldValues = RecoveryValues(leaf, true);
+            SeedThree(paths, oldValues);
+            PreferenceCommit.FileWorkResult result;
+            using (new FileStream(paths[0], FileMode.Open, FileAccess.Read, FileShare.Read))
+                result = Execute(NewWork(journal, paths, RecoveryValues(leaf, false)));
+            trace.Check(!result.Succeeded && result.RequiresRecovery && File.Exists(journal),
+                "real FileShare.Read lock preserves the prepared journal when rollback cannot replace the locked target");
+
+            string profilePath = Path.Combine(root, leaf, "save-slot-1.sqlite3");
+            WithVerificationPaths(profilePath, paths[1], paths[2], () =>
+            {
+                if (!PreferenceCommit.Recover(out var error) || error != null)
+                    throw new InvalidOperationException("Locked-file recovery failed: " + error);
+                trace.Check(Exactly(paths, oldValues) && NoArtifacts(journal, paths),
+                    "real lock release followed by existing recovery restores exact files");
+            });
+        }
+
+        public static void RunStandalone()
+        {
+            if (!Application.isBatchMode || EditorApplication.isPlaying)
+                throw new InvalidOperationException("Preference file work checks require an explicit Editor batch invocation outside Play Mode.");
+            string folder = RunFolder(ReportFolder());
+            var trace = new Trace(Path.Combine(folder, "verification.txt"));
+            try
+            {
+                CheckZeroAndSingles(trace, folder);
+                CheckCopiesAndOrderedCommit(trace, folder);
+                CheckHeldManagedHandoff(trace, folder);
+                CheckInjectedFailures(trace, folder);
+                CheckRecoveryAndCleanup(trace, folder);
+                CheckLegacyFourEntryRecovery(trace, folder);
+                CheckActualWindowsLock(trace, folder);
+                trace.Note("scope=PreferenceCommit.FileWork only; owner publication/UI responsiveness are not tested here.");
+                trace.Write();
+                Debug.Log("Preference file work checks passed in " + folder);
+            }
+            catch (Exception error)
+            {
+                trace.Note(error.ToString());
+                trace.Write(false);
+                Debug.LogException(error);
+                throw;
+            }
+        }
+    }
+}
+#endif
