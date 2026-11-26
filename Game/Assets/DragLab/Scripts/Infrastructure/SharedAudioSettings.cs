@@ -10,6 +10,41 @@ namespace DragLab.Infrastructure
     public static class SharedAudioSettings
     {
         [Serializable] sealed class Settings { public int version = 1; public float masterVolume = DefaultVolume; public float opponentVolume = 1; public float compressorNoise=1; public float engineVolume=1, tireVolume=1; }
+        internal readonly struct PreparedCommit
+        {
+            readonly Settings payload;
+
+            internal PreparedCommit(float master, float opponent, float compressorNoise, float engine, float tires)
+            {
+                payload = new Settings
+                {
+                    masterVolume = CanonicalGain(master),
+                    opponentVolume = CanonicalGain(opponent),
+                    compressorNoise = CanonicalGain(compressorNoise),
+                    engineVolume = CanonicalGain(engine),
+                    tireVolume = CanonicalGain(tires)
+                };
+            }
+
+            // The existing settings file represents either signed zero as 0.0.
+            static float CanonicalGain(float value) => value == 0f ? 0f : value;
+
+            internal string Encode() => JsonUtility.ToJson(payload, true);
+
+            internal void Publish()
+            {
+                if (payload == null) throw new InvalidOperationException("Audio settings commit was not prepared.");
+                settings = payload;
+                loaded = true;
+                dirty = false;
+                Status = "Shared audio settings loaded.";
+                Volatile.Write(ref publishedMaster, payload.masterVolume);
+                Volatile.Write(ref publishedCompressorNoise, payload.compressorNoise);
+                Volatile.Write(ref publishedEngine, payload.engineVolume);
+                Volatile.Write(ref publishedTires, payload.tireVolume);
+                AudioListener.volume = 1;
+            }
+        }
         public const float DefaultVolume = .75f;
         static bool loaded, dirty;
         static Settings settings;

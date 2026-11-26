@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using DragLab.Domain;
 using DragLab.Infrastructure;
 using UnityEditor;
 using UnityEngine;
@@ -444,6 +445,124 @@ namespace DragLab.Runtime
             });
         }
 
+        [Serializable]
+        sealed class SavedAudioReference
+        {
+            public int version = 1;
+            public float masterVolume, opponentVolume, compressorNoise, engineVolume, tireVolume;
+        }
+
+        static void CheckAudioEncoding(Trace trace)
+        {
+            var random = new System.Random(171818);
+            float NextGain() => BitConverter.ToSingle(BitConverter.GetBytes(random.Next(0x3f800001)), 0);
+            int Bits(float value) => BitConverter.ToInt32(BitConverter.GetBytes(value), 0);
+            int FileBits(float value) => value == 0f ? 0 : Bits(value);
+            for (int i = 0; i < 2048; i++)
+            {
+                var input = new SavedAudioReference
+                {
+                    masterVolume = i == 0 ? 0f : NextGain(),
+                    opponentVolume = i == 0 ? 1f : NextGain(),
+                    compressorNoise = i == 0 ? float.Epsilon : NextGain(),
+                    engineVolume = i == 0 ? BitConverter.ToSingle(BitConverter.GetBytes(int.MinValue), 0) : NextGain(),
+                    tireVolume = i == 0 ? .65f : NextGain()
+                };
+                var audio = new SharedAudioSettings.PreparedCommit(input.masterVolume, input.opponentVolume,
+                    input.compressorNoise, input.engineVolume, input.tireVolume);
+                var encoded = audio.Encode();
+                var loaded = JsonUtility.FromJson<SavedAudioReference>(encoded);
+                if (encoded != JsonUtility.ToJson(input, true) || loaded.version != input.version ||
+                    Bits(Mathf.Clamp01(loaded.masterVolume)) != FileBits(input.masterVolume) ||
+                    Bits(Mathf.Clamp01(loaded.opponentVolume)) != FileBits(input.opponentVolume) ||
+                    Bits(Mathf.Clamp01(loaded.compressorNoise)) != FileBits(input.compressorNoise) ||
+                    Bits(Mathf.Clamp01(loaded.engineVolume)) != FileBits(input.engineVolume) ||
+                    Bits(Mathf.Clamp01(loaded.tireVolume)) != FileBits(input.tireVolume))
+                    throw new InvalidOperationException("Typed audio differs from the file boundary at vector " + i + " / " + encoded);
+            }
+            trace.Check(true, "2,048 typed audio vectors match existing file bytes and decoded gain bits");
+        }
+
+        static void CheckTypedPublication(Trace trace, string root)
+        {
+            string leaf = "typed-publication";
+            string[] paths = ThreePaths(root, leaf);
+            string profilePath = Path.Combine(root, leaf, "save-slot-1.sqlite3");
+            string journalPath = Path.Combine(root, leaf, "settings-commit.json");
+            const BindingFlags staticFields = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var audioFields = typeof(SharedAudioSettings).GetFields(staticFields)
+                .Where(field => !field.IsInitOnly && !field.IsLiteral).ToArray();
+            var audioBefore = audioFields.Select(field => field.GetValue(null)).ToArray();
+            var unitsField = RequiredStaticField(typeof(SharedUnitSettings), "preferences", staticFields);
+            object unitsBefore = unitsField.GetValue(null);
+            float listenerBefore = AudioListener.volume;
+            try
+            {
+                WithVerificationPaths(profilePath, paths[1], paths[2], () =>
+                {
+                    var candidate = new UnitPreferences { speed = SpeedUnit.MilesPerHour,
+                        pressure = PressureUnit.Psi, torque = TorqueUnit.PoundFeet };
+                    SharedUnitSettings.Reload();
+                    var originalUnits = SharedUnitSettings.Current;
+                    bool Apply(float master, UnitPreferences units, out string error) =>
+                        PreferenceCommit.TryApply(new DriverSettings(), 1, units, master, .41f, out error,
+                            true, true, .15f, .65f, .28f);
+                    trace.Check(Apply(.32f, candidate, out var error) && error == null,
+                        "synchronous Apply publishes the captured values after a successful durable transaction");
+                    var committed = SharedUnitSettings.Current;
+                    candidate.speed = SpeedUnit.MetresPerSecond;
+                    trace.Check(!ReferenceEquals(committed, candidate) && !ReferenceEquals(committed, originalUnits) &&
+                        committed.speed == SpeedUnit.MilesPerHour && committed.pressure == PressureUnit.Psi &&
+                        committed.torque == TorqueUnit.PoundFeet && originalUnits.speed == SpeedUnit.KilometresPerHour,
+                        "unit publication detaches the confirmed values and preserves previously held snapshots");
+                    bool AudioMatches() => SharedAudioSettings.MasterVolume == .32f &&
+                        SharedAudioSettings.OpponentVolume == .41f && SharedAudioSettings.DspMasterVolume == .32f &&
+                        SharedAudioSettings.DspCompressorNoise == .15f && SharedAudioSettings.DspEngineVolume == .65f &&
+                        SharedAudioSettings.DspTireVolume == .28f;
+                    trace.Check(AudioMatches() && DrivingPreferences.ReverseTouchShifting &&
+                        AudioListener.volume == 1f && SharedAudioSettings.Status == "Shared audio settings loaded.",
+                        "typed audio publication installs the exact display and DSP values with the driving controls");
+                    SharedAudioSettings.Reload();
+                    SharedUnitSettings.Reload();
+                    var reloaded = SharedUnitSettings.Current;
+                    trace.Check(AudioMatches() && reloaded.speed == committed.speed &&
+                        reloaded.pressure == committed.pressure && reloaded.torque == committed.torque,
+                        "explicit reload agrees with the typed publication");
+                    if (Application.platform == RuntimePlatform.WindowsEditor)
+                    {
+                        using (new FileStream(paths[1], FileMode.Open, FileAccess.Read, FileShare.Read))
+                            trace.Check(!Apply(.81f, new UnitPreferences(), out error) && error != null &&
+                                ReferenceEquals(SharedUnitSettings.Current, reloaded) && AudioMatches() &&
+                                File.Exists(journalPath), "a locked write retains the previously applied cache objects and DSP gains");
+                        trace.Check(PreferenceCommit.Recover(out error) && error == null && NoArtifacts(journalPath, paths),
+                            "failed publication fixture recovers its isolated preferences after the lock is released");
+                    }
+                    float negativeZero = BitConverter.ToSingle(BitConverter.GetBytes(int.MinValue), 0);
+                    bool PositiveZero(float value) => BitConverter.ToInt32(BitConverter.GetBytes(value), 0) == 0;
+                    trace.Check(PreferenceCommit.TryApply(new DriverSettings(), 1, reloaded, negativeZero, negativeZero,
+                        out error, true, true, negativeZero, negativeZero, negativeZero) && error == null &&
+                        PositiveZero(SharedAudioSettings.MasterVolume) && PositiveZero(SharedAudioSettings.OpponentVolume) &&
+                        PositiveZero(SharedAudioSettings.DspMasterVolume) && PositiveZero(SharedAudioSettings.DspCompressorNoise) &&
+                        PositiveZero(SharedAudioSettings.DspEngineVolume) && PositiveZero(SharedAudioSettings.DspTireVolume),
+                        "confirmed signed-zero gains publish the same positive-zero bits as the stored format");
+                });
+            }
+            finally
+            {
+                for (int i = 0; i < audioFields.Length; i++) audioFields[i].SetValue(null, audioBefore[i]);
+                unitsField.SetValue(null, unitsBefore);
+                AudioListener.volume = listenerBefore;
+            }
+
+            bool DefaultUnits(UnitPreferences value) => value.version == 1 && value.speed == SpeedUnit.KilometresPerHour &&
+                value.pressure == PressureUnit.Bar && value.torque == TorqueUnit.NewtonMetres;
+            trace.Check(DefaultUnits(SharedUnitSettings.PrepareCommitted(null)) &&
+                DefaultUnits(SharedUnitSettings.PrepareCommitted(new UnitPreferences { version = 2, speed = SpeedUnit.MilesPerHour })) &&
+                DefaultUnits(SharedUnitSettings.PrepareCommitted(new UnitPreferences { speed = (SpeedUnit)99,
+                    pressure = (PressureUnit)99, torque = (TorqueUnit)99 })),
+                "typed unit preparation uses the disk loader's default and sanitization rules");
+        }
+
         public static void RunStandalone()
         {
             if (!Application.isBatchMode || EditorApplication.isPlaying)
@@ -459,7 +578,9 @@ namespace DragLab.Runtime
                 CheckRecoveryAndCleanup(trace, folder);
                 CheckLegacyFourEntryRecovery(trace, folder);
                 CheckActualWindowsLock(trace, folder);
-                trace.Note("scope=PreferenceCommit.FileWork only; owner publication/UI responsiveness are not tested here.");
+                CheckAudioEncoding(trace);
+                CheckTypedPublication(trace, folder);
+                trace.Note("scope=PreferenceCommit.FileWork and synchronous owner publication; live worker UI remains an activation gate.");
                 trace.Write();
                 Debug.Log("Preference file work checks passed in " + folder);
             }

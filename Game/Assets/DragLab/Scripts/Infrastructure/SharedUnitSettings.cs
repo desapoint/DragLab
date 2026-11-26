@@ -64,5 +64,20 @@ namespace DragLab.Infrastructure
         public static string Pressure(double bar) { return DisplayUnits.FormatPressure(bar, Current); }
         public static string Boost(double bar) { return DisplayUnits.Boost(bar, Current); }
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)] public static void Reload() { preferences = null; }
+
+        internal static UnitPreferences PrepareCommitted(UnitPreferences candidate)
+        {
+            var prepared = candidate == null || candidate.version != 1
+                ? new UnitPreferences()
+                : candidate.Copy();
+            prepared.Sanitize();
+            return prepared;
+        }
+
+        internal static void PublishCommitted(UnitPreferences prepared)
+        {
+            if (prepared == null) throw new ArgumentNullException(nameof(prepared));
+            preferences = prepared;
+        }
     }
 }

@@ -46,7 +46,6 @@ namespace DragLab.Infrastructure
 
         [Serializable] sealed class Entry { public bool exists; public string text; }
         [Serializable] sealed class Journal { public bool committed; public Entry[] entries; }
-        [Serializable] sealed class Audio { public int version = 1; public float masterVolume, opponentVolume, compressorNoise, engineVolume, tireVolume; }
 
         internal readonly struct FileWorkResult
         {
@@ -280,6 +279,8 @@ namespace DragLab.Infrastructure
             using (Measure(WorkPhase.CheckpointDrain)) RaceCheckpointStore.Drain();
             var paths = Paths; var outputs = new string[paths.Length];
             DrivingPreferences.Data drivingData=null;
+            SharedAudioSettings.PreparedCommit audioData = default;
+            UnitPreferences committedUnits = null;
             float noise=compressorNoise??SharedAudioSettings.CompressorNoise;
             float engine=engineVolume??SharedAudioSettings.EngineVolume,tires=tireVolume??SharedAudioSettings.TireVolume;
             try
@@ -292,8 +293,10 @@ namespace DragLab.Infrastructure
                     if(float.IsNaN(engine)||float.IsInfinity(engine)||engine<0||engine>1||float.IsNaN(tires)||float.IsInfinity(tires)||tires<0||tires>1)throw new InvalidDataException("Sound categories must be between 0 and 100%.");
                     drivingData=DrivingPreferences.CreateData(driver,difficulty,reverseTouchShifting,onboardingComplete);
                     outputs[0]=DrivingPreferences.Encode(drivingData);
-                    outputs[1]=JsonUtility.ToJson(new Audio { masterVolume = master, opponentVolume = opponent, compressorNoise=noise, engineVolume=engine, tireVolume=tires }, true);
+                    audioData = new SharedAudioSettings.PreparedCommit(master, opponent, noise, engine, tires);
+                    outputs[1] = audioData.Encode();
                     outputs[2]=JsonUtility.ToJson(units, true);
+                    committedUnits = SharedUnitSettings.PrepareCommitted(units);
                 }
                 var work = CaptureFileWork(JournalPath, paths, outputs);
                 var result = work.Execute();
@@ -304,7 +307,12 @@ namespace DragLab.Infrastructure
                 error = e.Message;
                 return false;
             }
-            using (Measure(WorkPhase.Publish)) { DrivingPreferences.PublishControls(drivingData); SharedAudioSettings.Reload(); SharedUnitSettings.Reload(); }
+            using (Measure(WorkPhase.Publish))
+            {
+                DrivingPreferences.PublishControls(drivingData);
+                audioData.Publish();
+                SharedUnitSettings.PublishCommitted(committedUnits);
+            }
             return true;
         }
     }
