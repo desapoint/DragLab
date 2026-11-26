@@ -103,6 +103,13 @@ namespace DragLab.Runtime
                     yield return PreferenceInterruptionChecks(input, args[preferenceInterruption + 1]);
                     yield break;
                 }
+                int scaledSaveReplay = Array.IndexOf(args, "--draglab-scaled-save-replay");
+                if (scaledSaveReplay >= 0)
+                {
+                    if (scaledSaveReplay + 1 >= args.Length) throw new ArgumentException("Scaled save replay needs a workload.");
+                    yield return ScaledSaveChecks(input, args[scaledSaveReplay + 1]);
+                    yield break;
+                }
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-reset-required-only-verify")>=0){yield return IncompatibleSaveChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-mobile-only-verify")>=0){NativeMobile.SimulatedTouch=true;shell.Refresh();yield return new WaitForSecondsRealtime(.1f);}
                 yield return OnboardingChecks(input);

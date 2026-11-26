@@ -1,0 +1,376 @@
+using System;
+using System.Collections;
+using System.Globalization;
+using System.Linq;
+using UnityEngine;
+using UnityEngine.UIElements;
+using DragLab.Domain;
+using DragLab.Domain.Mechanics;
+using DragLab.Infrastructure;
+
+namespace DragLab.Runtime
+{
+    internal sealed partial class NativeMenuVerification
+    {
+#if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
+        int scaledSavePhaseCount;
+
+        sealed class ScaledSavePhase
+        {
+            internal string Name;
+            internal int FirstFrame;
+        }
+
+        ScaledSavePhase BeginScaledSavePhase(string suffix)
+        {
+            var phase = new ScaledSavePhase { Name = "scaled-save/" + suffix, FirstFrame = Time.frameCount };
+            FramePacingProbe.OverridePhase = phase.Name;
+            report.AppendLine("SCALED_PHASE_BEGIN phase=" + phase.Name + " firstFrame=" + phase.FirstFrame.ToString(CultureInfo.InvariantCulture));
+            return phase;
+        }
+
+        IEnumerator FinishScaledSavePhase(ScaledSavePhase phase, Func<bool> ready, string assertion)
+        {
+            float deadline = Time.realtimeSinceStartup + 60f;
+            while (!ready() && Time.realtimeSinceStartup < deadline) yield return null;
+            Check(ready(), assertion);
+            int readyFrame = Time.frameCount;
+            // Preserve several actual rendered samples after the application state is ready.
+            for (int frame = 0; frame < 7; frame++) yield return null;
+            int tailFrame = Time.frameCount;
+            report.AppendLine("SCALED_PHASE phase=" + phase.Name +
+                " firstFrame=" + phase.FirstFrame.ToString(CultureInfo.InvariantCulture) +
+                " readyFrame=" + readyFrame.ToString(CultureInfo.InvariantCulture) +
+                " tailFrame=" + tailFrame.ToString(CultureInfo.InvariantCulture) + " status=PASS");
+            scaledSavePhaseCount++;
+        }
+
+        static bool TryScaledWorkload(string workload, out int cars, out int spares)
+        {
+            cars = spares = 0;
+            if (string.IsNullOrWhiteSpace(workload)) return false;
+            const string carMarker = "cars-", spareMarker = "spares";
+            int split = workload.IndexOf(carMarker, StringComparison.Ordinal);
+            int suffix = workload.IndexOf(spareMarker, StringComparison.Ordinal);
+            if (split <= 0 || suffix <= split + carMarker.Length || suffix + spareMarker.Length != workload.Length) return false;
+            if (!int.TryParse(workload.Substring(0, split), NumberStyles.None, CultureInfo.InvariantCulture, out cars) ||
+                !int.TryParse(workload.Substring(split + carMarker.Length, suffix - split - carMarker.Length), NumberStyles.None, CultureInfo.InvariantCulture, out spares))
+                return false;
+            return new[] { 1, 5, 20 }.Contains(cars) && new[] { 0, 24, 96 }.Contains(spares) &&
+                string.Equals(workload, cars.ToString(CultureInfo.InvariantCulture) + "cars-" + spares.ToString(CultureInfo.InvariantCulture) + "spares", StringComparison.Ordinal);
+        }
+
+        IEnumerator SetSliderByMouse(WindowsKeyboardProbe input, Slider slider, float fraction)
+        {
+            if (slider == null || slider.worldBound.width <= 0 || slider.worldBound.height <= 0)
+                throw new InvalidOperationException("Scaled refill slider is not visibly laid out.");
+            var bounds = slider.worldBound;
+            float scale = NativeMenuShell.DisplayScale(Screen.width, Screen.height);
+            int x = (int)((bounds.xMin + Mathf.Clamp01(fraction) * bounds.width) * scale);
+            int y = (int)(bounds.center.y * scale);
+            input.MoveMouseAt(x, y);
+            yield return null;
+            input.MouseButtonAt(x, y, true);
+            yield return null;
+            input.MouseButtonAt(x, y, false);
+            yield return null;
+            yield return new WaitForEndOfFrame();
+        }
+
+        IEnumerator ScaledSaveChecks(WindowsKeyboardProbe input, string workload)
+        {
+            if (!TryScaledWorkload(workload, out int expectedCars, out int expectedSpares))
+                throw new ArgumentException("Scaled native replay workload must be Ncars-Xspares for the nine seeded fixture sizes.", nameof(workload));
+
+            var profile = game.Profile;
+            var selected = profile?.SelectedCar;
+            RequireScaled(profile != null && profile.cars != null && profile.parts != null && profile.inventory?.market != null && profile.vehicleStock != null,
+                "Loaded current-format scaled profile has all typed ownership and market roots.");
+            RequireScaled(profile.cars.Count == expectedCars && profile.parts.Count(part => part.location == PartLocation.Inventory) == expectedSpares,
+                "Loaded current-format profile matches the requested physical workload / " + workload);
+            RequireScaled(profile.vehicleStock.seed == 731942 && profile.inventory.market.seed == 731942 &&
+                profile.inventory.market.generation == profile.vehicleStock.generation,
+                "Loaded vehicle and parts markets use the exact pinned seed / generation.");
+            RequireScaled(selected != null && selected.vehicleId == "city-three" && selected.instanceId == profile.selectedOwnedVehicleId,
+                "Loaded fixture selects the exact city-three car before any measured interface action.");
+            var carId = selected.instanceId;
+            var city = profile.catalog.Spec("city-three");
+            double initialOilRoom = city.fluids.oilCapacityLitres - selected.fluids.oilLitres;
+            double initialCoolantRoom = city.fluids.coolantCapacityLitres - selected.fluids.coolantLitres;
+            RequireScaled(initialOilRoom > .5 && initialCoolantRoom > .5, "Selected city-three has positive partial refill room for oil and coolant.");
+
+            const string brakeDefinitionId = "city-three/Brakes/1";
+            const int brakeQuote = 600;
+            var brakeDefinition = profile.catalog.Find(brakeDefinitionId);
+            RequireScaled(brakeDefinition != null && profile.catalog.Fits(city, brakeDefinition), "The seeded brake product is an authored compatible city-three component.");
+            var brakeStock = PartsMarket.Stock(profile, brakeDefinition);
+            int brakeSetUnits = PartsMarket.Count(profile, selected, brakeDefinition);
+            int brakeAvailable = PartsMarket.Available(profile, brakeDefinition);
+            RequireScaled(brakeStock != null && brakeStock.units == 8 && brakeAvailable == 8 && brakeSetUnits == 4,
+                "Pinned live brake shelf is exactly four required units and eight available.");
+            report.AppendLine("SCALED_REPLAY_BEGIN workload=" + workload + " initialFrame=" + Time.frameCount.ToString(CultureInfo.InvariantCulture));
+            report.AppendLine("SCALED_PREFLIGHT PASS cars=" + expectedCars.ToString(CultureInfo.InvariantCulture) +
+                " spares=" + expectedSpares.ToString(CultureInfo.InvariantCulture) +
+                " selected=" + selected.vehicleId + "/" + carId + " seed=" + profile.vehicleStock.seed.ToString(CultureInfo.InvariantCulture) +
+                " oilRoom=" + initialOilRoom.ToString("R", CultureInfo.InvariantCulture) +
+                " coolantRoom=" + initialCoolantRoom.ToString("R", CultureInfo.InvariantCulture) +
+                " brake=" + brakeDefinitionId + " required=" + brakeSetUnits.ToString(CultureInfo.InvariantCulture) +
+                " available=" + brakeAvailable.ToString(CultureInfo.InvariantCulture) + " quote=" + brakeQuote.ToString(CultureInfo.InvariantCulture) +
+                " cash=" + profile.cash.ToString(CultureInfo.InvariantCulture));
+            scaledSavePhaseCount = 0;
+
+            RequireScaled(shell.Visible && game.ScreenName == "Garage", "Scaled replay starts on the current native Garage route.");
+            var garageSelect = BeginScaledSavePhase("garage-select");
+            yield return Click(input, "ownedCar:" + carId);
+            yield return FinishScaledSavePhase(garageSelect, () => shell.OwnedDetailsOpen && shell.Root.Q("carMaintenance") != null,
+                "Real mouse selection opens the exact city-three owned details.");
+
+            var ownedReturn = BeginScaledSavePhase("owned-return");
+            yield return Click(input, "ownedBack");
+            yield return FinishScaledSavePhase(ownedReturn, () => !shell.OwnedDetailsOpen &&
+                shell.Root.Q("ownedCars") != null && shell.Root.Q("ownedCars").resolvedStyle.display != DisplayStyle.None,
+                "Real Back control returns from exact-city owned details to the Garage roster.");
+
+            var oilPhase = BeginScaledSavePhase("oil-refill");
+            yield return Click(input, "ownedCar:" + carId);
+            RequireScaled(shell.OwnedDetailsOpen, "Exact city-three maintenance details are open before native refill interactions.");
+            var oilBefore = game.Profile.cars.Single(car => car.instanceId == carId).fluids.oilLitres;
+            var coolantBeforeOil = game.Profile.cars.Single(car => car.instanceId == carId).fluids.coolantLitres;
+            int oilCashBefore = game.Profile.cash;
+            long oilCommitBefore = game.Profile.storageCommit;
+            long oilRevisionBefore = game.Profile.revision;
+            long oilCompletionBefore = game.ManualRefillCompletion;
+            yield return TypedRefillMaintenanceClick(input, "maintenanceOil");
+            var oilSlider = shell.Root.Q<Slider>("maintenanceQuantitySlider");
+            RequireScaled(shell.ModalOpen && oilSlider != null && oilSlider.highValue > .5f,
+                "Native oil top-up opens a live quantity control with remaining capacity.");
+            yield return SetSliderByMouse(input, oilSlider, .5f);
+            double requestedOil = oilSlider.value;
+            RequireScaled(requestedOil > .1 && requestedOil < oilSlider.highValue - .1,
+                "Actual mouse slider input selects a partial oil top-up rather than a full-capacity fill.");
+            yield return Click(input, "dialogConfirm");
+            float oilDeadline = Time.realtimeSinceStartup + 45f;
+            while ((game.ManualRefillCompletion == oilCompletionBefore || game.ManualRefillPending) && Time.realtimeSinceStartup < oilDeadline) yield return null;
+            var oilCar = game.Profile.cars.Single(car => car.instanceId == carId);
+            Check(game.ManualRefillCompletion == oilCompletionBefore + 1 && !game.ManualRefillPending && game.ManualRefillLastSucceeded &&
+                ReferenceEquals(game.Profile, profile) && game.Profile.storageCommit == oilCommitBefore + 1 &&
+                game.Profile.revision == oilRevisionBefore + 1 && game.Profile.cash < oilCashBefore &&
+                oilCar.fluids.oilLitres > oilBefore && oilCar.fluids.oilLitres < city.fluids.oilCapacityLitres &&
+                oilCar.fluids.coolantLitres == coolantBeforeOil && oilCar.fluids.oilLitres - oilBefore <= requestedOil + .02,
+                "Confirmed partial oil top-up publishes one durable result on the same owner and retains coolant and oil headroom.");
+            yield return CloseScaledRefill(input);
+            yield return FinishScaledSavePhase(oilPhase, () => !game.ManualRefillPending && game.ManualRefillCompletion > oilCompletionBefore &&
+                shell.OwnedDetailsOpen && !shell.ModalOpen,
+                "Native oil refill owner publication is complete and Garage details remain responsive.");
+
+            var coolantPhase = BeginScaledSavePhase("coolant-refill");
+            var coolantCarBefore = game.Profile.cars.Single(car => car.instanceId == carId);
+            double oilBeforeCoolant = coolantCarBefore.fluids.oilLitres;
+            double coolantBefore = coolantCarBefore.fluids.coolantLitres;
+            int coolantCashBefore = game.Profile.cash;
+            long coolantCommitBefore = game.Profile.storageCommit;
+            long coolantRevisionBefore = game.Profile.revision;
+            long coolantCompletionBefore = game.ManualRefillCompletion;
+            yield return TypedRefillMaintenanceClick(input, "maintenanceCoolant");
+            var coolantSlider = shell.Root.Q<Slider>("maintenanceQuantitySlider");
+            RequireScaled(shell.ModalOpen && coolantSlider != null && coolantSlider.highValue > .5f,
+                "Native coolant top-up opens a live quantity control with remaining capacity.");
+            yield return SetSliderByMouse(input, coolantSlider, .5f);
+            double requestedCoolant = coolantSlider.value;
+            RequireScaled(requestedCoolant > .1 && requestedCoolant < coolantSlider.highValue - .1,
+                "Actual mouse slider input selects a partial coolant top-up rather than a full-capacity fill.");
+            yield return Click(input, "dialogConfirm");
+            float coolantDeadline = Time.realtimeSinceStartup + 45f;
+            while ((game.ManualRefillCompletion == coolantCompletionBefore || game.ManualRefillPending) && Time.realtimeSinceStartup < coolantDeadline) yield return null;
+            var coolantCar = game.Profile.cars.Single(car => car.instanceId == carId);
+            Check(game.ManualRefillCompletion == coolantCompletionBefore + 1 && !game.ManualRefillPending && game.ManualRefillLastSucceeded &&
+                ReferenceEquals(game.Profile, profile) && game.Profile.storageCommit == coolantCommitBefore + 1 &&
+                game.Profile.revision == coolantRevisionBefore + 1 && game.Profile.cash < coolantCashBefore &&
+                coolantCar.fluids.coolantLitres > coolantBefore && coolantCar.fluids.coolantLitres < city.fluids.coolantCapacityLitres &&
+                coolantCar.fluids.oilLitres == oilBeforeCoolant && coolantCar.fluids.coolantLitres - coolantBefore <= requestedCoolant + .02,
+                "Confirmed partial coolant top-up publishes one durable result on the same owner and retains oil and coolant headroom.");
+            yield return CloseScaledRefill(input);
+            yield return FinishScaledSavePhase(coolantPhase, () => !game.ManualRefillPending && game.ManualRefillCompletion > coolantCompletionBefore &&
+                shell.OwnedDetailsOpen && !shell.ModalOpen,
+                "Native coolant refill owner publication is complete and Garage details remain responsive.");
+            var buildPhase = BeginScaledSavePhase("build-navigation");
+            yield return Click(input, "ownedBack");
+            yield return Click(input, "navBuild");
+            yield return WaitParts();
+            yield return FinishScaledSavePhase(buildPhase, () => game.ScreenName == "Parts" && shell.PartBrowser != null &&
+                !shell.PartBrowserPreparationPending && !shell.PartComparisonPending && shell.Root.Q("partsGrid") != null &&
+                shell.Root.Q("partsGrid").resolvedStyle.display != DisplayStyle.None,
+                "Real Build navigation publishes a ready Shop browser for the 20/5/1-car and spare workload.");
+
+            var inventoryPhase = BeginScaledSavePhase("inventory-transition");
+            yield return Click(input, "partsSource:Inventory");
+            yield return Click(input, "partsTab4");
+            yield return WaitParts();
+            yield return FinishScaledSavePhase(inventoryPhase, () => game.PartsPage == "Inventory" && shell.PartBrowser != null &&
+                !shell.PartBrowserPreparationPending && !shell.PartComparisonPending &&
+                shell.Root.Q("partsTab4").ClassListContains("selected") && (expectedSpares == 0
+                    ? shell.Root.Q<Label>("partsEmpty").text == "No matching parts" && !shell.Root.Q("partsEmpty").ClassListContains("hidden")
+                    : shell.PartBrowserWindowCardCount > 0),
+                "Native Inventory source transition completes its exact browser and owned spare listing.");
+            Check(profile.parts.Where(part => part.location == PartLocation.Inventory).Select(part => part.instanceId).OrderBy(id => id, StringComparer.Ordinal)
+                .SequenceEqual(shell.PartBrowser.Entries.Where(entry => entry.Part?.location == PartLocation.Inventory)
+                    .Select(entry => entry.AssetId).OrderBy(id => id, StringComparer.Ordinal)),
+                "Native Inventory browser contains the exact archived spare identities.");
+
+            var installedPhase = BeginScaledSavePhase("installed-transition");
+            yield return Click(input, "partsSource:Installed");
+            yield return WaitParts();
+            yield return FinishScaledSavePhase(installedPhase, () => game.PartsPage == "Installed" && shell.PartBrowser != null &&
+                !shell.PartBrowserPreparationPending && !shell.PartComparisonPending,
+                "Native Installed source transition completes for the selected physical city-three build.");
+
+            var shopPhase = BeginScaledSavePhase("shop-return");
+            yield return Click(input, "partsSource:Shop");
+            yield return Click(input, "partsTab3");
+            yield return WaitParts();
+            var brakeEntry = shell.PartBrowser?.Entries.FirstOrDefault(entry => entry.Source == "New" && entry.Definition?.id == brakeDefinitionId);
+            Check(game.PartsPage == "Shop" && shell.Root.Q<Button>("partsTab3").ClassListContains("selected") && brakeEntry != null &&
+                brakeEntry.StockUnits == 8 && brakeEntry.Compatibility == "Compatible" && shell.PartBrowserWindowGeometryCurrentForChecks,
+                "Native Shop page publishes the exact eight-stock brake card after source/tab readiness.");
+            yield return FinishScaledSavePhase(shopPhase, () => shell.PartBrowserDetailId == null && shell.PartBrowser != null &&
+                !shell.PartBrowserPreparationPending && !shell.PartComparisonPending &&
+                shell.PartBrowser.Entries.Any(entry => entry.Id == "new:" + brakeDefinitionId && entry.StockUnits == 8),
+                "Warm Shop/Brakes browser is ready for the exact seeded full set.");
+
+            var purchasePhase = BeginScaledSavePhase("brake-add-install");
+            yield return ClickPartCard(input, "new:" + brakeDefinitionId);
+            yield return Click(input, "partAdd");
+            RequireScaled(shell.ModalOpen && shell.Root.Q("partPurchaseDestination:Install") != null,
+                "Actual brake purchase dialog exposes install destination.");
+            yield return PartDialogClick(input, "partPurchaseDestination:Install");
+            Check(shell.Root.Q<Button>("dialogAddtocart").enabledInHierarchy,
+                "Four-unit city-three brake set is enabled for add-and-install at the live quote.");
+            yield return Click(input, "dialogAddtocart");
+            float cartDeadline = Time.realtimeSinceStartup + 30f;
+            while ((shell.ModalOpen || game.CartCount != 1) && Time.realtimeSinceStartup < cartDeadline) yield return null;
+            Check(!shell.ModalOpen && game.CartCount == 1 && game.CartLines.Single().definitionId == brakeDefinitionId &&
+                game.CartLines.Single().action == CartAction.NewSet && game.CartLines.Single().install && game.CartLines.Single().quantity == 1,
+                "Actual purchase-dialog Add to cart stages one complete four-brake add-and-install set without checkout.");
+            yield return WaitPartDetail("new:" + brakeDefinitionId);
+            yield return FinishScaledSavePhase(purchasePhase, () => !shell.ModalOpen && game.CartCount == 1 &&
+                ScaledCartReviewButton() != null,
+                "Nonempty brake set is ready to review from its real part detail.");
+
+            var cartPhase = BeginScaledSavePhase("cart-open-ready");
+            yield return Click(input, ScaledCartReviewButton());
+            Check(shell.CartPageOpen, "Clicking the hit-tested Review cart button opens the native Cart.");
+            yield return WaitForScaledCartPreview(brakeDefinitionId, brakeQuote);
+            yield return FinishScaledSavePhase(cartPhase, () => shell.CartPageOpen && game.CartCount == 1 &&
+                shell.Root.Q("cartPreviewPending") == null && shell.Root.Q<NativeDynoPlot>("cartDyno") != null &&
+                shell.Root.Q<Button>("cartCheckout").enabledInHierarchy && shell.Root.Q<Label>("cartTotal").text == DisplayUnits.Money(brakeQuote),
+                "Actual native Cart opens with a complete physical preview, current checkout, and exact displayed $600 total.");
+            string firstCartAmount = shell.Root.Q<Label>("cartTotal").text;
+            int memoHitsBeforeWarmOpen = shell.CartInspectionMemoHits;
+
+            var warmCartPhase = BeginScaledSavePhase("cart-warm-reopen");
+            yield return Click(input, "cartBack");
+            RequireScaled(!shell.CartPageOpen && game.CartCount == 1, "Cart Back returns to the same shop detail without clearing its staged line.");
+            yield return WaitPartDetail("new:" + brakeDefinitionId);
+            yield return WaitPurchaseState(() => ScaledCartReviewButton() != null, "Refreshed detail exposes the hit-testable Review cart action.");
+            yield return Click(input, ScaledCartReviewButton());
+            Check(shell.CartPageOpen, "Clicking Review cart again reopens the native Cart.");
+            yield return WaitForScaledCartPreview(brakeDefinitionId, brakeQuote);
+            Check(shell.Root.Q<Label>("cartTotal").text == firstCartAmount && game.CartCount == 1 &&
+                game.CartLines.Single().definitionId == brakeDefinitionId && game.CartLines.Single().install,
+                "Warm Cart reopen preserves the same installed brake quantity and displayed amount.");
+            yield return FinishScaledSavePhase(warmCartPhase, () => shell.CartPageOpen && shell.Root.Q("cartPreviewPending") == null &&
+                shell.Root.Q<NativeDynoPlot>("cartDyno") != null && shell.Root.Q<Label>("cartTotal").text == firstCartAmount,
+                "Warm Cart reopen reaches its complete same-amount physical preview.");
+            report.AppendLine("SCALED_CART_MEMO priorHits=" + memoHitsBeforeWarmOpen.ToString(CultureInfo.InvariantCulture) +
+                " currentHits=" + shell.CartInspectionMemoHits.ToString(CultureInfo.InvariantCulture));
+
+            var f8BuildPhase = BeginScaledSavePhase("f8-build-toggle");
+            yield return Click(input, "cartBack");
+            yield return Key(input, 0x77);
+            Check(!shell.Visible && game.ScreenName == "Parts" && !InterfaceComparison.IsReplacement("Parts"),
+                "F8 actually exposes the retained legacy Build interface on the existing Parts route.");
+            yield return Key(input, 0x77);
+            yield return WaitParts();
+            yield return FinishScaledSavePhase(f8BuildPhase, () => shell.Visible && game.ScreenName == "Parts" && InterfaceComparison.IsReplacement("Parts") &&
+                !shell.PartBrowserPreparationPending && !shell.PartComparisonPending &&
+                (shell.PartBrowserDetailId == null ? shell.PartBrowserWindowGeometryCurrentForChecks : shell.PartBrowserDetailCurrent),
+                "F8 restores the current native Build interface on the same route.");
+
+            var f8GaragePhase = BeginScaledSavePhase("f8-garage-toggle");
+            yield return Click(input, "navGarage");
+            yield return Key(input, 0x77);
+            Check(!shell.Visible && game.ScreenName == "Garage" && !InterfaceComparison.IsReplacement("Garage"),
+                "F8 actually exposes the retained legacy Garage interface on the existing Garage route.");
+            yield return FinishScaledSavePhase(f8GaragePhase, () => !shell.Visible && game.ScreenName == "Garage",
+                "Legacy Garage is rendered and remains on the exact city-three route for the native refill entry point.");
+
+            var f8OilPhase = BeginScaledSavePhase("f8-oil-refill");
+            double legacyOilBefore = game.Profile.SelectedCar.fluids.oilLitres;
+            int legacyCashBefore = game.Profile.cash;
+            long legacyCommitBefore = game.Profile.storageCommit;
+            long legacyRevisionBefore = game.Profile.revision;
+            long legacyCompletionBefore = game.ManualRefillCompletion;
+            yield return TypedRefillLegacyGuiClick(input, "oil-topup");
+            float legacyDeadline = Time.realtimeSinceStartup + 30f;
+            while ((game.ManualRefillCompletion == legacyCompletionBefore || game.ManualRefillPending) && Time.realtimeSinceStartup < legacyDeadline) yield return null;
+            var afterLegacyOil = game.Profile.SelectedCar;
+            Check(game.ManualRefillCompletion == legacyCompletionBefore + 1 && !game.ManualRefillPending && game.ManualRefillLastSucceeded &&
+                ReferenceEquals(game.Profile, profile) && game.Profile.storageCommit == legacyCommitBefore + 1 &&
+                game.Profile.revision == legacyRevisionBefore + 1 && game.Profile.cash < legacyCashBefore &&
+                afterLegacyOil.instanceId == carId && afterLegacyOil.fluids.oilLitres > legacyOilBefore &&
+                afterLegacyOil.fluids.oilLitres <= city.fluids.oilCapacityLitres,
+                "F8 legacy Garage oil-topup publishes through the same durable selected-owner command, cash and physical capacity.");
+            yield return FinishScaledSavePhase(f8OilPhase, () => !game.ManualRefillPending && game.ManualRefillCompletion > legacyCompletionBefore &&
+                !shell.Visible && game.ScreenName == "Garage",
+                "Legacy Garage refill completes through the actual SQLite owner and stays on the legacy screen.");
+
+            var restorePhase = BeginScaledSavePhase("f8-restore-native");
+            yield return Key(input, 0x77);
+            yield return FinishScaledSavePhase(restorePhase, () => shell.Visible && game.ScreenName == "Garage" &&
+                InterfaceComparison.IsReplacement("Garage") && game.Profile.SelectedCar.instanceId == carId,
+                "F8 returns to native Garage with the same selected city-three owner after legacy refill.");
+
+            // Let the final phase remain active for two more probe samples before the runner exits.
+            yield return null;
+            yield return null;
+            RequireScaled(scaledSavePhaseCount == 15, "All 15 named current/F8 interaction phases published timeline bounds.");
+            report.AppendLine("SCALED_REPLAY_COMPLETE workload=" + workload + " phaseCount=" + scaledSavePhaseCount.ToString(CultureInfo.InvariantCulture) +
+                " finalFrame=" + Time.frameCount.ToString(CultureInfo.InvariantCulture));
+        }
+
+        void RequireScaled(bool ok, string label) => Check(ok, label);
+
+        IEnumerator CloseScaledRefill(WindowsKeyboardProbe input)
+        {
+            Check(!shell.Root.Q<Button>("dialogConfirm").enabledInHierarchy && TypedRefillActionCaptionVisible("dialogConfirm", "Complete"),
+                "The durable refill result is visible in the completed dialog before it is closed.");
+            yield return Click(input, "dialogCancel");
+        }
+
+        Button ScaledCartReviewButton()
+        {
+            var review = shell.Root.Q("partCartReview");
+            var button = review?.Q<Button>("partReviewCart");
+            if (!shell.PartBrowserDetailCurrent || button == null || !button.enabledInHierarchy || review.ClassListContains("hidden"))
+                return null;
+            var bounds = button.worldBound;
+            var target = button.panel?.Pick(bounds.center);
+            return bounds.width > 0 && bounds.height > 0 && target != null && (target == button || button.Contains(target)) ? button : null;
+        }
+
+        IEnumerator WaitForScaledCartPreview(string definitionId, int amount)
+        {
+            float deadline = Time.realtimeSinceStartup + 60f;
+            bool Ready() => shell.CartPageOpen && game.CartCount == 1 &&
+                game.CartLines.Single().definitionId == definitionId && game.CartLines.Single().install &&
+                shell.Root.Q("cartPreviewPending") == null && shell.Root.Q<NativeDynoPlot>("cartDyno") != null &&
+                shell.Root.Q<Label>("cartTotal")?.text == DisplayUnits.Money(amount);
+            while (!Ready() && Time.realtimeSinceStartup < deadline) yield return null;
+            Check(Ready(), "Cart preview reaches exact physical readiness and amount: " + definitionId + " / " + amount +
+                " / open=" + shell.CartPageOpen + " pending=" + (shell.Root.Q("cartPreviewPending") != null) +
+                " plot=" + (shell.Root.Q<NativeDynoPlot>("cartDyno") != null) + " total=" + shell.Root.Q<Label>("cartTotal")?.text +
+                " error=" + shell.Root.Q<Label>("cartError")?.text);
+        }
+#endif
+    }
+}
