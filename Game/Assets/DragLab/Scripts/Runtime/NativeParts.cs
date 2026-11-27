@@ -51,6 +51,7 @@ namespace DragLab.Runtime
         readonly NativePartSpecificationCache partSpecCache=new NativePartSpecificationCache();
         List<NativePartEntry> partPending=new List<NativePartEntry>();int partPendingIndex;
         NativePartBrowserBuild activePartBuild;
+        VehicleListingsValidationProof.InventoryPreparation partListingPreparation;
         NativePartsBaseReadInputs initialPartInputs;
         NativePartsBaseReadSet acceptedPartFacts;
         NativePartPreviewCache.TypedBinding acceptedPartBinding;
@@ -145,7 +146,7 @@ namespace DragLab.Runtime
         internal bool PartBrowserDetailCurrent=>!cartPageOpen&&CurrentPartDetailData;
         internal bool PartBrowserActionsEnabled=>partActionsEnabled;
         internal bool PartBrowserStepHeld=>partStepHeld;
-        internal string PartBrowserPreparationState=>partBuildFailed?"Failed":partDetailWork!=null?"Detail:"+partDetailWork.Phase:activePartBuild!=null&&!activePartBuild.Complete&&!activePartBuild.Failed?activePartBuild.State.ToString():PartComparisonPending?"Query":partWindowAwaitingLayout!=null?"WindowLayout":partWindowLayoutBlockedByModal?"WindowPaused":(partWindowBuild!=null&&!partWindowBuild.Complete||partWindowLayoutFallback!=null)?"Window":partsBrowser!=null?"Ready":"Idle";
+        internal string PartBrowserPreparationState=>partBuildFailed?"Failed":partDetailWork!=null?"Detail:"+partDetailWork.Phase:partListingPreparation!=null?"InventoryPricing":activePartBuild!=null&&!activePartBuild.Complete&&!activePartBuild.Failed?activePartBuild.State.ToString():PartComparisonPending?"Query":partWindowAwaitingLayout!=null?"WindowLayout":partWindowLayoutBlockedByModal?"WindowPaused":(partWindowBuild!=null&&!partWindowBuild.Complete||partWindowLayoutFallback!=null)?"Window":partsBrowser!=null?"Ready":"Idle";
         internal double PartPriceFactoryMilliseconds{get;private set;}
         internal double PartPriceFactoryMaximumMilliseconds{get;private set;}
         internal int PartPriceFactoryCallCount{get;private set;}
@@ -413,6 +414,21 @@ namespace DragLab.Runtime
                 partAwaitingCatalog=false;partIdleSnapshot=null;StartPartBrowserBuild(p);
                 ShowPartsPending("Preparing parts…");return;
             }
+            if(partListingPreparation!=null)
+            {
+                if(partListingPreparation.Complete)
+                {
+                    partListingPreparation=null;
+                    BeginPartBrowserFromCurrentInputs(p);
+                }
+                else
+                {
+                    using var timing=FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.InventoryListingPreparation);
+                    partListingPreparation.Advance(8,3.0);
+                }
+                ShowPartsPending("Preparing parts…");
+                return;
+            }
             if(activePartBuild==null)
             {
                 if(partsBrowser==null||acceptedPartFacts==null||!partActionsEnabled){StartPartBrowserBuild(p);ShowPartsPending(partAwaitingCatalog?"Preparing catalog…":"Preparing parts…");return;}
@@ -512,9 +528,20 @@ namespace DragLab.Runtime
             bool preserveRequestedHold=partStepHoldRequested;CancelPartBrowserPreparation();partStepHoldRequested=preserveRequestedHold;partBuildFailed=false;partBuildFailure=null;partsLegacyActive=false;partDataGeneration++;partActionsEnabled=false;partDetailActionsReady=false;SetPartCardsEnabled(false);SetPartDetailMutationsEnabled(false);
             partIdleSnapshot=new NativePartsIdleSnapshot(game,game.PartsPage,partsPlanned);partsProfile=p;partsStateKey=null;partLastWindowAccepted=false;
             if(!game.RequestNativePartsLayoutWarmup(p.catalog)){partAwaitingCatalog=true;ShowPartsPending("Preparing catalog…");return;}
+            if(game.PartsPage=="Inventory"&&
+                ((p.looseEngineElements?.Count??0)>0||p.parts?.Any(part=>part?.location==PartLocation.Inventory)==true))
+            {
+                using var timing=FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.InventoryListingPreparation);
+                partListingPreparation=VehicleListingsValidationProof.BeginInventoryPreparation(p);
+            }
+            if(partListingPreparation==null)BeginPartBrowserFromCurrentInputs(p);
+            ShowPartsPending("Preparing parts…");
+        }
+
+        void BeginPartBrowserFromCurrentInputs(PlayerProfile p)
+        {
             try{initialPartInputs=CapturePartInputs(p,game.PartsPage,partsPlanned);activePartBuild=NativePartBrowserBuild.Begin(initialPartInputs,partPreviewCache);}
             catch(Exception error){FailPartBrowserBuild(error.Message);}
-            ShowPartsPending("Preparing parts…");
         }
 
         void AcceptPartBrowser(NativePartBrowserBuild build,NativePartsBaseReadInputs fresh)
@@ -579,14 +606,14 @@ namespace DragLab.Runtime
             MarkPartDetailStale();
             partBuildFailed=false;partBuildFailure=null;
             partDataGeneration++;partActionsEnabled=false;partDetailActionsReady=false;SetPartCardsEnabled(false);SetPartDetailMutationsEnabled(false);
-            acceptedPartFacts=null;acceptedPartBinding=null;partIdleSnapshot=null;activePartBuild=null;CancelPartQueryAndWindow();partAwaitingCatalog=false;
+            acceptedPartFacts=null;acceptedPartBinding=null;partIdleSnapshot=null;activePartBuild=null;partListingPreparation=null;CancelPartQueryAndWindow();partAwaitingCatalog=false;
         }
 
         void FailPartBrowserBuild(string reason)
         {
             if(partDetailWork!=null)CancelPartDetailWork();
             MarkPartDetailStale();
-            activePartBuild?.Cancel(reason);activePartBuild=null;initialPartInputs=null;acceptedPartFacts=null;acceptedPartBinding=null;partActionsEnabled=false;partDetailActionsReady=false;SetPartDetailMutationsEnabled(false);CancelPartQueryAndWindow();partPending.Clear();partPendingIndex=0;PartBuildFailureCount++;
+            activePartBuild?.Cancel(reason);activePartBuild=null;partListingPreparation=null;initialPartInputs=null;acceptedPartFacts=null;acceptedPartBinding=null;partActionsEnabled=false;partDetailActionsReady=false;SetPartDetailMutationsEnabled(false);CancelPartQueryAndWindow();partPending.Clear();partPendingIndex=0;PartBuildFailureCount++;
             partBuildFailed=true;partBuildFailure=reason;if(partIdleSnapshot==null)partIdleSnapshot=new NativePartsIdleSnapshot(game,game.PartsPage,partsPlanned);
             SetPartCardsEnabled(false);ShowPartsPending(string.IsNullOrEmpty(reason)?"Parts could not be refreshed. Retry when the source data changes.":"Parts could not be refreshed. "+reason);
         }
@@ -666,9 +693,9 @@ namespace DragLab.Runtime
                 HideOutdatedCartDetail();
             }
             if(partDetailWork!=null)CancelPartDetailWork();
-            bool hadData=activePartBuild!=null||acceptedPartFacts!=null||partQueryBuild!=null||partWindowBuild!=null;
+            bool hadData=activePartBuild!=null||partListingPreparation!=null||acceptedPartFacts!=null||partQueryBuild!=null||partWindowBuild!=null;
             if(hadData)partDataGeneration++;
-            activePartBuild?.Cancel();activePartBuild=null;initialPartInputs=null;partAwaitingCatalog=false;
+            activePartBuild?.Cancel();activePartBuild=null;partListingPreparation=null;initialPartInputs=null;partAwaitingCatalog=false;
             acceptedPartFacts=null;acceptedPartBinding=null;partIdleSnapshot=null;
             CancelPartQueryAndWindow();partStepHeld=false;partStepHoldRequested=false;partActionsEnabled=false;partBuildFailed=false;partBuildFailure=null;
         }

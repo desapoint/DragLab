@@ -397,6 +397,73 @@ namespace DragLab.Runtime
             check(true,proofTiming);
         }
 
+        static void InventoryPreparationChecks(Action<bool,string> check,PlayerProfile profile,MechanicalCatalog catalog)
+        {
+            var first=profile.vehicleStock.listings[0];
+            var second=profile.vehicleStock.listings[1];
+            int price=first.price;
+            string listingId=second.listingId;
+            var definition=catalog.Find(first.parts[0].definitionId);
+            int authoredPrice=definition.price;
+            long revision=profile.revision;
+            int steps=profile.vehicleStock.listings.Count+1;
+
+            void Finish(VehicleListingsValidationProof.InventoryPreparation work)
+            {
+                for(int remaining=steps;!work.Complete&&remaining>0;remaining--)work.Advance(1,double.MaxValue);
+                Check(check,work.Complete,"Bounded Inventory proof reaches a terminal state");
+            }
+
+            try
+            {
+                first.price=price+1;
+                var stale=VehicleListingsValidationProof.BeginInventoryPreparation(profile);
+                Check(check,stale!=null&&!stale.Advance(1,double.MaxValue)&&!stale.Published&&
+                    !VehicleListings.DirectProofMatchesForChecks(profile,catalog),
+                    "A cold partial listing proof cannot be used by another query");
+                first.price=0;
+                Finish(stale);
+                Check(check,!stale.Published&&profile.revision==revision,
+                    "A previously validated offer changing at the same revision blocks proof publication");
+                using(var catalogRead=CartApplyCatalogReaders.Scoped(catalog))
+                    Check(check,VehicleListings.ValidateForQuery(profile,catalogRead)=="Invalid vehicle listing.",
+                        "Normal sale validation still reports the exact bad listing");
+
+                first.price=price;
+                second.listingId=first.listingId;
+                var duplicates=VehicleListingsValidationProof.BeginInventoryPreparation(profile);
+                Check(check,duplicates!=null&&!duplicates.Advance(1,double.MaxValue),
+                    "A valid first offer can be advanced without publishing");
+                Finish(duplicates);
+                Check(check,!duplicates.Published,"Duplicate listing identity across preparation chunks prevents certification");
+
+                second.listingId=listingId;
+                var edited=VehicleListingsValidationProof.BeginInventoryPreparation(profile);
+                Check(check,edited!=null&&!edited.Advance(1,double.MaxValue),"Authored-edit control advances one listing");
+                definition.price=authoredPrice+1;
+                Finish(edited);
+                Check(check,!edited.Published&&profile.revision==revision,"In-place authored edits cancel the private preparation");
+
+                definition.price=authoredPrice;
+                var valid=VehicleListingsValidationProof.BeginInventoryPreparation(profile);
+                Check(check,valid!=null,"Restored valid stock starts a new private proof");
+                Finish(valid);
+                Check(check,valid.Published&&VehicleListingsValidationProof.TryValidateTyped(profile,catalog,true),
+                    "The exact typed Inventory reader accepts the completed proof");
+                Check(check,!VehicleListingsValidationProof.TryValidateTyped(profile,catalog)&&
+                    !VehicleListingsValidationProof.TryValidate(profile,catalog,out _),
+                    "Inventory preparation cannot certify a public or general typed quote");
+                Check(check,VehicleListingsValidationProof.BeginInventoryPreparation(profile)==null,
+                    "An exact typed proof already current skips new preparation");
+            }
+            finally
+            {
+                first.price=price;
+                second.listingId=listingId;
+                definition.price=authoredPrice;
+            }
+        }
+
         static string Measure(Action action,int repeats)
         {
             action();var samples=new double[repeats];
@@ -510,6 +577,7 @@ namespace DragLab.Runtime
             if(!string.IsNullOrEmpty(fixtureDirectory)){Directory.CreateDirectory(fixtureDirectory);File.WriteAllText(Path.Combine(fixtureDirectory,"vehicle-listing-validation-timing.txt"),timing+Environment.NewLine,new UTF8Encoding(false));}
             check(true,timing);
             ProofChecks(check,nativeLike,catalog,fixtureDirectory);
+            InventoryPreparationChecks(check,nativeLike,catalog);
         }
     }
 #endif

@@ -43,24 +43,96 @@ namespace DragLab.Domain.Mechanics
             {
                 try
                 {
-                    if(profile==null||!ReferenceEquals(current,catalog)||!authored.MatchesCurrent(current)||
-                        profile.firstPurchasePending!=firstPurchasePending||profile.vehicleStock==null||
-                        profile.vehicleStock.version!=version||profile.vehicleStock.seed!=seed||
-                        profile.vehicleStock.generation!=generation||profile.vehicleStock.purchases!=purchases||
-                        profile.vehicleStock.completedRuns!=completedRuns||profile.vehicleStock.knowledgeRevision!=knowledgeRevision||
-                        profile.vehicleStock.listings==null||profile.vehicleStock.listings.Count!=listings.Length||
-                        profile.parts==null||profile.parts.Count!=ownedPartIds.Length)return false;
+                    if(!SourcesMatch(profile,current))return false;
                     for(int i=0;i<ownedPartIds.Length;i++)
                     {
                         var part=profile.parts[i];if(part==null||part.instanceId!=ownedPartIds[i])return false;
                     }
-                    for (int i = 0; i < engineSlots.Length; i++)
-                        if (engineSlots[i] != MechanicalCatalog.EngineSlots[i]) return false;
                     for(int i=0;i<listings.Length;i++)if(!SameOffer(listings[i],profile.vehicleStock.listings[i]))return false;
                     return true;
                 }
                 catch(Exception){return false;}
             }
+
+            internal bool SourcesMatch(PlayerProfile profile,MechanicalCatalog current)
+            {
+                if(profile==null||!ReferenceEquals(current,catalog)||!authored.MatchesCurrent(current)||
+                    profile.firstPurchasePending!=firstPurchasePending||profile.vehicleStock==null||
+                    profile.vehicleStock.version!=version||profile.vehicleStock.seed!=seed||
+                    profile.vehicleStock.generation!=generation||profile.vehicleStock.purchases!=purchases||
+                    profile.vehicleStock.completedRuns!=completedRuns||profile.vehicleStock.knowledgeRevision!=knowledgeRevision||
+                    profile.vehicleStock.listings==null||profile.vehicleStock.listings.Count!=listings.Length||
+                    profile.parts==null||profile.parts.Count!=ownedPartIds.Length)return false;
+                for(int i=0;i<engineSlots.Length;i++)
+                    if(engineSlots[i]!=MechanicalCatalog.EngineSlots[i])return false;
+                return true;
+            }
+        }
+
+        // The caller advances this only on the owner thread. Listing copies and
+        // identity sets stay private until an exact final comparison succeeds.
+        // A miss falls back to ordinary pricing, including its error ordering.
+        internal sealed class InventoryPreparation
+        {
+            readonly PlayerProfile owner;
+            readonly MechanicalCatalog catalog;
+            readonly Certificate candidate;
+            readonly HashSet<string> ids=new HashSet<string>();
+            readonly HashSet<string> components;
+            int nextOffer;
+            internal bool Complete { get; private set; }
+            internal bool Published { get; private set; }
+
+            internal InventoryPreparation(PlayerProfile profile,MechanicalCatalog source,
+                MarketCatalogLayout.ReadyContentToken token,string[] ownedIds)
+            {
+                owner=profile;catalog=source;
+                candidate=new Certificate(profile,source,token,new VehicleOffer[profile.vehicleStock.listings.Count],
+                    ownedIds,typedValidated:true,inventoryOnly:true);
+                components=new HashSet<string>(ownedIds);
+                RecordTypedCoreRun();
+            }
+
+            internal bool Advance(int itemCap,double softMilliseconds)
+            {
+                if(Complete)return true;
+                try
+                {
+                    if(!ReferenceEquals(owner.catalog,catalog))return Finish();
+                    if(nextOffer==candidate.listings.Length)
+                    {
+                        using var store=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.ListingProofStore);
+                        if(candidate.Matches(owner,catalog))
+                        {
+                            var bucket=buckets.GetValue(owner,_=>new Bucket());
+                            Volatile.Write(ref bucket.current,candidate);
+                            Published=true;
+                        }
+                        return Finish();
+                    }
+
+                    if(!candidate.SourcesMatch(owner,catalog))return Finish();
+                    using var reader=CartApplyCatalogReaders.Scoped(catalog);
+                    using var validate=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.VehicleListingCore);
+                    long start=System.Diagnostics.Stopwatch.GetTimestamp();
+                    for(int count=0;nextOffer<candidate.listings.Length&&count<Math.Max(1,itemCap);count++)
+                    {
+                        var pending=owner.vehicleStock.listings[nextOffer];
+                        if(!TryCopyOffer(pending,out var offer)||!SameOffer(pending,offer)||
+                            candidate.firstPurchasePending&&!offer.firstStarter||
+                            VehicleListings.ValidateReadOnlyOffer(offer,reader,ids,components)!=null)
+                            return Finish();
+                        candidate.listings[nextOffer++]=offer;
+                        double elapsed=(System.Diagnostics.Stopwatch.GetTimestamp()-start)*1000.0/System.Diagnostics.Stopwatch.Frequency;
+                        if(elapsed>=softMilliseconds)break;
+                    }
+                    // Publication gets its own frame after the last listing.
+                    return false;
+                }
+                catch(Exception){return Finish();}
+            }
+
+            bool Finish(){Complete=true;return true;}
         }
 
         static readonly ConditionalWeakTable<PlayerProfile,Bucket> buckets=new ConditionalWeakTable<PlayerProfile,Bucket>();
@@ -89,7 +161,8 @@ namespace DragLab.Domain.Mechanics
         internal static bool TryValidateTyped(PlayerProfile profile,MechanicalCatalog catalog,bool includeInventoryProof=false)
             =>TryValidateExact(profile,catalog,true,includeInventoryProof,out _);
 
-        static bool TryValidateExact(PlayerProfile profile,MechanicalCatalog catalog,bool typed,bool includeInventoryProof,out string result)
+        static bool TryValidateExact(PlayerProfile profile,MechanicalCatalog catalog,bool typed,bool includeInventoryProof,
+            out string result,bool recordHit=true)
         {
             result=null;
             if(profile==null||!buckets.TryGetValue(profile,out var bucket))return false;
@@ -101,9 +174,26 @@ namespace DragLab.Domain.Mechanics
                 return false;
             }
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
-            if(typed)Interlocked.Increment(ref typedProofHits);else Interlocked.Increment(ref proofHits);
+            if(recordHit){if(typed)Interlocked.Increment(ref typedProofHits);else Interlocked.Increment(ref proofHits);}
 #endif
             return true;
+        }
+
+        internal static InventoryPreparation BeginInventoryPreparation(PlayerProfile profile)
+        {
+            var catalog=profile?.catalog;
+            if(catalog==null||profile.parts==null||VehicleListings.ValidateMarketHeader(profile.vehicleStock,profile.firstPurchasePending)!=null||
+                TryValidateExact(profile,catalog,true,true,out _,recordHit:false)||
+                !MarketCatalogLayout.TryCaptureReadyContentToken(catalog,out var token))
+                return null;
+            var partIds=new string[profile.parts.Count];
+            for(int i=0;i<partIds.Length;i++)
+            {
+                var part=profile.parts[i];
+                if(part==null)return null;
+                partIds[i]=part.instanceId;
+            }
+            return new InventoryPreparation(profile,catalog,token,partIds);
         }
 
         internal static void RecordTypedCoreRun()

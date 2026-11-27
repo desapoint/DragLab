@@ -1311,3 +1311,23 @@ The three scaled Windows replays from the same package passed 243 checks with ze
 The two populated replays still included one fresh dealership validation each. The large replay's peak included 62.954 ms of Inventory price capture, including 23.302 ms for core listing validation and 13.035 ms to store its proof. The accumulated batch CPU dropped about 243 ms in that replay and the transition had 53 measured frames versus 52 previously. Cold Inventory and other measured native stalls still exceed the S06 target.
 
 Independent high review approved the scoped checkpoint after verifying the frozen builds, physical input and frame traces, and SQLite integrity, asset identities and refill receipts across all scaled primary and backup saves.
+
+### Pace cold dealership validation before Inventory pricing
+
+A populated Inventory build can prepare the existing exact typed listing proof in owner-thread steps. Each step validates privately copied offers with the same per-offer rules as synchronous quote validation. It retains the global listing and component ID sets across steps. A separate final frame compares every offer, ordered owned part ID, stock header and authored input before publishing. The prepared proof is limited to Inventory and can be reused by the regular price batch. The regular batch still checks all pricing and ownership dependencies, and the normal action fences still apply.
+
+A failed or stale preparation falls back to ordinary validation and its original error ordering. Navigation and invalidation retire pending work with the browser build. The managed cases cover an unpublished partial proof, a same-revision change to an already inspected listing, a duplicate across steps, an in-place authored edit, and successful publication limited to Inventory. The source keeps complete shop, cart and public validation behavior on their existing paths.
+
+The Windows build `diagnostic-inventory-cold-proof-win-20261127-121817424` and Editor verification `diagnostic-inventory-cold-proof-ed-20261127-122114344` passed on the same 2,245 unchanged inputs. The nine Editor reports passed 372,351 checks. The scaled real-input replays `reports/player-fixtures/inventory-cold-proof-*-20261127-122503133` passed 243 checks with zero runtime errors and preserved all 51 intervals, including the seven tail frames per phase and two terminal frames per replay.
+
+| Inventory workload | Peak frame before → after | Frames above 50 ms before → after | Preparation and price CPU before → after | Sampled frames before → after |
+| --- | ---: | ---: | ---: | ---: |
+| 1 car, 0 spares | 21.407 → 21.587 ms | 0 → 0 | 0 → 0 ms | 60 → 59 |
+| 5 cars, 24 spares | 59.330 → 29.206 ms | 1 → 0 | 239.804 → 263.155 ms | 54 → 57 |
+| 20 cars, 96 spares | 76.697 → 37.669 ms | 1 → 0 | 414.881 → 404.114 ms | 53 → 60 |
+
+The two populated saves each used nine listing validation frames and a separate proof publication frame. The largest measured preparation step, including the exact source check, took 8.796 ms. The medium replay reached ready 14.426 ms sooner and the large replay 36.190 ms later. Both improved peak frame time while the medium case used more total preparation and pricing CPU. The large replay still recorded 92.776 ms in Garage selection, 89.318 ms after adding brakes for installation, and refill frames above 50 ms. S06 remains open.
+
+The exact broader Windows Parts browser suite passed 421 checks with zero runtime errors. It verified that invalid same-revision listing prices still block action publication and that real warning actions still open the expected content. The raw browser run is `reports/player-fixtures/inventory-cold-proof-browser-20261127-122503133`.
+
+Independent high review approved the checkpoint after checking both frozen inputs, the Parts frame traces and the primary and backup databases. The scaled fixtures matched the prior replay's stable ownership, stock, component identities, driving preferences and refill receipt amounts.

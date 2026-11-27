@@ -127,10 +127,62 @@ namespace DragLab.Domain.Mechanics {
  }
  static string ValidateCore(PlayerProfile p,ICartCatalogRead explicitCatalog,
      Func<ComponentCondition,string> validateCondition=null,
-     Func<VehicleOffer,string> validateDisclosure=null){using var measure=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.VehicleListingCore);
- var stock=p.vehicleStock;if(stock==null||stock.version!=1||stock.seed==0||stock.generation<0||stock.purchases<0||stock.completedRuns<0||stock.knowledgeRevision<0||stock.listings==null||stock.listings.Count>100)return "Invalid vehicle market.";if(p.firstPurchasePending&&(stock.listings.Count!=3||stock.listings.Any(o=>o==null||!o.firstStarter)))return "Initial market must contain the three fully disclosed starter choices.";var ids=new HashSet<string>();var components=new HashSet<string>(p.parts.Select(i=>i.instanceId));
- foreach(var o in stock.listings){if(o==null||string.IsNullOrEmpty(o.listingId)||!ids.Add(o.listingId)||o.price<=0||o.cataloguePrice<0||o.reputation<0||o.stock==null||o.parts==null||o.fuel==null||o.fluids==null||!MechanicsSchema.Finite(o.mileageKm)||o.mileageKm<0)return "Invalid vehicle listing.";var disclosureValidator=validateDisclosure??VehicleInspection.Validate;if(disclosureValidator(o)!=null)return disclosureValidator(o);var spec=explicitCatalog.Spec(o.model);var map=new Dictionary<PartCategory,string>();foreach(var part in o.parts){var d=explicitCatalog.FindDefinition(part.definitionId);if(d==null||!explicitCatalog.Fits(spec,d)||!components.Add(part.instanceId)||(validateCondition==null?part.condition.Validate():validateCondition(part.condition))!=null||(part.condition.elements??Array.Empty<EngineElement>()).Any(e=>!EngineElements.FaultAllowed(d.category,e))||map.ContainsKey(d.category))return "Invalid listing component identity/fitment/condition.";map.Add(d.category,d.id);}var build=explicitCatalog.Resolve(o.model,map,o.stock);if(!build.Drivable||o.fuel.Validate(build.spec.fuel)!=null||o.fluids.Validate(build.spec.fluids)!=null)return "Invalid listing build/resources.";}
- return null;}
+     Func<VehicleOffer,string> validateDisclosure=null)
+ {
+     using var measure=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.VehicleListingCore);
+     var error=ValidateMarketHeader(p.vehicleStock,p.firstPurchasePending);
+     if(error!=null)return error;
+     var ids=new HashSet<string>();
+     var components=new HashSet<string>(p.parts.Select(i=>i.instanceId));
+     foreach(var offer in p.vehicleStock.listings)
+     {
+         error=ValidateOffer(offer,explicitCatalog,ids,components,validateCondition,validateDisclosure);
+         if(error!=null)return error;
+     }
+     return null;
+ }
+
+ internal static string ValidateMarketHeader(VehicleStockState stock,bool firstPurchasePending)
+ {
+     if(stock==null||stock.version!=1||stock.seed==0||stock.generation<0||stock.purchases<0||
+         stock.completedRuns<0||stock.knowledgeRevision<0||stock.listings==null||stock.listings.Count>100)
+         return "Invalid vehicle market.";
+     if(firstPurchasePending&&(stock.listings.Count!=3||stock.listings.Any(o=>o==null||!o.firstStarter)))
+         return "Initial market must contain the three fully disclosed starter choices.";
+     return null;
+ }
+
+ internal static string ValidateReadOnlyOffer(VehicleOffer offer,ICartCatalogRead catalog,
+     HashSet<string> ids,HashSet<string> components)
+     => ValidateOffer(offer,catalog,ids,components,OrderedCartQueryProjection.ValidateConditionForQuery,
+         VehicleInspection.ValidateForQuery);
+
+ static string ValidateOffer(VehicleOffer offer,ICartCatalogRead catalog,HashSet<string> ids,HashSet<string> components,
+     Func<ComponentCondition,string> validateCondition,Func<VehicleOffer,string> validateDisclosure)
+ {
+     if(offer==null||string.IsNullOrEmpty(offer.listingId)||!ids.Add(offer.listingId)||offer.price<=0||
+         offer.cataloguePrice<0||offer.reputation<0||offer.stock==null||offer.parts==null||offer.fuel==null||
+         offer.fluids==null||!MechanicsSchema.Finite(offer.mileageKm)||offer.mileageKm<0)
+         return "Invalid vehicle listing.";
+     var disclosureValidator=validateDisclosure??VehicleInspection.Validate;
+     string disclosureError=disclosureValidator(offer);
+     if(disclosureError!=null)return disclosureError;
+     var spec=catalog.Spec(offer.model);
+     var map=new Dictionary<PartCategory,string>();
+     foreach(var part in offer.parts)
+     {
+         var definition=catalog.FindDefinition(part.definitionId);
+         if(definition==null||!catalog.Fits(spec,definition)||!components.Add(part.instanceId)||
+             (validateCondition==null?part.condition.Validate():validateCondition(part.condition))!=null||
+             (part.condition.elements??Array.Empty<EngineElement>()).Any(e=>!EngineElements.FaultAllowed(definition.category,e))||
+             map.ContainsKey(definition.category))
+             return "Invalid listing component identity/fitment/condition.";
+         map.Add(definition.category,definition.id);
+     }
+     var build=catalog.Resolve(offer.model,map,offer.stock);
+     return !build.Drivable||offer.fuel.Validate(build.spec.fuel)!=null||offer.fluids.Validate(build.spec.fluids)!=null
+         ? "Invalid listing build/resources." : null;
+ }
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
  internal static long ValidationProofHitsForChecks=>VehicleListingsValidationProof.ProofHitsForChecks;
  internal static long ValidationCoreRunsForChecks=>VehicleListingsValidationProof.CoreRunsForChecks;
