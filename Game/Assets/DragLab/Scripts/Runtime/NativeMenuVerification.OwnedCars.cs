@@ -183,6 +183,7 @@ namespace DragLab.Runtime
             int signatures=NativePartPreviewCache.LegacyCarSignatureJsonCount;
             try
             {
+                yield return OwnedPreviewLoadingChecks(car);
                 yield return Click(input,"ownedCar:"+id);
                 var plot=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
                 var actual=plot.Series[0].Inspection;
@@ -255,6 +256,63 @@ namespace DragLab.Runtime
             }
         }
 
+        IEnumerator WaitOwnedPreview(VisualElement preview)
+        {
+            float deadline=Time.realtimeSinceStartup+30;
+            while(preview!=null && preview.childCount==0 && Time.realtimeSinceStartup<deadline)yield return null;
+        }
+
+        IEnumerator OwnedPreviewLoadingChecks(OwnedCar car)
+        {
+            var profile=game.Profile;
+            string paint=car.paintHex;
+            byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);
+            var scroll=shell.Root.Q<ScrollView>("ownedCars");
+            Vector2 offset=scroll.scrollOffset;
+            try
+            {
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                var card=shell.Root.Q<Button>("ownedCar:"+car.instanceId);
+                var retired=card.Q("carPreview");
+                Check(card.enabledInHierarchy&&retired.childCount==0&&card.Q("ownedCardHp")!=null,
+                    "A rebuilt roster exposes its exact actionable card and physical facts before loading artwork");
+                yield return null;
+                scroll.ScrollTo(card);
+                float deadline=Time.realtimeSinceStartup+30;
+                while(!shell.IsOwnedPreviewLoadingForChecks(retired) && retired.childCount==0 &&
+                    Time.realtimeSinceStartup<deadline)yield return null;
+                Check(shell.IsOwnedPreviewLoadingForChecks(retired),
+                    "The previous card starts asynchronously loading before its visual ticket is replaced");
+
+                car.paintHex="#19375A";
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                var replacement=shell.Root.Q<Button>("ownedCar:"+car.instanceId);
+                var preview=replacement.Q("carPreview");
+                yield return null;
+                scroll.ScrollTo(replacement);
+                yield return WaitOwnedPreview(preview);
+                var actual=preview.Query<Image>().ToList();
+                var oracle=(VisualElement)typeof(NativeMenuShell).GetMethod("CarPreview",BindingFlags.Static|BindingFlags.NonPublic)
+                    .Invoke(null,new object[]{MechanicsOwnership.Resolve(profile,car,profile.catalog),car.paintHex});
+                var expected=oracle.Query<Image>().ToList();
+                Check(actual.Count>0&&actual.Count==expected.Count&&actual.Zip(expected,(left,right)=>
+                    left.sprite==right.sprite&&left.name==right.name&&left.tintColor==right.tintColor&&
+                    left.style.left.Equals(right.style.left)&&left.style.top.Equals(right.style.top)&&
+                    left.style.width.Equals(right.style.width)&&left.style.height.Equals(right.style.height)&&
+                    left.style.rotate.Equals(right.style.rotate)).All(matches=>matches),
+                    "The published async preview preserves synchronous layer assets, paint, order and geometry");
+                Check(retired.panel==null&&retired.childCount==0&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),
+                    "A replaced card never receives late preview layers and artwork loading leaves the save intact");
+                yield return Capture("owned-async-preview");
+            }
+            finally
+            {
+                car.paintHex=paint;
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                scroll.scrollOffset=offset;
+            }
+        }
+
         IEnumerator OwnedCarChecks(WindowsKeyboardProbe input)
         {
             var original = game.Profile;
@@ -279,10 +337,16 @@ namespace DragLab.Runtime
                 string baseline = JsonUtility.ToJson(fixture);
                 Check(shell.Root.Q("ownedCarGrid").Query(className:"owned-car-card").ToList().Count==fixture.cars.Count,"Grid shows every owned instance, including duplicate models");
                 Check(shell.Root.Query(className:"car-current").ToList().Count==1,"Only the actual current owned instance is marked");
+                var previewScroll=shell.Root.Q<ScrollView>("ownedCars");
+                Vector2 beforePreviews=previewScroll.scrollOffset;
                 foreach (var car in fixture.cars) {
                     var card = shell.Root.Q("ownedCar:"+car.instanceId);
+                    if(card!=null)previewScroll.ScrollTo(card);
+                    yield return WaitOwnedPreview(card?.Q("carPreview"));
                     Check(card!=null && card.Q("carPreview")?.Query<Image>().ToList().Count>0,"Layered preview and exact card ID exist: "+car.instanceId);
                 }
+                previewScroll.scrollOffset=beforePreviews;
+                yield return null;
                 Check(((Label)shell.Root.Q("ownedCar:"+first.instanceId).Q(className:"car-condition")).text.Contains("worn"),"Worn installed component is visible without healing");
                 Check(((Label)shell.Root.Q("ownedCar:"+second.instanceId).Q(className:"car-condition")).text.Contains("failed"),"Failed brakes remain a component warning instead of disabling all cars");
                 Check(((Label)shell.Root.Q("ownedCar:"+fixture.cars[2].instanceId).Q(className:"car-condition")).text.Contains("Unavailable"),"Missing engine remains visibly unavailable");

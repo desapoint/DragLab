@@ -1448,3 +1448,23 @@ The Windows browser suite passed 421 real-input checks with zero runtime errors,
 In the paired 20-car/96-spare replay, the first brake-detail frame fell from 63.496 to 32.449 ms. Its measured detail work fell from 43.334 to 11.747 ms and the 31.740 ms main-thread stat projection was removed from that frame. The whole brake interaction peaked at 39.774 ms, down from 63.496 ms. Time through readiness was 2,346.505 ms before and 2,333.544 ms after. The replay still has three interaction frames above 50 ms in Garage and Inventory. Startup is outside those measured interactions. S06 remains open.
 
 Independent high review approved the scoped checkpoint after checking the frozen manifests, Windows DLL, native phase traces and save pairs. Fault and occupied-slot handling received source review. Android and visual acceptance remain open.
+
+### Load visible owned-car artwork asynchronously
+
+Garage builds the roster and exact car facts before loading the layered previews. It starts a Unity resource request group for one visible card or the open detail at a time. The owner thread selects the art family, polls the requests and uses the shared layer builder to apply paint and fitted-wheel geometry. The family selection still has a small synchronous metadata lookup. Replaced cards cannot receive late layers. A grid card that becomes offscreen returns to the queue, and a retired request drains without starting another sprite group. Deterministic screenshots wait for the eligible artwork in the view.
+
+The final Windows build `diagnostic-owned-async-previews-final-win-20261127-223254573` passed with 2,245 frozen source inputs and zero drift. The raw replays are `reports/player-fixtures/owned-async-previews-final-*-20261127-223351555`.
+
+The three scaled Windows replays passed 246 real-input checks with zero runtime errors and complete samples through all 51 interactions and their tails. All six primary and backup comparisons passed SQLite integrity and foreign-key checks and matched stable durable state, receipt outcomes and driving settings. The focused Garage suite passed 14 checks, including the actionable card before art, real in-flight replacement, exact layer sprites, order, tint and geometry, and the deterministic 1280×720 roster capture.
+
+The race smoke test exercised the synchronous shared layer builder and captured both lanes in motion. Its first isolated run lacked the audio settings file required by the pause lock test. The same binary, with a fresh save and archived default audio settings, passed 201 checks with zero runtime errors through the race visuals, pause, results and held-writer cases. The broader suite then failed the 50 ms finish budget on a 92.024 ms settlement dispatch or wait step. The race trace records zero owned-preview work during driving and results. Evidence is under `owned-async-previews-final-race-art-20261127-223656392`.
+
+| Owned cars / spares | First Garage roster build | Full first sampled startup frame |
+| --- | ---: | ---: |
+| 1 / 0 | 34.624 → 29.794 ms | 772.341 → 773.239 ms |
+| 5 / 24 | 77.182 → 56.191 ms | 804.461 → 803.357 ms |
+| 20 / 96 | 3,485.604 → 154.306 ms | 4,272.044 → 1,065.655 ms |
+
+These are paired samples against `f8675a6`. In the large replay the initial frame’s synchronous art work fell from 3,332.411 ms to zero. The largest later preview scope was 6.760 ms, on a 60.130 ms frame. The cold car-detail click still regressed from 86.628 to 114.252 ms. Its 73.098 ms detail scope includes 49.186 ms of maintenance and only 0.001 ms of preview work. Garage also recorded a separate 74.468 ms frame with 54.489 ms in the owned route and 0.004 ms in previews. Raw counts of frames above 50 ms, including startup, rose from 2/2/4 to 3/3/5 across the small, medium and large saves. Initial roster assembly, cold selection, rating publication and the full S06 gate remain open.
+
+Independent high review approved this scoped artwork checkpoint after checking the frozen inputs and player, the Garage capture, all scaled frame sequences and the six durable comparisons. Android and player visual acceptance remain open.

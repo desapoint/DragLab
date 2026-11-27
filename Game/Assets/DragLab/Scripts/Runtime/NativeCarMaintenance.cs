@@ -13,6 +13,7 @@ namespace DragLab.Runtime
         readonly List<RacingSurface> maintenanceSurfaces = new List<RacingSurface>();
         void ClearOwnedDetailContent()
         {
+            CancelOwnedDetailPreviews();
             foreach (var surface in maintenanceSurfaces) surfaces.Remove(surface);
             maintenanceSurfaces.Clear();
             foreach(var surface in ownedStatsSurfaces)surfaces.Remove(surface);ownedStatsSurfaces.Clear();

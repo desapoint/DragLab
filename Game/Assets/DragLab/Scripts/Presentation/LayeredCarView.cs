@@ -33,13 +33,73 @@ namespace DragLab.Presentation
         [Serializable] class Layer { public string id; public string file; public int z; public Placement placement; public bool rotateWithWheel; }
         [Serializable] class Placement { public string mode; public string anchor; public float x; public float y; public float[] offset; public float scale = 1; public float[] pivotNormalized; }
 
-        public void Build(VehicleSpec spec, Color paint, int laneOrder = 0, bool includeSlipEffects = true)
+        // Polled on the Unity thread. Unity owns resource loading and object
+        // integration. A completed request keeps the exact layer sprites alive
+        // until the caller has attached them to its own presentation.
+        internal sealed class PreviewArtLoad
         {
-            Build(VehicleArt.Resolve(spec), paint, laneOrder, includeSlipEffects);
-            nominalRadiusM = spec.wheelRadiusM;
+            readonly string artId,root;
+            ResourceRequest manifestRequest;
+            Manifest manifest;
+            ResourceRequest[] sprites;
+
+            internal PreviewArtLoad(string artId)
+            {
+                this.artId=artId;
+                root="Sprites/Vehicles/"+artId+"/";
+                manifestRequest=Resources.LoadAsync<TextAsset>(root+"car-sprite");
+            }
+
+            internal bool Ready(bool loadSprites)
+            {
+                if(manifestRequest!=null)
+                {
+                    if(!manifestRequest.isDone)return false;
+                    if(!loadSprites)return true;
+                    manifest=ReadManifest(artId,manifestRequest.asset as TextAsset);
+                    manifestRequest=null;
+                    sprites=new ResourceRequest[manifest.layers.Length];
+                    for(int i=0;i<sprites.Length;i++)
+                        sprites[i]=Resources.LoadAsync<Sprite>(LayerPath(root,manifest.layers[i]));
+                }
+                foreach(var sprite in sprites)if(!sprite.isDone)return false;
+                return true;
+            }
+
+            internal void Build(LayeredCarView view, CarVisualSetup setup, Color paint)
+            {
+                view.BuildLayers(manifest,index=>sprites[index].asset as Sprite,paint,0,false,setup.NominalWheelRadiusM);
+                view.ApplySetup(setup);
+            }
         }
 
+        public void Build(VehicleSpec spec, Color paint, int laneOrder = 0, bool includeSlipEffects = true)
+            => BuildArt(VehicleArt.Resolve(spec), paint, laneOrder, includeSlipEffects, spec.wheelRadiusM);
+
         public void Build(string artId, Color paint, int laneOrder = 0, bool includeSlipEffects = true)
+        {
+            float nominal=0;
+            foreach(var definition in Resources.LoadAll<VehicleDefinition>("Data/Vehicles"))
+                if(definition.spec.artId==artId){nominal=definition.spec.wheelRadiusM;break;}
+            BuildArt(artId,paint,laneOrder,includeSlipEffects,nominal);
+        }
+
+        static string LayerPath(string root,Layer layer)=>root+System.IO.Path.GetFileNameWithoutExtension(layer.file);
+
+        static Manifest ReadManifest(string artId,TextAsset json)
+        {
+            if(json==null)throw new InvalidOperationException("Missing car manifest: "+artId);
+            return JsonUtility.FromJson<Manifest>(json.text);
+        }
+
+        void BuildArt(string artId,Color paint,int laneOrder,bool includeSlipEffects,float nominal)
+        {
+            string root="Sprites/Vehicles/"+artId+"/";
+            var manifest=ReadManifest(artId,Resources.Load<TextAsset>(root+"car-sprite"));
+            BuildLayers(manifest,index=>Resources.Load<Sprite>(LayerPath(root,manifest.layers[index])),paint,laneOrder,includeSlipEffects,nominal);
+        }
+
+        void BuildLayers(Manifest manifest,Func<int,Sprite> load,Color paint,int laneOrder,bool includeSlipEffects,float nominal)
         {
             for (int i = transform.childCount - 1; i >= 0; i--)
             {
@@ -49,23 +109,18 @@ namespace DragLab.Presentation
                 if (Application.isPlaying) Destroy(child); else DestroyImmediate(child);
             }
             rotating.Clear(); paintLayers.Clear(); geometry.Clear(); TireSizeScale = 1;
-            nominalRadiusM = 0;
-            foreach (var definition in Resources.LoadAll<VehicleDefinition>("Data/Vehicles"))
-                if (definition.spec.artId == artId) { nominalRadiusM = definition.spec.wheelRadiusM; break; }
-            string root = "Sprites/Vehicles/" + artId + "/";
-            TextAsset json = Resources.Load<TextAsset>(root + "car-sprite");
-            if (json == null) throw new InvalidOperationException("Missing car manifest: " + artId);
-            var manifest = JsonUtility.FromJson<Manifest>(json.text);
+            nominalRadiusM=nominal;
             artworkRadius = manifest.anchors.rearWheel.radius / PixelsPerUnit;
             frontWheel=new Vector3((manifest.anchors.frontWheel.x-manifest.canvas.width*.5f)/PixelsPerUnit,(manifest.canvas.height*.5f-manifest.anchors.frontWheel.y)/PixelsPerUnit,0);
             rearWheel=new Vector3((manifest.anchors.rearWheel.x-manifest.canvas.width*.5f)/PixelsPerUnit,(manifest.canvas.height*.5f-manifest.anchors.rearWheel.y)/PixelsPerUnit,0);
-            foreach (var layer in manifest.layers)
+            for(int i=0;i<manifest.layers.Length;i++)
             {
+                var layer=manifest.layers[i];
                 var obj = new GameObject(layer.id);
                 obj.transform.SetParent(transform, false);
                 var renderer = obj.AddComponent<SpriteRenderer>();
                 renderer.sharedMaterial = RenderMaterials.Sprite;
-                renderer.sprite = Resources.Load<Sprite>(root + System.IO.Path.GetFileNameWithoutExtension(layer.file));
+                renderer.sprite = load(i);
                 if (renderer.sprite == null) throw new InvalidOperationException("Sprite must import as Single: " + layer.file);
                 renderer.sortingOrder = laneOrder + layer.z;
                 if (layer.placement.mode == "anchor")

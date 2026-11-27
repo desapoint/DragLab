@@ -47,6 +47,17 @@ namespace DragLab.Runtime
         Button ownedUse;
         internal bool OwnedDetailsOpen => !dealerMode && ownedDetailId != null && game.ScreenName == "Garage" && Visible;
         readonly List<RacingSurface> ownedSurfaces = new List<RacingSurface>();
+        sealed class OwnedPreviewWork
+        {
+            internal VisualElement Host,Target;
+            internal string Model,Family,FallbackArt,Paint;
+            internal CarVisualSetup Setup;
+            internal bool Detail;
+        }
+        readonly List<OwnedPreviewWork> ownedPreviewQueue=new List<OwnedPreviewWork>();
+        OwnedPreviewWork ownedPreviewActive;
+        LayeredCarView.PreviewArtLoad ownedPreviewLoad;
+        int ownedPreviewFrame=-1;
         internal int OwnedGridBuildCount { get; private set; }
         internal int OwnedScopedRefillRefreshCount { get; private set; }
         internal void InvalidateOwnedGrid() => ownedRevision = -1;
@@ -92,6 +103,7 @@ namespace DragLab.Runtime
                 scopedRefill=TryRefreshPublishedRefill(publication,profile,units);
             if (!scopedRefill && (!ReferenceEquals(ownedProfile,profile) || ownedRevision != profile.revision || ownedSelection != profile.selectedOwnedVehicleId || ownedTorque != units || ownedOwnerEpoch!=ProfileStore.OwnerEpoch))
                 BuildOwnedCars(profile,units);
+            AdvanceOwnedPreview();
             if(ownedRatingUpdates==null)return;
             var ready=new List<KeyValuePair<string,OwnedRatingResult>>();while(ownedRatingUpdates.TryDequeue(out var update)){ready.Add(update);}
             bool finished=ownedRatings!=null&&ownedRatings.IsCompleted;
@@ -283,6 +295,7 @@ namespace DragLab.Runtime
             }
             foreach (var surface in ownedSurfaces) surfaces.Remove(surface);
             ownedSurfaces.Clear();
+            ownedPreviewQueue.Clear();
             Vector2 scroll = ownedScroll.scrollOffset; ownedGrid.Clear();ownedEntries.Clear();
             ownedProfile = profile; ownedRevision = profile.revision; ownedSelection = profile.selectedOwnedVehicleId; ownedTorque = units;
             ownedCatalog = profile.catalog;
@@ -309,8 +322,7 @@ namespace DragLab.Runtime
                     BuildResolution build;
                     using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
                         build = MechanicsOwnership.Resolve(profile,car,profile.catalog);
-                    using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Preview))
-                        visual.Add(CarPreview(build,car.paintHex));
+                    QueueOwnedPreview(card,visual,build,car.paintHex,false);
                     OwnedInspection inspected;
                     using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.CardInspection)) {
                         inspected=InspectOwned(car,includeChassis:true);
@@ -475,8 +487,7 @@ namespace DragLab.Runtime
             BuildResolution detailBuild;
             using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
                 detailBuild = MechanicsOwnership.Resolve(profile,car,profile.catalog);
-            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Preview))
-                visual.Add(CarPreview(detailBuild,car.paintHex));
+            QueueOwnedPreview(body,visual,detailBuild,car.paintHex,true);
             body.Add(CopyCarSummary(card.Q("carSummary")));
             if(comparing)ComparisonSummary(body.Q(className:"car-summary"),selected,viewedInspection.Stats,ownedEntries[car.instanceId]);
             using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailStatsAndDyno)) {
@@ -513,20 +524,105 @@ namespace DragLab.Runtime
             var number = new Label(value); number.AddToClassList("car-fact-value"); row.Add(number);
             return number;
         }
-        static VisualElement CarPreview(BuildResolution build,string paintHex)
+        void QueueOwnedPreview(VisualElement host,VisualElement visual,BuildResolution build,string paint,bool detail)
+        {
+            var preview=CreateCarPreview();
+            visual.Add(preview);
+            ownedPreviewQueue.Add(new OwnedPreviewWork
+            {
+                Host=host,Target=preview,Model=build.spec.id,Family=build.spec.modelFamily,FallbackArt=build.spec.artId,
+                Paint=paint,Setup=CarVisualSetup.Capture(build.spec,build.tune),Detail=detail
+            });
+        }
+
+        void CancelOwnedDetailPreviews()=>ownedPreviewQueue.RemoveAll(work=>work.Detail);
+
+        bool OwnedPreviewCurrent(OwnedPreviewWork work) =>
+            work.Target.panel!=null && (work.Detail?ownedDetailContent:ownedGrid).Contains(work.Host);
+
+        bool OwnedPreviewVisible(OwnedPreviewWork work,bool detail,Rect viewport) =>
+            work.Detail==detail && OwnedPreviewCurrent(work) &&
+            (detail || !work.Host.ClassListContains("hidden") && viewport.width>0 && viewport.height>0 &&
+                viewport.Overlaps(work.Host.worldBound));
+
+        bool HasPendingVisibleOwnedPreview
+        {
+            get
+            {
+                if(!Visible || game.ScreenName!="Garage" || dealerMode || disposalCarId!=null)return false;
+                bool detail=OwnedDetailsOpen;
+                var viewport=ownedScroll.contentViewport.worldBound;
+                return ownedPreviewActive!=null&&OwnedPreviewVisible(ownedPreviewActive,detail,viewport) ||
+                    ownedPreviewQueue.Any(work=>OwnedPreviewVisible(work,detail,viewport));
+            }
+        }
+
+        internal bool IsOwnedPreviewLoadingForChecks(VisualElement target) => ReferenceEquals(ownedPreviewActive?.Target,target);
+
+        void AdvanceOwnedPreview()
+        {
+            if(dealerMode || disposalCarId!=null || ownedPreviewFrame==Time.frameCount ||
+                ownedPreviewActive==null&&ownedPreviewQueue.Count==0)return;
+            ownedPreviewFrame=Time.frameCount;
+            try
+            {
+                bool detail=OwnedDetailsOpen;
+                var viewport=ownedScroll.contentViewport.worldBound;
+                if(ownedPreviewActive!=null)
+                {
+                    using var timing=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Preview);
+                    var work=ownedPreviewActive;
+                    bool visible=OwnedPreviewVisible(work,detail,viewport);
+                    if(!ownedPreviewLoad.Ready(visible))return;
+                    if(visible)
+                        FillCarPreview(work.Target,view=>ownedPreviewLoad.Build(view,work.Setup,PreviewPaint(work.Paint)));
+                    else if(OwnedPreviewCurrent(work))ownedPreviewQueue.Add(work);
+                    ownedPreviewActive=null;ownedPreviewLoad=null;
+                    return;
+                }
+
+                int index=ownedPreviewQueue.FindIndex(work=>OwnedPreviewVisible(work,detail,viewport));
+                if(index<0)return;
+                using var requestTiming=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Preview);
+                ownedPreviewActive=ownedPreviewQueue[index];ownedPreviewQueue.RemoveAt(index);
+                var next=ownedPreviewActive;
+                ownedPreviewLoad=new LayeredCarView.PreviewArtLoad(VehicleArt.Resolve(next.Model,next.Family,next.FallbackArt));
+            }
+            catch(Exception error)
+            {
+                if(ownedPreviewActive!=null && OwnedPreviewCurrent(ownedPreviewActive))
+                    ownedPreviewActive.Target.tooltip=error.Message;
+                ownedPreviewActive=null;ownedPreviewLoad=null;
+            }
+        }
+
+        static VisualElement CreateCarPreview()
         {
             var preview = new VisualElement { name = "carPreview", pickingMode = PickingMode.Ignore }; preview.AddToClassList("car-preview");
+            return preview;
+        }
+
+        static Color PreviewPaint(string paintHex)=>ColorUtility.TryParseHtmlString(paintHex,out var paint)?paint:Color.white;
+
+        static VisualElement CarPreview(BuildResolution build,string paintHex)
+        {
+            var preview=CreateCarPreview();
+            FillCarPreview(preview,view=>{view.Build(build.spec,PreviewPaint(paintHex),0,false);view.ApplySetup(build.spec,build.tune);});
+            return preview;
+        }
+
+        static void FillCarPreview(VisualElement preview,Action<LayeredCarView> populate)
+        {
             var stage = new GameObject("Owned car preview source") { hideFlags = HideFlags.HideAndDontSave };
             stage.transform.position = new Vector3(-10000,-10000,0);
             try {
                 var view = stage.AddComponent<LayeredCarView>();
-                Color paint; if (!ColorUtility.TryParseHtmlString(paintHex,out paint)) paint = Color.white;
-                view.Build(build.spec,paint,0,false); view.ApplySetup(build.spec,build.tune);
+                populate(view);
                 var layers = stage.GetComponentsInChildren<SpriteRenderer>().Where(layer => layer.enabled && layer.sprite != null).OrderBy(layer => layer.sortingOrder).ToArray();
-                if (layers.Length == 0) return preview;
+                if (layers.Length == 0) return;
                 Bounds bounds = layers[0].bounds; foreach (var layer in layers) bounds.Encapsulate(layer.bounds);
                 foreach (var layer in layers) {
-                    var box=layer.bounds;var center=layer.transform.TransformPoint(layer.sprite.bounds.center);var size=Vector3.Scale(layer.sprite.bounds.size,layer.transform.lossyScale);
+                    var center=layer.transform.TransformPoint(layer.sprite.bounds.center);var size=Vector3.Scale(layer.sprite.bounds.size,layer.transform.lossyScale);
                     var image = new Image { sprite = layer.sprite, tintColor = layer.color, scaleMode = ScaleMode.StretchToFill, pickingMode = PickingMode.Ignore };
                     image.style.position = Position.Absolute;
                     image.style.left = Length.Percent((center.x-size.x*.5f-bounds.min.x)/bounds.size.x*100);
@@ -537,12 +633,14 @@ namespace DragLab.Runtime
                     image.name="carLayer:"+layer.gameObject.name;preview.Add(image);
                 }
                 float aspect = bounds.size.y/bounds.size.x;
+                // An asynchronously filled placeholder can already have a width
+                // from layout. Use it now and track subsequent width changes.
+                if(preview.layout.width>0)preview.style.height=preview.layout.width*aspect;
                 preview.RegisterCallback<GeometryChangedEvent>(evt => {
                     if (evt.newRect.width > 0 && !Mathf.Approximately(evt.newRect.width,evt.oldRect.width))
                         preview.style.height = evt.newRect.width*aspect;
                 });
             } finally { stage.SetActive(false); Destroy(stage); }
-            return preview;
         }
     }
 }

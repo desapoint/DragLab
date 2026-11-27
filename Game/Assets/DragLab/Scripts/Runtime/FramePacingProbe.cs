@@ -242,10 +242,11 @@ namespace DragLab.Runtime
             double gridBuild=OwnedCost(OwnedPhase.GridBuild);
             double detailBuild=OwnedCost(OwnedPhase.DetailBuild);
             double refillRecovery=OwnedCost(OwnedPhase.RefillRecovery);
-            if(gridBuild==0&&detailBuild==0&&refillRecovery==0) return;
+            double preview=OwnedCost(OwnedPhase.Preview);
+            if(gridBuild==0&&detailBuild==0&&refillRecovery==0&&preview==0) return;
             ownedDetailRows.Add(new OwnedDetailRow {
                 frame=frame,phase=phase,gridBuild=gridBuild,buildResolve=OwnedCost(OwnedPhase.BuildResolve),
-                cardInspection=OwnedCost(OwnedPhase.CardInspection),preview=OwnedCost(OwnedPhase.Preview),
+                cardInspection=OwnedCost(OwnedPhase.CardInspection),preview=preview,
                 detailBuild=detailBuild,detailStatsAndDyno=OwnedCost(OwnedPhase.DetailStatsAndDyno),
                 ratingPreparation=OwnedCost(OwnedPhase.RatingPreparation),refillRecovery=refillRecovery,
                 maintenance=OwnedCost(OwnedPhase.Maintenance),maintenanceRebuildPreview=OwnedCost(OwnedPhase.MaintenanceRebuildPreview)
