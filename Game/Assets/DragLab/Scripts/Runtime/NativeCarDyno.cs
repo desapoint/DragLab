@@ -19,7 +19,7 @@ namespace DragLab.Runtime
                 var cached=viewedInspection??=InspectOwned(car);if(cached==null)throw new InvalidOperationException("Inspection unavailable");
                 var stats=cached.Stats;
                 if(comparedTo!=null){panel.Add(ComparisonDyno(comparedTo,stats,"ownedDynoPlot"));return panel;}
-                var healthy=OwnedHealthy(car,cached);
+                var healthy=OwnedHealthy(cached);
                 TorqueUnit units = SharedUnitSettings.Current.torque;
                 panel.Add(new NativeDynoPanel(new[] {
                     new NativeDynoSeries("Current","Current",stats,NativeDynoStyle.Primary),

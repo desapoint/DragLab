@@ -84,8 +84,8 @@ namespace DragLab.Runtime
                         int legacyBefore=NativePartPreviewCache.LegacyCarSignatureJsonCount;
                         refresh.Invoke(shell,null);
                         var warmDyno=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
-                        int expectedSignatures=ReferenceEquals(car,fixture.SelectedCar)||string.IsNullOrEmpty(fixture.SelectedCar?.engineAssemblyId)?1:2;
-                        Check(NativePartPreviewCache.LegacyCarSignatureJsonCount-legacyBefore==expectedSignatures,"Same-render detail refresh computes only the required current/viewed legacy car signatures");
+                        Check(NativePartPreviewCache.LegacyCarSignatureJsonCount==legacyBefore,
+                            "Same-render detail refresh reuses typed inputs without computing a legacy car signature");
                         Check(warmDyno!=null&&ReferenceEquals(warmDyno.Series[0].Inspection,initialCurrent)&&ReferenceEquals(warmDyno.Series[1].Inspection,initialHealthy),"Same-render detail refresh reuses the warm current and no-wear inspection references");
                         if(warmDyno==null||warmDyno.Series==null||warmDyno.Series.Count<2){yield break;}
 
@@ -166,6 +166,95 @@ namespace DragLab.Runtime
                 }
             }finally{if(shell.ModalOpen)typeof(NativeMenuShell).GetMethod("CloseDialog",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(shell,null);field.SetValue(game,original);game.settings=original.driving;shell.InvalidateOwnedGrid();}
         }
+        IEnumerator OwnedInspectionCacheChecks(WindowsKeyboardProbe input)
+        {
+            var profile=game.Profile;
+            var car=profile.SelectedCar;
+            string id=car.instanceId;
+            long revision=profile.revision,commit=profile.storageCommit;
+            double oil=car.fluids.oilLitres,coolant=car.fluids.coolantLitres;
+            var fitted=profile.componentsPart(PartCategory.HeadIntake);
+            float fittedHealth=fitted.condition.health;
+            var authored=profile.catalog.Find(fitted.definitionId);
+            var unrelated=profile.catalog.parts.First(definition=>definition.category==PartCategory.Body&&
+                !definition.id.StartsWith(car.vehicleId+"/",StringComparison.Ordinal));
+            int unrelatedPrice=unrelated.price;
+            float power=authored.power;
+            int signatures=NativePartPreviewCache.LegacyCarSignatureJsonCount;
+            try
+            {
+                yield return Click(input,"ownedCar:"+id);
+                var plot=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                var actual=plot.Series[0].Inspection;
+                var healthy=plot.Series[1].Inspection;
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                plot=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                Check(ReferenceEquals(plot.Series[0].Inspection,actual)&&ReferenceEquals(plot.Series[1].Inspection,healthy),
+                    "Forced owned detail rebuild reuses both exact typed dyno results");
+                unrelated.price++;
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                plot=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                Check(ReferenceEquals(plot.Series[0].Inspection,actual)&&ReferenceEquals(plot.Series[1].Inspection,healthy),
+                    "Unrelated authored edits preserve the scoped owned-car inspection");
+                unrelated.price=unrelatedPrice;
+
+                authored.power+=.05f;
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                plot=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                var fresh=InspectionBuild.Capture(profile,car);
+                var expected=CarInspection.CalculatePrepared(fresh,CarInspection.PrepareCar(fresh),false);
+                Check(!ReferenceEquals(plot.Series[0].Inspection,actual)&&!ReferenceEquals(plot.Series[1].Inspection,healthy)&&
+                    Math.Abs(plot.Series[0].Inspection.peakHp-expected.peakHp)<.001&&
+                    Math.Abs(plot.Series[0].Inspection.peakTorque-expected.peakTorque)<.001,
+                    "Same-revision fitted definition edit invalidates both curves and matches the live physics oracle");
+                authored.power=power;
+
+                double firstOil=oil+.20,finalOil=oil+.40;
+                car.fluids.oilLitres=firstOil;
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                car.fluids.oilLitres=finalOil;
+                bool staleRatingShown=false;
+                float deadline=Time.realtimeSinceStartup+40;
+                while(!shell.HasPublishedRefillRatingForChecks(id,finalOil,coolant)&&Time.realtimeSinceStartup<deadline)
+                {
+                    staleRatingShown|=shell.HasPublishedRefillRatingForChecks(id,firstOil,coolant);
+                    yield return null;
+                }
+                plot=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                Check(!staleRatingShown&&shell.HasPublishedRefillRatingForChecks(id,finalOil,coolant),
+                    "A same-revision fluid edit rejects the pending rating and publishes the replacement");
+                Check(plot.Series[0].Inspection.source.startingFluids.oilLitres==finalOil&&
+                    plot.Series[1].Inspection.source.startingFluids.oilLitres==finalOil&&
+                    plot.Series[0].Inspection.vehicleMassKg>actual.vehicleMassKg&&
+                    plot.Series[1].Inspection.vehicleMassKg>healthy.vehicleMassKg&&fitted.condition.health==fittedHealth&&
+                    profile.revision==revision&&profile.storageCommit==commit,
+                    "Current and no-wear inspections reflect live fluid mass without saving or healing");
+                var beforeRemoval=plot.Series[0].Inspection;
+                int originalIndex=profile.cars.IndexOf(car);
+                profile.cars.RemoveAt(originalIndex);
+                try
+                {
+                    shell.InvalidateOwnedGrid();shell.Refresh();
+                    Check(!shell.OwnedDetailsOpen&&shell.Root.Q("ownedCar:"+id)==null,
+                        "Same-owner removal retires the detail and roster entry");
+                }
+                finally { profile.cars.Insert(originalIndex,car); }
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                yield return Click(input,"ownedCar:"+id);
+                var reintroduced=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                Check(reintroduced!=null&&!ReferenceEquals(reintroduced.Series[0].Inspection,beforeRemoval),
+                    "A reintroduced owned ID does not reuse the removed inspection");
+                Check(NativePartPreviewCache.LegacyCarSignatureJsonCount==signatures,
+                    "Native Garage rebuild and rating publication avoid the legacy JSON car signature");
+            }
+            finally
+            {
+                unrelated.price=unrelatedPrice;
+                authored.power=power;
+                car.fluids.oilLitres=oil;
+            }
+        }
+
         IEnumerator OwnedCarChecks(WindowsKeyboardProbe input)
         {
             var original = game.Profile;

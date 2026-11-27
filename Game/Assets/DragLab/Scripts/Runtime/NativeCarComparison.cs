@@ -13,50 +13,84 @@ namespace DragLab.Runtime
     {
         sealed class OwnedInspection
         {
+            readonly MechanicalCatalog catalog;
+            readonly int revision;
+            readonly ConcreteInstalledBuildInput input;
+            readonly PartCategory[] engineSlots;
+            readonly CartInspectionMemo.DefinitionReads definitions=new CartInspectionMemo.DefinitionReads();
+            internal readonly long Generation;
             internal CarInspection Stats, Healthy;
             internal Task<CarInspection> Driving;
-            internal string Fingerprint;
+
+            internal OwnedInspection(MechanicalCatalog catalog,ConcreteInstalledBuildInput input,long generation)
+            {
+                this.catalog=catalog;revision=catalog.AuthoringRevision;this.input=input;Generation=generation;
+                engineSlots=(PartCategory[])MechanicalCatalog.EngineSlots.Clone();
+            }
+            internal bool Matches(MechanicalCatalog current,ConcreteInstalledBuildInput candidate)
+            {
+                if(!ReferenceEquals(catalog,current)||revision!=current.AuthoringRevision||
+                    !engineSlots.SequenceEqual(MechanicalCatalog.EngineSlots)||!input.SameInspectionInputs(candidate))return false;
+                using var reader=CartApplyCatalogReaders.Scoped(catalog);
+                return definitions.Matches(reader);
+            }
+            internal InspectionBuild CaptureSource(bool healthy)
+            {
+                using var reader=new CartApplyWorkingSet.ScopedCartCatalogRead(catalog){ObserveDefinition=definitions.Record};
+                return input.Inspection(reader,healthy);
+            }
         }
         readonly Dictionary<string,OwnedInspection> carInspections=new Dictionary<string,OwnedInspection>();
-        PlayerProfile inspectionProfile;
+        long inspectionOwnerEpoch=-1,inspectionGeneration;
         string comparingOwnedId,comparingDealerId;
         Button ownedCompare,dealerCompare;
         internal int InspectionCaptureCount {get;private set;}
-        OwnedInspection InspectOwned(OwnedCar car)
+        void SynchronizeOwnedInspectionEpoch()
         {
-            if(inspectionProfile!=game.Profile) {
-                carInspections.Clear();inspectionProfile=game.Profile;
-            }
-            if(car==null||string.IsNullOrEmpty(car.engineAssemblyId))return null;
-            string fingerprint=NativePartPreviewCache.CarSignature(game.Profile,car);
-            if(carInspections.TryGetValue(car.instanceId,out var cached)&&cached?.Fingerprint==fingerprint)return cached;
+            var ownerEpoch=ProfileStore.OwnerEpoch;
+            if(inspectionOwnerEpoch==ownerEpoch)return;
+            inspectionOwnerEpoch=ownerEpoch;
+            carInspections.Clear();ownedRatingCache.Clear();ownedRatingRecency.Clear();ownedRatingNodes.Clear();
+        }
+        OwnedInspection InspectOwned(OwnedCar car,bool includeChassis=false)
+        {
+            SynchronizeOwnedInspectionEpoch();
+            if(car==null||!includeChassis&&string.IsNullOrEmpty(car.engineAssemblyId))return null;
+            var profile=game.Profile;
             try {
-                var source=InspectionBuild.Capture(game.Profile,car);
-                cached=new OwnedInspection {Fingerprint=fingerprint,Stats=NativePartBrowser.Inspect(source,partPreviewCache)};
+                var input=ConcreteInstalledBuildInput.Capture(profile,car);
+                if(carInspections.TryGetValue(car.instanceId,out var cached)&&cached.Matches(profile.catalog,input))return cached;
+                var inspection=new OwnedInspection(profile.catalog,input,checked(++inspectionGeneration));
+                inspection.Stats=NativePartBrowser.Inspect(inspection.CaptureSource(false),partPreviewCache);
+                carInspections[car.instanceId]=inspection;
                 InspectionCaptureCount++;
-            }catch(Exception){cached=null;}
-            carInspections[car.instanceId]=cached;return cached;
+                return inspection;
+            } catch(Exception) {
+                carInspections.Remove(car.instanceId);
+                return null;
+            }
         }
         Task<CarInspection> OwnedDriving(OwnedCar car)
         {
             var cached=InspectOwned(car);
             if(cached==null)return Task.FromException<CarInspection>(new InvalidOperationException("Inspection unavailable"));
             if(cached.Driving==null) {
-                if(TryGetOwnedRating(car.instanceId,out var rating)&&rating.Context==cached.Fingerprint&&rating.Driving!=null)
+                if(TryGetOwnedRating(car.instanceId,out var rating)&&rating.Context==cached.Generation&&rating.Driving!=null)
                     cached.Driving=Task.FromResult(rating.Driving);
                 else {
-                    var source=InspectionBuild.Capture(game.Profile,car);var prepared=CarInspection.PrepareCar(source);
+                    var source=cached.Stats.source;var prepared=CarInspection.PrepareCar(source);
                     cached.Driving=Task.Run(()=>CarInspection.CalculatePrepared(source,prepared));
                 }
             }
             return cached.Driving;
         }
         CarInspection OwnedHealthy(OwnedCar car)
-            =>OwnedHealthy(car,InspectOwned(car));
-        CarInspection OwnedHealthy(OwnedCar car,OwnedInspection cached)
+            =>OwnedHealthy(InspectOwned(car));
+
+        CarInspection OwnedHealthy(OwnedInspection cached)
         {
             if(cached==null)throw new InvalidOperationException("Inspection unavailable");
-            if(cached.Healthy==null){var source=InspectionBuild.Capture(game.Profile,car,healthy:true);cached.Healthy=NativePartBrowser.Inspect(source,partPreviewCache);}
+            if(cached.Healthy==null)cached.Healthy=NativePartBrowser.Inspect(cached.CaptureSource(true),partPreviewCache);
             return cached.Healthy;
         }
         Task<CarInspection> DealerDriving(DealerModel model)

@@ -1351,3 +1351,25 @@ The initial native rebuild check queried the immediate button text. The shared d
 Compared with the `b4700dc` cold Inventory replays, the large cold detail work fell from 54.297 to 47.634 ms. It still includes 27.151 ms of maintenance and 6.294 ms inside its rebuild preview. The full cold selection frame grew slightly, and the small partial oil replay still had one frame above 50 ms. These are single paired traces with all sampled frames included. S06 remains open.
 
 Independent high review approved this checkpoint after verifying both input manifests, the final four native reports and exact durable parity for stable rows, driving settings and receipt amounts on all scaled primary and backup saves.
+
+### Use typed Garage inspection and rating inputs
+
+Garage caches Current and No wear inspections on one detached installed-build input. It checks the fitted bindings, parts, tuning and fluids, and records the definitions read by build resolution, including reference equipment and individual wheel and tire overrides. Cache reads compare the authored values directly. The roster, details, and shared owned inspection consumers no longer build a JSON car signature for this path.
+
+The roster's background worker receives the detached simulation and a generation number. Before adopting the result, Garage checks the current owner epoch, the exact owned ID, and the same typed source facts. A stale same-revision result is discarded and the roster queues the current inspection. In-flight work may still be shared across changes that leave the physical inputs equal. Roster rebuilds evict removed cars, and owner-epoch changes clear the cache. The separate Stats-panel driving request retains its existing detached calculation and panel lifecycle.
+
+The Windows build and Editor run `diagnostic-owned-typed-roster-win-20261127-170102599` and `diagnostic-owned-typed-roster-ed-20261127-170151727` exited successfully with 2,245 matching source inputs. The four Editor reports passed 1,963 checks. The initial fitted-parts verification expected one or two legacy JSON signatures on a warm refresh. The production-identical verification package `diagnostic-owned-typed-roster-verified-win-20261127-170501483` updates that assertion to require zero and retains the existing cache and fuel checks. All other frozen inputs match the Editor run.
+
+Final Windows real-input cache and fitted-parts suites passed 10 and 93 checks with zero runtime errors, including mixed tires and wheels, missing engines, same-revision fitted and unrelated authored edits, rejection of an obsolete queued rating, accurate mass updates on both curves, and eviction on removal.
+
+The same package passed 243 scaled checks with zero runtime errors. All 51 interaction intervals include seven tail frames and two terminal frames per replay. The raw runs are `reports/player-fixtures/owned-typed-roster-verified-*-20261127-170548493`.
+
+| Owned cars / spares | Garage selection peak | Partial oil peak | Coolant peak | Final oil peak |
+| --- | ---: | ---: | ---: | ---: |
+| 1 / 0 | 88.959 → 87.954 ms | 51.983 → 32.799 ms | 34.798 → 22.761 ms | 36.102 → 22.495 ms |
+| 5 / 24 | 83.754 → 82.656 ms | 47.883 → 36.059 ms | 34.498 → 23.547 ms | 31.611 → 24.702 ms |
+| 20 / 96 | 93.795 → 82.689 ms | 49.542 → 43.977 ms | 44.893 → 29.387 ms | 33.197 → 26.963 ms |
+
+These are paired runs against `36dbc06`. The direct typed stage eliminates the native owned signature and rejects stale rating publication while leaving the independent cart and legacy signature callers in their existing scopes. The largest cold detail still allocates work for maintenance, measured at 22.428 ms inside the 41.816 ms detail build. The 20-car fixture also recorded brake-add frames at 66.572 and 90.756 ms. S06 remains open.
+
+Independent high review approved the checkpoint after checking the frozen source, final traces, SQLite integrity and durable parity across all six scaled primary and backup saves.
