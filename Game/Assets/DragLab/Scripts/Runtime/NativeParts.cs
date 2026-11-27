@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.UIElements;
 using DragLab.Domain;
@@ -73,6 +76,7 @@ namespace DragLab.Runtime
         const int MaxPartWindowLayoutValidationAttempts=4;
         Action partDetailPurchaseAction;
         PartDetailWork partDetailWork;
+        readonly PartDetailStatWorker partDetailStatWorker=new PartDetailStatWorker();
         sealed class PartDetailWork
         {
             internal string Id,Source,Page;
@@ -88,8 +92,49 @@ namespace DragLab.Runtime
             internal VisualElement Root;
             internal ScrollView Scroll;
             internal Action PurchaseAction;
+            internal OrderedCartQueryProjection.BrowserOfferStats PendingStats;
+            internal Task<InspectionStatPresentation> StatsWorker;
+            internal bool CacheOfferStats;
             internal readonly List<RacingSurface> Surfaces=new List<RacingSurface>();
             internal readonly Dictionary<string,Action> ActionCallbacks=new Dictionary<string,Action>();
+        }
+
+        // A cancelled ticket drops its result. It can occupy this one slot
+        // until projection finishes, but cannot queue more abandoned work.
+        sealed class PartDetailStatWorker
+        {
+            int active;
+
+            internal Task<InspectionStatPresentation> TryStart(OrderedCartQueryProjection.BrowserOfferStats projection)
+            {
+                if(Interlocked.CompareExchange(ref active,1,0)!=0)return null;
+                try
+                {
+                    var culture=CultureInfo.ReadOnly(CultureInfo.CurrentCulture);
+                    var worker=Task.Run(() =>
+                    {
+                        var previous=CultureInfo.CurrentCulture;
+                        try
+                        {
+                            CultureInfo.CurrentCulture=culture;
+                            return projection.Capture();
+                        }
+                        finally
+                        {
+                            CultureInfo.CurrentCulture=previous;
+                            Volatile.Write(ref active,0);
+                        }
+                    });
+                    _=worker.ContinueWith(static fault=>{_=fault.Exception;},CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted|TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
+                    return worker;
+                }
+                catch
+                {
+                    Volatile.Write(ref active,0);
+                    throw;
+                }
+            }
         }
         bool partStepHoldRequested,partStepHeld;
         bool partAwaitingCatalog,partLastWindowAccepted,partsLegacyActive,partBuildFailed;
@@ -142,6 +187,7 @@ namespace DragLab.Runtime
         internal int PartBrowserDetailDataGeneration=>partDetailDataGeneration;
         internal int PartBrowserDetailPresentationGeneration=>partDetailPresentationGeneration;
         internal int PartBrowserDetailPhase=>partDetailWork?.Phase??-1;
+        internal int PartDetailStatWorkerLaunchCount{get;private set;}
         bool CurrentPartDetailData=>partsDetailId!=null&&partDetailActionsReady&&partDetailDataGeneration==partDataGeneration&&partDetailPresentationGeneration==partPresentationGeneration&&acceptedPartFacts!=null;
         internal bool PartBrowserDetailCurrent=>!cartPageOpen&&CurrentPartDetailData;
         internal bool PartBrowserActionsEnabled=>partActionsEnabled;
@@ -1185,7 +1231,7 @@ namespace DragLab.Runtime
             {
                 case 0:
                     using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.BrowserOffer))
-                        partsBrowser.Evaluate(game.Profile,work.Entry);
+                        work.PendingStats=partsBrowser.PrepareDetail(game.Profile,work.Entry);
                     work.DisplayEntry=work.Entry;
                     if(work.Entry.Source=="New")
                     {
@@ -1193,12 +1239,21 @@ namespace DragLab.Runtime
                         var draft=PurchaseDraft(work.Entry);
                         if(draft.Individual)
                         {
-                            var preview=partsBrowser.PreviewNewUnit(game.Profile,work.Entry,draft.Role,draft.Positions);
+                            var preview=partsBrowser.PreviewNewUnit(game.Profile,work.Entry,draft.Role,draft.Positions,
+                                true,out work.PendingStats);
                             work.DisplayEntry=work.Entry.CopyForPresentation(preview);
                         }
                     }
+                    if(work.PendingStats!=null)
+                    {
+                        work.CacheOfferStats=ReferenceEquals(work.DisplayEntry,work.Entry);
+                        if(work.CacheOfferStats)work.DisplayEntry=work.Entry.CopyForPresentation();
+                        StartPartDetailStats(work);
+                    }
                     PartDetailEvaluationMilliseconds+=ElapsedPartMs(start);work.Offer=work.Entry;work.Origin=PartOrigin(work.Offer);work.Phase++;break;
-                case 1:BuildPartDetailBody(work);PartDetailFactsMilliseconds+=ElapsedPartMs(start);work.Phase++;break;
+                case 1:
+                    if(!TryCompletePartDetailStats(work))return;
+                    BuildPartDetailBody(work);PartDetailFactsMilliseconds+=ElapsedPartMs(start);work.Phase++;break;
                 case 2:BuildPartDetailActions(work);PartDetailActionsMilliseconds+=ElapsedPartMs(start);work.Phase++;break;
                 case 3:BuildPartDetailStats(work);PartDetailStatsMilliseconds+=ElapsedPartMs(start);work.Phase++;break;
                 case 4:RefreshPendingPartDetailPrice(work);PartDetailPriceMilliseconds+=ElapsedPartMs(start);work.Phase++;break;
@@ -1207,6 +1262,13 @@ namespace DragLab.Runtime
                 default:
                     if(work.Root.layout.width<=0||work.Root.layout.height<=0)
                     {PartDetailLayoutWaitFrames++;PartDetailLayoutWaitMilliseconds+=ElapsedPartMs(start);if(++work.LayoutWaitFrames>3){CancelPartDetailWork();FailPartBrowserBuild("Part details did not complete layout.");}break;}
+                    if(work.CacheOfferStats)
+                    {
+                        work.Entry.TypedStats=work.DisplayEntry.TypedStats;
+                        work.Entry.TypedProposed=work.DisplayEntry.TypedProposed;
+                        work.Entry.Reason=work.DisplayEntry.Reason;
+                        work.Entry.TypedDetailEvaluated=true;
+                    }
                     Vector2 publishOffset=work.PreserveExisting&&partsDetailScroll!=null?partsDetailScroll.scrollOffset:work.Offset;
                     if(partsDetail!=null){foreach(var surface in partDetailSurfaces)if(surface!=null)surfaces.Remove(surface);partDetailSurfaces.Clear();partsDetail.RemoveFromHierarchy();}
                     partsDetail=work.Root;partsDetail.name="partsDetail";partsDetail.style.position=Position.Relative;partsDetail.style.left=StyleKeyword.Null;partsDetail.style.right=StyleKeyword.Null;partsDetail.style.top=StyleKeyword.Null;partsDetail.style.bottom=StyleKeyword.Null;partsDetailScroll=work.Scroll;RegisterStagedPartSurfaces(work.Surfaces);partDetailSurfaces.AddRange(work.Surfaces);work.Surfaces.Clear();
@@ -1218,6 +1280,33 @@ namespace DragLab.Runtime
             }}catch(Exception error){CancelPartDetailWork();FailPartBrowserBuild(error.Message);return;}
             finally{PartDetailBuildMilliseconds+=ElapsedPartMs(start);}
             if(partDetailWork==work&&partStepHoldRequested){partStepHoldRequested=false;partStepHeld=true;}
+        }
+        void StartPartDetailStats(PartDetailWork work)
+        {
+            if(work.PendingStats==null)return;
+            work.StatsWorker=partDetailStatWorker.TryStart(work.PendingStats);
+            if(work.StatsWorker==null)return;
+            work.PendingStats=null;
+            PartDetailStatWorkerLaunchCount++;
+        }
+        bool TryCompletePartDetailStats(PartDetailWork work)
+        {
+            StartPartDetailStats(work);
+            if(work.PendingStats!=null)return false;
+            var worker=work.StatsWorker;
+            if(worker==null)return true;
+            if(!worker.IsCompleted)return false;
+            work.StatsWorker=null;
+            if(worker.Status==TaskStatus.RanToCompletion)
+            {
+                work.DisplayEntry.TypedStats=worker.Result;
+                return true;
+            }
+            var error=worker.Exception?.GetBaseException()??new InvalidOperationException("Part comparison could not be calculated.");
+            if(!work.CacheOfferStats)throw error;
+            work.DisplayEntry.TypedProposed=null;
+            work.DisplayEntry.Reason="Performance estimate unavailable: "+error.Message;
+            return true;
         }
         void AddPartDetailSurface(VisualElement owner,RacingSurface.Kind kind)
         {

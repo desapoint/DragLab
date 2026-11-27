@@ -259,7 +259,11 @@ namespace DragLab.Runtime
                 "Warm Shop/Brakes browser is ready for the exact seeded full set.");
 
             var purchasePhase = BeginScaledSavePhase("brake-add-install");
+            int statWorkerLaunches = shell.PartDetailStatWorkerLaunchCount;
             yield return ClickPartCard(input, "new:" + brakeDefinitionId);
+            Check(shell.PartDetailStatWorkerLaunchCount == statWorkerLaunches + 1 &&
+                brakeEntry.TypedStats != null && shell.Root.Q("partQuickStats") != null,
+                "The first visible brake detail uses one stat worker and publishes its completed comparison.");
             yield return Click(input, "partAdd");
             RequireScaled(shell.ModalOpen && shell.Root.Q("partPurchaseDestination:Install") != null,
                 "Actual brake purchase dialog exposes install destination.");

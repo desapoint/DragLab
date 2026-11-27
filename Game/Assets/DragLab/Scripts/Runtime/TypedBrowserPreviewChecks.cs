@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Threading.Tasks;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
 using UnityEngine;
@@ -179,6 +180,14 @@ namespace DragLab.Runtime
                 TypedBrowserCheck(trace, InspectionMatches(typedOffer.Proposed, legacyOffer.Proposed) &&
                     Canonical(typedOffer.Stats) == Canonical(expectedStats) && typedOwner.cash == source.cash,
                     "Proposed inspection and Part Summary/Effects/Specific stats / " + (planned ? "Planned" : "Current"));
+                var deferred = OrderedCartQueryProjection.EvaluateBrowserOffer(typedOwner, browser,
+                    legacyOffer.Definition.id, legacyOffer.AssetId, false, null, includeStats: true, deferStats: true);
+                var workerStats = deferred.DeferredStats == null ? null :
+                    Task.Run(deferred.DeferredStats.Capture).GetAwaiter().GetResult();
+                TypedBrowserCheck(trace, deferred.Stats == null && workerStats != null
+                    && Canonical(workerStats) == Canonical(expectedStats)
+                    && InspectionMatches(deferred.Proposed, legacyOffer.Proposed),
+                    "Detached worker projection matches synchronous stats and inspection / " + page + "/" + planned);
                 trace.Add("CASE|OFFER|definition=" + definitionId + "|mode=" + (planned ? "Planned" : "Current") + "|fit=" + typedOffer.Compatibility);
             }
         }
@@ -391,6 +400,17 @@ namespace DragLab.Runtime
                     legacyBrowser.Reference, legacyPreview.Proposed, request);
                 TypedBrowserCheck(trace, Canonical(typedPreview.Stats) == Canonical(expectedStats),
                     "Multi-position stats use the effective planned reference / " + caseName);
+                var deferred = OrderedCartQueryProjection.PreviewBrowserNewUnit(typedOwner, typedInput,
+                    ReservedBuildContext.FromImportedResults(null), new CartQueryClockInput(CartPreviewCharacterizationFixtures.FixedNowTicks), true,
+                    typedTireId, typedRole, typedPositionsForPreview.Where(position => position.Corner == 1 || position.Corner == 2), true, true);
+                var workerStats = deferred.DeferredStats == null ? null :
+                    Task.Run(deferred.DeferredStats.Capture).GetAwaiter().GetResult();
+                TypedBrowserCheck(trace, deferred.Stats == null && workerStats != null
+                    && Canonical(workerStats) == Canonical(expectedStats)
+                    && deferred.SecondaryTotal == typedPreview.SecondaryTotal
+                    && deferred.SecondaryLocalUnits == typedPreview.SecondaryLocalUnits
+                    && deferred.SecondaryExpressUnits == typedPreview.SecondaryExpressUnits,
+                    "Detached multi-position projection preserves stats and stock split / " + caseName);
                 int expectedLocal = caseName == "matching-base" || caseName == "nonmatching-hold" || caseName == "expired-base" ? 1 : 2;
                 int expectedExpress = expectedLocal == 1 ? 1 : 0;
                 int expectedFee = expectedExpress == 1 ? 5 : 0;

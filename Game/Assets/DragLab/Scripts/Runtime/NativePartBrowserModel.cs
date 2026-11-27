@@ -262,7 +262,11 @@ namespace DragLab.Runtime
         }
         internal NativePartEntry PreviewNewUnit(NativePartEntry offer,string role,IEnumerable<string> selection)=>PreviewNewUnit(actual,offer,role,selection);
         internal NativePartEntry PreviewNewUnit(PlayerProfile owner,NativePartEntry offer,string role,IEnumerable<string> selection)
+            =>PreviewNewUnit(owner,offer,role,selection,false,out _);
+        internal NativePartEntry PreviewNewUnit(PlayerProfile owner,NativePartEntry offer,string role,IEnumerable<string> selection,
+            bool deferStats,out OrderedCartQueryProjection.BrowserOfferStats deferredStats)
         {
+            deferredStats=null;
             if(TypedBrowser!=null)
             {
                 var positions=OrderedCartQueryProjection.BrowserPositions(owner,TypedBrowser,offer.Definition.id,role);
@@ -271,7 +275,8 @@ namespace DragLab.Runtime
                 var typed=requested.Select(value=>{int index=Array.IndexOf(currentPositions,value);return index>=0&&index<positions.Length?(BrowserPosition?)positions[index]:null;})
                     .Where(value=>value.HasValue).Select(value=>value.Value).ToArray();
                 var result=OrderedCartQueryProjection.PreviewBrowserNewUnit(owner,CartQueryInput.Capture(draftLines),
-                    PrototypeGame.CartReservationsForQuery(owner),PrototypeGame.CartQueryClock(),plannedReference,offer.Definition.id,role,typed,true);
+                    PrototypeGame.CartReservationsForQuery(owner),PrototypeGame.CartQueryClock(),plannedReference,offer.Definition.id,role,typed,true,deferStats);
+                deferredStats=result.DeferredStats;
                 string reason=string.Join("\n",new[]{result.Reason,result.SecondaryFailure?.ErrorMessage}.Where(value=>!string.IsNullOrWhiteSpace(value)));
                 var typedEntry=new NativePartEntry{Id=offer.Id,Source="New",Definition=offer.Definition,Owned=offer.Owned,Price=result.Price,
                     Compatibility=result.Compatibility,Reason=reason,Ready=true,RequiresMatchingSet=result.RequiresMatchingSet,
@@ -313,40 +318,49 @@ namespace DragLab.Runtime
             if(Reference==null){e.Ready=true;e.Reason="Attach an engine to compare performance.";}
         }
         internal void Evaluate(NativePartEntry e)=>Evaluate(actual,e);
+        internal OrderedCartQueryProjection.BrowserOfferStats PrepareDetail(PlayerProfile owner,NativePartEntry entry)
+        {
+            if(TypedBrowser!=null)return EvaluateTyped(owner,entry,true,true);
+            Evaluate(owner,entry);
+            return null;
+        }
+        OrderedCartQueryProjection.BrowserOfferStats EvaluateTyped(PlayerProfile owner,NativePartEntry e,bool includeDetails,bool deferStats)
+        {
+            if(owner==null)throw new InvalidOperationException("A live selected profile is required for this scoped browser read.");
+            if(e.Ready&&(!includeDetails||e.TypedDetailEvaluated))return null;
+            var timer=System.Diagnostics.Stopwatch.StartNew();EvaluationCount++;
+            OrderedCartQueryProjection.BrowserOfferStats deferred=null;
+            try
+            {
+                BrowserPosition? position=null;
+                if(e.Unit!=null&&e.Position!=null)
+                {
+                    var positions=OrderedCartQueryProjection.BrowserPositions(owner,TypedBrowser,e.Definition.id,e.Unit.element.role);
+                    var displayPositions=Positions(owner,e);
+                    int index=Array.IndexOf(displayPositions,e.Position);
+                    if(index>=0&&index<positions.Length)position=positions[index];
+                }
+                var preview=OrderedCartQueryProjection.EvaluateBrowserOffer(owner,TypedBrowser,e.Definition.id,e.AssetId,e.Unit!=null,position,
+                    includeStats:includeDetails,includeInspection:includeDetails,deferStats:deferStats);
+                e.Compatibility=preview.Compatibility;e.Reason=preview.Reason;e.RequiresMatchingSet=preview.RequiresMatchingSet;
+                e.TypedProposed=preview.Proposed;e.TypedStats=preview.Stats;e.Ready=true;
+                e.TypedSecondaryFailure=preview.SecondaryFailure;
+                if(preview.SecondaryFailure!=null)e.Reason=string.Join("\n",new[]{e.Reason,preview.SecondaryFailure.ErrorMessage}.Where(value=>!string.IsNullOrWhiteSpace(value)));
+                if(preview.Position.HasValue&&e.Unit!=null)
+                {
+                    var displayPositions=Positions(owner,e);var positions=OrderedCartQueryProjection.BrowserPositions(owner,TypedBrowser,e.Definition.id,e.Unit.element.role);
+                    int index=Array.IndexOf(positions,preview.Position.Value);if(index>=0&&index<displayPositions.Length)e.Position=displayPositions[index];
+                }
+                var changes=preview.Change;for(int i=0;i<e.Change.Length;i++)e.Change[i]=changes[i];
+                deferred=preview.DeferredStats;
+            }
+            catch(Exception error){e.Ready=true;e.Reason="Performance estimate unavailable: "+error.Message;}
+            finally{e.TypedDetailEvaluated=includeDetails&&deferred==null;EvaluationMilliseconds+=timer.Elapsed.TotalMilliseconds;}
+            return deferred;
+        }
         internal void Evaluate(PlayerProfile owner,NativePartEntry e,bool includeDetails=true)
         {
-            if(TypedBrowser!=null)
-            {
-                if(owner==null)throw new InvalidOperationException("A live selected profile is required for this scoped browser read.");
-                if(e.Ready&&(!includeDetails||e.TypedDetailEvaluated))return;
-                var timer=System.Diagnostics.Stopwatch.StartNew();EvaluationCount++;
-                try
-                {
-                    BrowserPosition? position=null;
-                    if(e.Unit!=null&&e.Position!=null)
-                    {
-                        var positions=OrderedCartQueryProjection.BrowserPositions(owner,TypedBrowser,e.Definition.id,e.Unit.element.role);
-                        var displayPositions=Positions(owner,e);
-                        int index=Array.IndexOf(displayPositions,e.Position);
-                        if(index>=0&&index<positions.Length)position=positions[index];
-                    }
-                    var preview=OrderedCartQueryProjection.EvaluateBrowserOffer(owner,TypedBrowser,e.Definition.id,e.AssetId,e.Unit!=null,position,
-                        includeStats:includeDetails,includeInspection:includeDetails);
-                    e.Compatibility=preview.Compatibility;e.Reason=preview.Reason;e.RequiresMatchingSet=preview.RequiresMatchingSet;
-                    e.TypedProposed=preview.Proposed;e.TypedStats=preview.Stats;e.Ready=true;
-                    e.TypedSecondaryFailure=preview.SecondaryFailure;
-                    if(preview.SecondaryFailure!=null)e.Reason=string.Join("\n",new[]{e.Reason,preview.SecondaryFailure.ErrorMessage}.Where(value=>!string.IsNullOrWhiteSpace(value)));
-                    if(preview.Position.HasValue&&e.Unit!=null)
-                    {
-                        var displayPositions=Positions(owner,e);var positions=OrderedCartQueryProjection.BrowserPositions(owner,TypedBrowser,e.Definition.id,e.Unit.element.role);
-                        int index=Array.IndexOf(positions,preview.Position.Value);if(index>=0&&index<displayPositions.Length)e.Position=displayPositions[index];
-                    }
-                    var changes=preview.Change;for(int i=0;i<e.Change.Length;i++)e.Change[i]=changes[i];
-                }
-                catch(Exception error){e.Ready=true;e.Reason="Performance estimate unavailable: "+error.Message;}
-                finally{e.TypedDetailEvaluated=includeDetails;EvaluationMilliseconds+=timer.Elapsed.TotalMilliseconds;}
-                return;
-            }
+            if(TypedBrowser!=null){EvaluateTyped(owner,e,includeDetails,false);return;}
             if(e.Ready)return;string key=typedBinding==null&&cache!=null?NativePartPreviewCache.Key(referenceKey,e):null;if(cache!=null&&(typedBinding!=null?cache.RestoreTyped(typedBinding,e):cache.Restore(key,e)))return;
             var clock=System.Diagnostics.Stopwatch.StartNew();EvaluationCount++;e.Ready=true;var d=e.Definition;
             if(plannedReference&&PlanError!=null){e.Compatibility="Unavailable";e.Reason=PlanError;return;}

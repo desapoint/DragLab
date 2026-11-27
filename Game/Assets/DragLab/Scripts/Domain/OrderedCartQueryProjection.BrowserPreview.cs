@@ -91,11 +91,31 @@ namespace DragLab.Domain.Mechanics
             internal BrowserPreviewReference WithPlanError(string error, bool planned)
                 => new BrowserPreviewReference(TargetCarId, EffectiveBuild, null, Current, null, error, planned, referenceInspection);
 
-            internal InspectionStatPresentation CapturePartStats(CarInspection proposed, PartCategory category)
+            internal BrowserOfferStats PreparePartStats(CarInspection proposed, PartCategory category)
+                => new BrowserOfferStats(TargetCarId, referenceInspection, proposed, category);
+        }
+
+        // Both inspections own their resolved build and condition data and are
+        // only read by the stat projection. No reader, scope or owner travels here.
+        internal sealed class BrowserOfferStats
+        {
+            readonly string carId;
+            readonly CarInspection reference, proposed;
+            readonly PartCategory category;
+
+            internal BrowserOfferStats(string carId, CarInspection reference, CarInspection proposed, PartCategory category)
+            {
+                this.carId = carId;
+                this.reference = reference;
+                this.proposed = proposed;
+                this.category = category;
+            }
+
+            internal InspectionStatPresentation Capture()
             {
                 var request = new InspectionStatRequest(InspectionStatViews.PartSummary | InspectionStatViews.PartSpecific
                     | InspectionStatViews.PartEffects, new[] { category });
-                return InspectionStatPresentation.Capture(TargetCarId, referenceInspection, proposed, request);
+                return InspectionStatPresentation.Capture(carId, reference, proposed, request);
             }
         }
 
@@ -160,6 +180,7 @@ namespace DragLab.Domain.Mechanics
             internal readonly BrowserPosition? Position;
             internal readonly CartInspectionSnapshot Proposed;
             internal readonly InspectionStatPresentation Stats;
+            internal readonly BrowserOfferStats DeferredStats;
             internal readonly int? Price, SecondaryLocalUnits, SecondaryExpressUnits, SecondaryFee, SecondaryTotal;
             internal readonly CartQueryFailure SecondaryFailure;
             internal double?[] Change => (double?[])change.Clone();
@@ -167,7 +188,7 @@ namespace DragLab.Domain.Mechanics
             internal BrowserOfferPreview(string compatibility, string reason, bool matching = false,
                 BrowserPosition? position = null, double?[] change = null, CartInspectionSnapshot proposed = null,
                 InspectionStatPresentation stats = null, int? price = null, CartQueryFailure secondaryFailure = null,
-                CartApplyQuote secondaryQuote = null)
+                CartApplyQuote secondaryQuote = null, BrowserOfferStats deferredStats = null)
             {
                 Compatibility = compatibility;
                 Reason = reason;
@@ -176,6 +197,7 @@ namespace DragLab.Domain.Mechanics
                 this.change = change ?? new double?[7];
                 Proposed = proposed;
                 Stats = stats;
+                DeferredStats = deferredStats;
                 Price = price;
                 SecondaryFailure = secondaryFailure;
                 SecondaryLocalUnits = secondaryQuote?.LocalUnits;
@@ -361,7 +383,7 @@ namespace DragLab.Domain.Mechanics
 
         internal static BrowserOfferPreview EvaluateBrowserOffer(PlayerProfile owner, BrowserPreviewReference browser,
             string definitionId, string assetId = null, bool unit = false, BrowserPosition? position = null,
-            bool includeStats = false, bool includeInspection = true)
+            bool includeStats = false, bool includeInspection = true, bool deferStats = false)
         {
             using (var scope = new CartQueryOperationScope(owner))
             {
@@ -375,7 +397,7 @@ namespace DragLab.Domain.Mechanics
                     && (unit ? actualUnit == null : actualPart == null))
                     return new BrowserOfferPreview("Unavailable", "Part no longer exists.");
                 return EvaluateBrowserOffer(owner, browser, catalog, definition, actualPart, actualUnit,
-                    position, includeStats, null, null, includeInspection: includeInspection);
+                    position, includeStats, null, null, includeInspection: includeInspection, deferStats: deferStats);
             }
         }
 
@@ -384,7 +406,7 @@ namespace DragLab.Domain.Mechanics
 
         internal static BrowserOfferPreview PreviewBrowserNewUnit(PlayerProfile owner, CartQueryInput input,
             ReservedBuildContext reservations, CartQueryClockInput clock, bool planned, string definitionId,
-            string role, IEnumerable<BrowserPosition> positions, bool includeStats = false)
+            string role, IEnumerable<BrowserPosition> positions, bool includeStats = false, bool deferStats = false)
         {
             BrowserOfferPreview result = null;
             PrepareBrowserPreview(owner, input, reservations, clock, planned, (browser, state, catalog) =>
@@ -422,7 +444,7 @@ namespace DragLab.Domain.Mechanics
                             };
                             BrowserCartReplay.Apply(owner, state, browser.TargetCarId, CartQueryInput.Capture(new[] { row }), true);
                             return CalculateInspection(state, catalog, false, BuildFacts(state, browser.TargetCarId, catalog), false, out _);
-                        }), state);
+                        }), state, deferStats: deferStats);
                 }
             });
             return result ?? new BrowserOfferPreview("Unavailable", "No car selected.");
@@ -431,7 +453,7 @@ namespace DragLab.Domain.Mechanics
         static BrowserOfferPreview EvaluateBrowserOffer(PlayerProfile owner, BrowserPreviewReference browser,
             ICartCatalogRead catalog, PartDefinition definition, PartInstance actualPart, LooseEngineElement unit,
             BrowserPosition? position, bool includeStats, int? price, Func<CarInspection> secondary,
-            CartApplyWorkingSet secondaryState = null, bool includeInspection = true)
+            CartApplyWorkingSet secondaryState = null, bool includeInspection = true, bool deferStats = false)
         {
             using var coreTiming = CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.BrowserOfferCore);
             var classification = ClassifyBrowserOffer(browser, catalog, definition, out var structural);
@@ -528,12 +550,14 @@ namespace DragLab.Domain.Mechanics
             }
 
             InspectionStatPresentation stats = null;
-            if (includeStats)
+            var projection = includeStats ? browser.PreparePartStats(proposed, category) : null;
+            if (projection != null && !deferStats)
                 using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PhysicalStats))
-                    stats = browser.CapturePartStats(proposed, category);
+                    stats = projection.Capture();
             using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PhysicalSnapshot))
                 return new BrowserOfferPreview(compatibility, reason, matching, position, change,
-                    includeInspection ? CartInspectionSnapshot.Capture(proposed) : null, stats, price, secondaryFailure, secondaryQuote);
+                    includeInspection ? CartInspectionSnapshot.Capture(proposed) : null, stats, price, secondaryFailure, secondaryQuote,
+                    deferStats ? projection : null);
         }
 
         static void RequireBrowserBaseFit(ICartCatalogRead catalog, BrowserBuild build, PartDefinition definition)

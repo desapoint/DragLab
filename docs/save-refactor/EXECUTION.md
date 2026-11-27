@@ -1428,3 +1428,23 @@ The Windows development build `diagnostic-detail-attribution-win-20261127-215319
 Frame 1116 includes 42.222 ms of offer evaluation and 1.040 ms of purchase-draft work. The 38.271 ms offer core includes 2.007 ms for changes and 0.190 ms for the snapshot and result. The largest measured cost is the first stat projection. The trace establishes where the cold cost occurs. It does not distinguish compilation, initialization and row projection within that call. S06 remains open.
 
 Independent high review approved this diagnostic checkpoint after verifying the exact build, all native intervals, and the primary and backup save comparisons. The complete trace has four frames above 50 ms across Garage, Inventory and brake detail.
+
+### Project Parts detail comparison stats on a worker
+
+The owner thread still resolves the offer, calculates the dyno and proposed inspection, and handles fitment, stock, fees and position selection. The detail ticket passes only the detached effective and proposed inspections, target ID and category to the stat worker. The worker uses the captured culture and returns owned presentation rows. Each menu can have one active projection. A superseded ticket drops its result and the newest detail waits for the slot without blocking the owner thread.
+
+The existing detail phases and publication checks still gate the stats panels and purchase callbacks. The owner thread consumes a completed result after validating the ticket and caches whole-offer stats only at publication. Individual previews use their own detached result. The existing synchronous evaluation remains available to callers that need an immediate result. This change adds no save or JSON operation.
+
+The frozen Windows build and the two Editor runs used 2,245 identical project inputs. Focused stats parity passed 125 checks, including the six page and reference combinations and five multi-position reservation cases. The full Parts Editor run passed 372,404 checks. Reports are archived under `diagnostic-detail-stats-worker-{typed,win,ed}-*` in `reports/save-refactor/S06D2B1LIVE`.
+
+The Windows browser suite passed 421 real-input checks with zero runtime errors, including existing detail supersession, cancellation and action freshness coverage. The three scaled Windows replays passed another 246 real-input checks with zero runtime errors. Each exercised the worker on the first brake detail, verified the published stats and actions, and retained all 17 interaction intervals and tails. The primary and backup save pairs match in durable ownership, bindings, condition, fluids, inventory and stock, cash and receipt effects. SQLite integrity, foreign keys and separate driving settings also match. The runs are `reports/player-fixtures/detail-stats-worker-*-20261127-221038108`.
+
+| Owned cars / spares | First detail frame | Full brake interaction peak |
+| --- | ---: | ---: |
+| 1 / 0 | 32.058 ms | 41.105 ms |
+| 5 / 24 | 32.751 ms | 39.398 ms |
+| 20 / 96 | 32.449 ms | 39.774 ms |
+
+In the paired 20-car/96-spare replay, the first brake-detail frame fell from 63.496 to 32.449 ms. Its measured detail work fell from 43.334 to 11.747 ms and the 31.740 ms main-thread stat projection was removed from that frame. The whole brake interaction peaked at 39.774 ms, down from 63.496 ms. Time through readiness was 2,346.505 ms before and 2,333.544 ms after. The replay still has three interaction frames above 50 ms in Garage and Inventory. Startup is outside those measured interactions. S06 remains open.
+
+Independent high review approved the scoped checkpoint after checking the frozen manifests, Windows DLL, native phase traces and save pairs. Fault and occupied-slot handling received source review. Android and visual acceptance remain open.
