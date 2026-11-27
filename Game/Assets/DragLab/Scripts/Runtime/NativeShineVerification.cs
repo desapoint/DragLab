@@ -52,7 +52,7 @@ namespace DragLab.Runtime
         }
         IEnumerator AngledShineChecks(WindowsKeyboardProbe input)
         {
-            if(!shell.Visible)yield return Key(input,0x77);
+            if(!shell.Visible)yield return SetPresentationForChecks(true);
             var board=new VisualElement{name="shineProbeBoard"};board.style.position=Position.Absolute;board.style.left=130;board.style.top=210;board.style.width=600;board.style.height=200;board.style.backgroundColor=new Color(.06f,.07f,.08f);shell.Root.Add(board);
             string before=JsonUtility.ToJson(game.Profile);byte[] disk=File.Exists(Infrastructure.ProfileStore.FilePath)?File.ReadAllBytes(Infrastructure.ProfileStore.FilePath):null;
             try{

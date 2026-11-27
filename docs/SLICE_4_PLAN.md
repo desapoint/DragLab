@@ -1,5 +1,7 @@
 # Slice 4 — Interface migration, input and platform validation
 
+Current presentation decision (2026-11-26): remove the F8 interface shortcut and its controls guidance. Keep the implemented native presentation as the player default on desktop and mobile. Historical F8 checks remain evidence for their original builds.
+
 Current user direction (2026-10-22): explicitly requested batches continue through their controls in order, with checks and local commits between them. Historical per-control stop language below does not require redundant approval within an authorized batch. Visual/device acceptance remains separately tracked.
 
 **Native Business / idle checkpoint (2026-10-22):** requested after the validated career expansion. Migrate existing passive income/caps, expansion, exact-car display jobs and bounded no-car recovery work to Overview / Display jobs / Recovery. Captured terms, actual reservations, save-before-publication, desktop F8 and mobile native-only behavior remain authoritative. Domain **863** and packaged native **83/0** checks pass, including real 30-second display and 60-second recovery deadlines, write-failure retry, no duplicate rewards and resource preservation. [Delivery, builds and user review](../reports/native-business-20261022/CHANGES.md). Technical checks are complete; user interface/device acceptance remains pending. No Data/bench or later control is advanced.

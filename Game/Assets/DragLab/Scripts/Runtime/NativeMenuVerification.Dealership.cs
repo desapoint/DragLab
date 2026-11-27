@@ -64,7 +64,7 @@ namespace DragLab.Runtime
             Check(MechanicsOwnership.Validate(fixture,fixture.catalog)==null,"Dealership fixture starts with valid retained ownership and economy state");
             string[] oldCars=fixture.cars.Select(JsonUtility.ToJson).ToArray(),oldParts=fixture.parts.Select(JsonUtility.ToJson).ToArray();
             try {
-                field.SetValue(game,fixture);game.QueueNativeNavigation("Garage");yield return new WaitForSecondsRealtime(.3f);if(!shell.Visible)yield return Key(input,0x77);
+                field.SetValue(game,fixture);game.QueueNativeNavigation("Garage");yield return new WaitForSecondsRealtime(.3f);if(!shell.Visible)yield return SetPresentationForChecks(true);
                 shell.InvalidateOwnedGrid();shell.InvalidateDealer();shell.Refresh();
                 yield return Click(input,"garageDealer");yield return new WaitForSecondsRealtime(.3f);
                 string baseline=JsonUtility.ToJson(fixture);
@@ -95,7 +95,7 @@ namespace DragLab.Runtime
                 Check(shell.DealerDetailsOpen&&!shell.ModalOpen&&shell.Root.Q("dealerCars").ClassListContains("hidden")&&shell.Root.Q<NativeDynoPlot>("dealerDynoPlot")!=null,"Dealer model opens a full details page with stock dyno, not a modal");
                 var curve=shell.Root.Q<NativeDynoPlot>("dealerDynoPlot").Series[0].Inspection;
                 Check(curve.source.components.All(p=>p.condition.health==1&&!p.condition.failed)&&curve.source.startingFuel.litres==offer.fuel.litres,"OEM preview uses saved new listing parts and included fuel independently: fuel "+curve.source.startingFuel.litres+" / "+offer.fuel.litres+" worn "+string.Join(",",curve.source.components.Where(p=>p.condition.health!=1||p.condition.failed).Select(p=>p.slot+":"+p.condition.health))+"");
-                yield return Capture("dealer-details");yield return Key(input,0x77);yield return Key(input,0x77);Check(shell.DealerDetailsOpen,"F8 retains the inspected dealer model");
+                yield return Capture("dealer-details");yield return TogglePresentationForChecks();yield return TogglePresentationForChecks();Check(shell.DealerDetailsOpen,"Fixture presentation switch retains the inspected dealer model");
                 yield return Click(input,"settingsButton");yield return Click(input,"cancelSettings");Check(shell.DealerDetailsOpen,"Settings Cancel returns to the same dealer details");
                 yield return Click(input,"dealerBack");yield return DealerCardClick(input,game.vehicles.First(v=>v.spec.bodyType==CarBodyType.Pickup).spec.id);
                 yield return ComparisonChecks(input,true);yield return Click(input,"dealerBack");yield return DealerCardClick(input,id);

@@ -233,7 +233,7 @@ namespace DragLab.Runtime
             }
             cartCleanupAuthorized=true;
 
-            if(!shell.Visible)yield return Key(input,0x77);
+            if(!shell.Visible)yield return SetPresentationForChecks(true);
             if(game.ScreenName!="Parts")yield return Click(input,"navBuild");
             yield return WaitParts();
             if(game.PartsPage!="Shop"){yield return Click(input,"partsSource:Shop");yield return WaitParts();}
@@ -665,7 +665,7 @@ namespace DragLab.Runtime
                 NativeCartPreviewCandidateProbe.Observed=summary=>{candidateSummaries++;report.AppendLine(summary);};
                 profile.cash=checked(profile.cash+fixtureCashBudget);
                 profile.reputation=checked(profile.reputation+fixtureReputationBudget);
-                if(!shell.Visible)yield return Key(input,0x77);
+                if(!shell.Visible)yield return SetPresentationForChecks(true);
                 if(game.ScreenName!="Parts")yield return Click(input,"navBuild");
                 yield return WaitParts();
                 if(game.PartsPage!="Shop"){yield return Click(input,"partsSource:Shop");yield return WaitParts();}
@@ -1070,7 +1070,7 @@ namespace DragLab.Runtime
             if(!FramePacingProbe.Active){Check(false,"Passive envelope requires the whole-frame FramePacingProbe");yield break;}
             if(game.CartCount!=0){Check(false,"Passive envelope starts with an empty isolated cart");yield break;}
             if(profile.SelectedCar==null){Check(false,"Passive envelope has a selected car");yield break;}
-            if(!shell.Visible)yield return Key(input,0x77);
+            if(!shell.Visible)yield return SetPresentationForChecks(true);
             if(game.ScreenName!="Parts")yield return Click(input,"navBuild");
             yield return WaitParts();
             if(game.PartsPage!="Shop"){yield return Click(input,"partsSource:Shop");yield return WaitParts();}

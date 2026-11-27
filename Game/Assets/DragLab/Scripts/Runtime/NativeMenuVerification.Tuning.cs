@@ -27,9 +27,9 @@ namespace DragLab.Runtime
             var original=game.Profile;var field=typeof(PrototypeGame).GetField("profile",BindingFlags.Instance|BindingFlags.NonPublic);
             byte[] disk=File.ReadAllBytes(ProfileStore.FilePath),backup=File.Exists(ProfileStore.FilePath+".bak")?File.ReadAllBytes(ProfileStore.FilePath+".bak"):null;
             try{
-                if(!shell.Visible)yield return Key(input,0x77);
+                if(!shell.Visible)yield return SetPresentationForChecks(true);
                 yield return Click(input,"navTuning");yield return new WaitForSecondsRealtime(.2f);
-                if(!shell.Visible)yield return Key(input,0x77);
+                if(!shell.Visible)yield return SetPresentationForChecks(true);
                 string baseline=JsonUtility.ToJson(game.Profile);int captures=shell.TuningPreviewCaptureCount;
                 var panel=shell.Root.Q<NativeStatsPanel>("tuningStats");var plot=shell.Root.Q<NativeDynoPlot>("tuningDynoPlot");
                 Check(shell.Visible&&!shell.Root.Q("tuningPage").ClassListContains("hidden")&&shell.Root.Q<Button>("navTuning").ClassListContains("selected"),"Tuning navigation displays its native page frame");
@@ -46,10 +46,10 @@ namespace DragLab.Runtime
                 yield return TuningGestureChecks(input);
                 yield return AxleTuningChecks(input);
                 var current=InspectionBuild.Capture(game.Profile,game.Profile.SelectedCar);string fluids=JsonUtility.ToJson(current.startingFluids),parts=JsonUtility.ToJson(current.components);
-                yield return Key(input,0x77);Check(!shell.Visible&&game.ScreenName=="Tuning","F8 exposes legacy tuning on the same route");
-                game.DraftValues.driverMassKg+=70;game.DraftValues.finalDrive*=.85f;var pending=game.DraftValues;yield return Key(input,0x77);
+                yield return TogglePresentationForChecks();Check(!shell.Visible&&game.ScreenName=="Tuning","Fixture presentation switch exposes legacy tuning on the same route");
+                game.DraftValues.driverMassKg+=70;game.DraftValues.finalDrive*=.85f;var pending=game.DraftValues;yield return TogglePresentationForChecks();
                 panel=shell.Root.Q<NativeStatsPanel>("tuningStats");plot=shell.Root.Q<NativeDynoPlot>("tuningDynoPlot");
-                Check(ReferenceEquals(game.DraftValues,pending)&&game.DraftDirty&&shell.Root.Q<Button>("tuningApply").enabledSelf,"F8 preserves the single authoritative draft and enables explicit Apply");
+                Check(ReferenceEquals(game.DraftValues,pending)&&game.DraftDirty&&shell.Root.Q<Button>("tuningApply").enabledSelf,"Fixture presentation switch preserves the single authoritative draft and enables explicit Apply");
                 Check(panel.Proposed.Inspection.vehicleMassKg>panel.Current.Inspection.vehicleMassKg+69,"Draft driver mass produces a real comparison difference");
                 Check(panel.Proposed.Tune.finalDrive==panel.Current.Tune.finalDrive&&game.DraftValues.finalDrive!=panel.Current.Tune.finalDrive,"Preview respects the fixed OEM gearset even when the draft requests another ratio");
                 Check(SnapshotEquality.Serialized(parts,panel.Proposed.Inspection.source.components)&&SnapshotEquality.Serialized(fluids,panel.Proposed.Inspection.source.startingFluids),"Proposed snapshots retain all fitted identities, wear/faults and actual liquids");

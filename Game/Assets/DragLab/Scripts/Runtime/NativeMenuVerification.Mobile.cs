@@ -121,7 +121,7 @@ namespace DragLab.Runtime
             shell.TouchBack();yield return new WaitForSecondsRealtime(.2f);Check(shell.Visible&&game.ScreenName=="Garage","Android Back returns from the native Business workspace");
             yield return MobileTap("navData");Check(shell.Visible&&InterfaceComparison.IsReplacement("Stats"),"Mobile Data stays in its native workspace without legacy fallback");
             shell.TouchBack();yield return new WaitForSecondsRealtime(.2f);
-            Check(shell.Root.Q("touchCompare")==null&&shell.Root.Q("interactionHint").resolvedStyle.display==DisplayStyle.None,"Mobile has no old-interface button or F8 footer hint");
+            Check(shell.Root.Q("touchCompare")==null&&shell.Root.Q("interactionHint")==null,"Mobile has no old-interface button or F8 footer hint");
             InterfaceComparison.SetReplacement("Garage",false);Check(InterfaceComparison.IsReplacement("Garage"),"Mobile cannot select the legacy Garage presentation");
             yield return Key(mouse,0x77);Check(shell.Visible&&InterfaceComparison.IsReplacement("Garage"),"An external F8 key cannot switch mobile to the old interface");
             game.Profile.driving.launch=LaunchMode.Manual;game.Profile.driving.shifting=ShiftMode.ManualClutch;game.Profile.driving.clutchAssist=false;game.Profile.driving.warmupBeforeRace=true;yield return MobileTap("navRace");yield return MobileTap("raceMode:Practice");yield return MobileTap("raceStage");yield return MobileTap("dialogStage");

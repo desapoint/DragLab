@@ -13,7 +13,7 @@ namespace DragLab.Runtime
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
         IEnumerator PartBrandInterfaceChecks(WindowsKeyboardProbe input)
         {
-            if(!shell.Visible)yield return Key(input,0x77);yield return Click(input,"navBuild");yield return Click(input,"partsSource:Shop");yield return Click(input,"partsTab0");yield return WaitParts();
+            if(!shell.Visible)yield return SetPresentationForChecks(true);yield return Click(input,"navBuild");yield return Click(input,"partsSource:Shop");yield return Click(input,"partsTab0");yield return WaitParts();
             string state=JsonUtility.ToJson(game.Profile);byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);
             NativePartEntry[] Visible()=>shell.PartBrowser.Entries.Where(e=>PartCard("partCard:"+e.Id)!=null&&!PartCard("partCard:"+e.Id).ClassListContains("hidden")).ToArray();
             foreach(string focus in PartBrands.FocusChoices){
@@ -25,7 +25,7 @@ namespace DragLab.Runtime
             yield return Click(input,"partsFilters");yield return PartDialogClick(input,"partBrandFocus:All");yield return PartDialogClick(input,"partBrand:Atlas OE");yield return Click(input,"dialogApply");yield return WaitParts();Check(Visible().Length>0&&Visible().All(e=>e.BrandNames.Contains("Atlas OE")),"Individual supplier filters the current section");
             var part=Visible().First();var card=PartCard("partCard:"+part.Id);shell.Root.Q<ScrollView>("partsScroll").ScrollTo(card);yield return new WaitForSecondsRealtime(.15f);Check(card.Query<Label>().ToList().Any(l=>l.text.Contains("OEM")),"Cards expose supplier focus alongside specification and condition");yield return Click(input,card.name);Check(shell.Root.Q("partDetailFacts").Query<Label>().ToList().Any(l=>l.text=="Atlas OE · OEM"),"Detail page separates supplier focus from material/specification");yield return Capture("part-brand-detail");yield return Click(input,"partBack");
             yield return Click(input,"partsFilters");yield return PartDialogClick(input,"partBrand:Relay Components");yield return Click(input,"dialogApply");yield return WaitParts();Check(Visible().SelectMany(e=>e.BrandNames).Distinct().OrderBy(s=>s).SequenceEqual(new[]{"Atlas OE","Relay Components"}),"Multiple selected brands form an OR selection");
-            yield return Key(input,0x77);yield return Key(input,0x77);Check(shell.PartQuery.Brands.Count==2&&shell.PartQuery.BrandFocus=="All","F8 retains brand filter choices");
+            yield return TogglePresentationForChecks();yield return TogglePresentationForChecks();Check(shell.PartQuery.Brands.Count==2&&shell.PartQuery.BrandFocus=="All","Fixture presentation switch retains brand filter choices");
             yield return Click(input,"partsClear");yield return WaitParts();Check(shell.PartQuery.Brands.Count==0&&shell.PartQuery.BrandFocus=="All","Clear restores all suppliers and focuses");
             Check(state==JsonUtility.ToJson(game.Profile)&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Brand browsing and draft actions do not save, spend, heal or change player state");
         }

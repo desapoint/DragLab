@@ -29,7 +29,6 @@ namespace DragLab.Runtime
         internal RaceInputAdapter RaceControls => controls;
         internal bool CanQuickLeave=>screen=="Race"&&race!=null&&race.player.state.disqualified&&!race.ResultReady&&!paused&&!AudioAuditionActive;
         internal bool RaceTouchActive => screen == "Race" && race != null && !paused && !AudioAuditionActive && InterfaceComparison.IsReplacement(ComparisonRoute);
-        readonly InterfaceComparison interfaceComparison = new InterfaceComparison();
         NativeMenuShell nativeMenu;
         internal NativeRaceHud RaceHud { get; private set; }
         internal string SettingsReturnRoute { get; private set; } = "Garage";
@@ -359,7 +358,7 @@ namespace DragLab.Runtime
             controls.Clear(); RaceHud?.ReleaseInput();
             if(race.ResultReady){if(suspend||!ResultSettlementPending)SyncRaceWear();}else SetPaused(true);
         }
-        void OnApplicationFocus(bool focused) { if (!focused) interfaceComparison.ReleaseShortcut(); if (!focused && !RuntimeVerification.Active) HandleApplicationInterruption(); }
+        void OnApplicationFocus(bool focused) { if (!focused && !RuntimeVerification.Active) HandleApplicationInterruption(); }
         void SaveLiveRunIfDue()
         {
             if(liveRunClosed||ResultSettlementPending)return;
@@ -421,10 +420,9 @@ namespace DragLab.Runtime
             if (profile == null || resetRequired) return;
             using (FramePacingProbe.Measure(4))
             {
-                bool replacement = interfaceComparison.BeginGUI(ComparisonRoute, resetGameConfirm || (nativeMenu != null && (nativeMenu.ModalOpen || nativeMenu.EditingText)) || (screen == "Valuation" && valuationQuote != null && saleConfirmation == valuationQuote.Id) || pendingAction != null || (nativeMenu != null && nativeMenu.Visible && Input.GetMouseButton(0)));
+                bool replacement = InterfaceComparison.IsReplacement(ComparisonRoute);
                 if (NativeRacePause) return;
                 if (!replacement || NativeRaceHud.Supports(ComparisonRoute)) DrawMeasuredGUI();
-                if (!replacement || !(NativeMenuShell.Supports(ComparisonRoute) || NativeRaceHud.Supports(ComparisonRoute) || NativeRaceResults.Supports(ComparisonRoute))) interfaceComparison.DrawStatus(ComparisonRoute);
             }
         }
 

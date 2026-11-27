@@ -13,7 +13,7 @@ namespace DragLab.Runtime
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
         IEnumerator ResponsivenessChecks(WindowsKeyboardProbe input)
         {
-            if(!shell.Visible)yield return Key(input,0x77);
+            if(!shell.Visible)yield return SetPresentationForChecks(true);
             game.PrepareNativeCart();game.ClearNativeCart();
             string restoredDefinition=game.Profile.catalog.Id(game.Profile.SelectedCar.vehicleId,PartCategory.HeadIntake,1);
             Check(game.StageNativePurchase(restoredDefinition,null,1,false),"Fixture stages a complete set before simulating JSON restoration");

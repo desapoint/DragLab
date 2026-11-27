@@ -32,11 +32,11 @@ namespace DragLab.Runtime
             var info=shell.Root.Q("modalContent").Query<Label>().ToList().First(l=>l.text.StartsWith("More: "));
             Check(info.text.Contains("\n\nLess: ")&&!info.text.Contains("Drawbacks in this comparison:"),"Single-car info explains both directions without a fictional comparison");
             yield return Capture("stat-help-single-power");
-            yield return Key(input,0x77);Check(shell.Visible&&shell.ModalOpen,"Stats info blocks F8 while its modal is open");
+            yield return Key(input,0x77);Check(shell.Visible&&shell.ModalOpen,"F8 leaves the Stats info dialog open");
             yield return Key(input,0x1B);Check(!shell.ModalOpen&&shell.OwnedDetailsOpen&&!panel.ClassListContains("hidden"),"Escape closes only the stat explanation and retains the expanded details page");
             yield return Click(input,"statsGroup:Engine");Check(panel.Q("statsBody:Engine").ClassListContains("hidden"),"Engine header collapses its rows without hiding maintenance or the graph");
-            yield return Key(input,0x77);yield return Key(input,0x77);
-            Check(shell.OwnedDetailsOpen&&!panel.ClassListContains("hidden")&&panel.Q("statsBody:Engine").ClassListContains("hidden"),"Whole-interface F8 comparison retains Stats visibility and group state");
+            yield return TogglePresentationForChecks();yield return TogglePresentationForChecks();
+            Check(shell.OwnedDetailsOpen&&!panel.ClassListContains("hidden")&&panel.Q("statsBody:Engine").ClassListContains("hidden"),"Whole-interface Fixture presentation switch comparison retains Stats visibility and group state");
             yield return Click(input,"settingsButton");yield return Click(input,"cancelSettings");
             Check(shell.OwnedDetailsOpen&&shell.Root.Q<NativeStatsPanel>("ownedCarStats").Q("statsBody:Engine").ClassListContains("hidden"),"Settings Cancel retains the inspected car and collapsed Engine state");
             yield return Click(input,"statsGroup:Engine");

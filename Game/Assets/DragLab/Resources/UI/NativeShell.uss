@@ -45,7 +45,6 @@
 .category-button { border-width: 0; min-width: 112px; height: 36px; flex-direction: row; align-items: center; justify-content: center; margin-bottom: 6px; margin-right: 8px; padding: 0 22px; font-size: 18px; }
 .footer { height: 30px; flex-shrink: 0; flex-direction: row; align-items: center; padding-left: 20px; background-color: #17191c; }
 .footer .racing-surface { top: -8px; border-radius: 0; }
-.footer-hint { color: var(--racing-muted); flex-grow: 1; font-size: 13px; }
 .compact .brand { display: none; }
 .compact .nav-bar { padding-left: 8px; }
 .compact .nav-button { padding-left: 8px; padding-right: 8px; font-size: 16px; }
@@ -102,8 +101,8 @@
 .preset-group .setting-row { height: 36px; border-bottom-width: 0; }
 .settings-group-label { margin-bottom: 2px; }
 .nav-button Label, .category-button Label, .choice-button Label, .action-button Label { height: 100%; margin: 0; padding: 0; -unity-text-align: middle-center; translate: 0 -1px; }
-.brand, .resource Label, .footer-hint, .settings-status, .setting-caption Label, .modal-heading Label { margin-top: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; -unity-text-align: middle-left; }
-.brand, .footer-hint { translate: 0 -2px; }
+.brand, .resource Label, .settings-status, .setting-caption Label, .modal-heading Label { margin-top: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; -unity-text-align: middle-left; }
+.brand { translate: 0 -2px; }
 .settings-status, .modal-heading Label { translate: 0 -1px; }
 .setting-number .unity-text-element { padding-top: 0; padding-bottom: 0; }
 .info-button, .close-button { -unity-text-align: middle-center; padding-top: 0; padding-bottom: 4px; }
@@ -453,7 +452,6 @@
 
 .touch-adjust { display: none; }
 .touch-ui .nav-bar { overflow: visible; }
-.touch-ui .footer-hint { display: none; }
 .touch-ui .workspace { padding: 12px 18px; }
 .touch-ui.compact .nav-button Label { display: none; }
 .touch-ui .action-button { min-height: 40px; }

@@ -123,7 +123,7 @@ namespace DragLab.Runtime
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-native-browser-preparation-only-verify")>=0){yield return BoundedPartsBrowserChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-typed-refill-lifecycle-only-verify")>=0){yield return TypedFluidRefillLifecycleChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-typed-refill-only-verify")>=0){yield return TypedFluidRefillChecks(input);yield break;}
-                if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-typed-refill-f8-only-verify")>=0){yield return TypedF8FluidRefillChecks(input);yield break;}
+                if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-typed-refill-f8-only-verify")>=0){yield return TypedLegacyFluidRefillChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-business-only-verify")>=0){yield return BusinessChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-clip-budget-only-verify")>=0){yield return ClipBudgetChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-finish-exit-only-verify")>=0){yield return EarlyFinishExitChecks(input);yield break;}
@@ -143,7 +143,7 @@ namespace DragLab.Runtime
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-setup-management-only-verify")>=0){yield return SetupManagementChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-race-selection-only-verify")>=0){yield return RaceSelectionChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-disposal-only-verify")>=0){yield return DisposalChecks(input);yield break;}
-                if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-sqlite-state-only-verify")>=0){if(!shell.Visible)yield return Key(input,0x77);yield return Click(input,"settingsButton");yield return SettingsChecks(input);yield break;}
+                if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-sqlite-state-only-verify")>=0){if(!shell.Visible)yield return SetPresentationForChecks(true);yield return Click(input,"settingsButton");yield return SettingsChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-part-brands-only-verify")>=0){yield return PartBrandInterfaceChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-awd-hardware-only-verify")>=0){yield return AwdHardwareInterfaceChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-responsiveness-only-verify")>=0){yield return ResponsivenessChecks(input);yield break;}
@@ -154,15 +154,15 @@ namespace DragLab.Runtime
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-tuning-only-verify")>=0){yield return TuningLayoutChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-dealership-only-verify")>=0) {
                     Check(File.Exists(ProfileStore.FilePath)||ProfileStore.TrySave(game.Profile),"Focused dealership probe has a durable isolated baseline");
-                    if(!shell.Visible)yield return Key(input,0x77);yield return DealershipChecks(input);yield break;
+                    if(!shell.Visible)yield return SetPresentationForChecks(true);yield return DealershipChecks(input);yield break;
                 }
-                if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-inspection-only-verify")>=0){if(!shell.Visible)yield return Key(input,0x77);yield return UsedInspectionChecks(input);yield break;}
+                if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-inspection-only-verify")>=0){if(!shell.Visible)yield return SetPresentationForChecks(true);yield return UsedInspectionChecks(input);yield break;}
                 yield return TuningLayoutChecks(input);
                 MoneyFormattingChecks();
                 var baseline = JsonUtility.ToJson(game.Profile);
                 string disk = File.Exists(ProfileStore.FilePath) ? File.ReadAllText(ProfileStore.FilePath) : null;
-                if(!shell.Visible)yield return Key(input, 0x77);
-                Check(shell.Visible && game.ScreenName == "Garage", "F8 displays native Garage shell on unchanged route");
+                if(!shell.Visible)yield return SetPresentationForChecks(true);
+                Check(shell.Visible && game.ScreenName == "Garage", "Native Garage shell is visible on the current route");
                 yield return Capture("garage-1280"); LayoutCheck();
                 yield return new WaitForEndOfFrame();
                 var glowImage = ScreenCapture.CaptureScreenshotAsTexture();
@@ -198,7 +198,7 @@ namespace DragLab.Runtime
                 Check(surface != null && surface.pickingMode == PickingMode.Ignore, "Layered button surface cannot intercept clicks");
                 input.MoveMouseAt((int)hover.worldBound.center.x, (int)hover.worldBound.center.y);
                 yield return new WaitForSecondsRealtime(.2f);
-                Check(shell.Root.Q<Label>("interactionHint").text == "F8 · Old / New" && hover.resolvedStyle.backgroundColor != normalColor, "Hover provides visual feedback without duplicating visible button labels in the footer");
+                Check(shell.Root.Q("interactionHint") == null && hover.resolvedStyle.backgroundColor != normalColor, "Hover provides visual feedback without duplicating visible button labels in the footer");
                 Check(surface.ShineActive && surface.ShineProgress > 0 && surface.ShineProgress < 1, "Hover starts timed shine sweep");
                 float firstShine = surface.ShineProgress;
                 yield return Capture("button-shine-a");
@@ -259,7 +259,7 @@ namespace DragLab.Runtime
                 var hit = shell.Root.Q("settingsButton").worldBound;
                 input.MouseButtonAt((int)hit.center.x, (int)hit.center.y, true);
                 yield return Key(input, 0x77);
-                Check(shell.Visible, "Active native pointer gesture blocks F8");
+                Check(shell.Visible, "F8 leaves an active native pointer gesture in place");
                 input.MouseButtonAt((int)hit.center.x, (int)hit.center.y, false);
                 yield return new WaitForSecondsRealtime(.15f);
                 foreach (string id in new[] { "Difficulty", "Sound", "Units", "Controls", "General" })
@@ -268,11 +268,11 @@ namespace DragLab.Runtime
                     Check(shell.Root.Q<Button>("tab" + id).ClassListContains("selected"), "Settings category " + id + " selected");
                 }
                 int category = shell.Category;
-                yield return Key(input, 0x77);
-                Check(!shell.Visible && game.ScreenName == "Settings", "F8 restores original Settings on same route");
-                yield return Key(input, 0x77);
-                Check(shell.Visible && shell.Category == category, "F8 retains native Settings category");
-                Check(baseline == JsonUtility.ToJson(game.Profile), "Navigation/categories/F8 do not publish player preferences or resources");
+                yield return TogglePresentationForChecks();
+                Check(!shell.Visible && game.ScreenName == "Settings", "The fixture shows the legacy Settings on the same route");
+                yield return TogglePresentationForChecks();
+                Check(shell.Visible && shell.Category == category, "Returning to native Settings retains its category");
+                Check(baseline == JsonUtility.ToJson(game.Profile), "Navigation, category changes and the fixture switch do not publish preferences or resources");
                 Check(disk == (File.Exists(ProfileStore.FilePath) ? File.ReadAllText(ProfileStore.FilePath) : null), "Shell actions do not save preferences");
                 yield return Capture("settings-1280");
                 foreach (int width in new[] { 1024, 1920, 3840 })
@@ -329,6 +329,16 @@ namespace DragLab.Runtime
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
         IEnumerator Key(WindowsKeyboardProbe input, ushort key)
         { input.Key(key, true); yield return null; yield return new WaitForSecondsRealtime(.08f); input.Key(key, false); yield return null; yield return new WaitForSecondsRealtime(.2f); }
+        IEnumerator SetPresentationForChecks(bool native)
+        {
+            InterfaceComparison.SetReplacement(game.ComparisonRoute, native);
+            yield return null;
+            yield return new WaitForSecondsRealtime(.28f);
+        }
+
+        IEnumerator TogglePresentationForChecks() =>
+            SetPresentationForChecks(!InterfaceComparison.IsReplacement(game.ComparisonRoute));
+
         IEnumerator Click(WindowsKeyboardProbe input, string id)
         {
             var target = shell.Root.Q(id);

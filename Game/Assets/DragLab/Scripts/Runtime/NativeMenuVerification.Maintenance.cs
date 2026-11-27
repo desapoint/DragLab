@@ -53,7 +53,7 @@ namespace DragLab.Runtime
             quantity.value=3;Check(shell.Root.Q<Slider>("maintenanceQuantitySlider").value==3,"Refill quantity synchronizes the shared slider/numeric input");
             int refillCost=PaidEconomy.Preview(p,catalog,game.Costs,game.PricingPolicy,new PaymentRequest {kind=PaymentKind.Fuel,carId=id,litres=3},DragLab.Domain.RuntimeEntropy.UtcNow.Ticks).cost;
             Check(shell.Root.Q<Label>("cash").text==DisplayUnits.Money(p.cash)&&shell.Root.Q<Label>("maintenanceCost").text=="Total "+DisplayUnits.Money(refillCost)+" · Cash "+DisplayUnits.Money(p.cash),"Refill popup total and balance match the navigation currency format after quantity edits");
-            yield return Capture("car-maintenance-refill");yield return Key(input,0x77);Check(shell.ModalOpen&&shell.Visible,"Maintenance confirmation blocks F8");
+            yield return Capture("car-maintenance-refill");yield return Key(input,0x77);Check(shell.ModalOpen&&shell.Visible,"F8 leaves the maintenance confirmation open");
             yield return Click(input,"dialogCancel");Check(JsonUtility.ToJson(game.Profile)==baseJson&&File.ReadAllText(ProfileStore.FilePath)==disk,"Maintenance draft/cancel does not spend, refill, repair or save");
             yield return MaintenanceClick(input,"maintenanceFuel");quantity=shell.Root.Q<FloatField>("maintenanceQuantity");quantity.value=1000;
             Check(!shell.Root.Q("dialogConfirm").enabledInHierarchy,"Refill input cannot exceed free tank space");quantity.value=0;

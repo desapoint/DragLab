@@ -56,11 +56,11 @@ namespace DragLab.Runtime
         }
         IEnumerator NavigationDefaultsChecks(WindowsKeyboardProbe input)
         {
-            Check(shell.Visible&&game.ScreenName=="Garage","New Garage is the startup default with an owned car, without pressing F8");
+            Check(shell.Visible&&game.ScreenName=="Garage","Native Garage is the startup default with an owned car");
             Check(new[]{"Garage","Settings","Parts","Tuning","Race setup","Business","Stats"}.All(InterfaceComparison.IsReplacement),"All native menu routes initially select the new presentation");
             string initial=JsonUtility.ToJson(game.Profile);byte[] initialDisk=File.ReadAllBytes(ProfileStore.FilePath);
-            yield return Key(input,0x77);Check(!shell.Visible&&!InterfaceComparison.IsReplacement("Garage"),"F8 switches the default new Garage to the old interface");
-            yield return Key(input,0x77);Check(shell.Visible&&InterfaceComparison.IsReplacement("Garage")&&initial==JsonUtility.ToJson(game.Profile)&&initialDisk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"F8 returns to the new interface without changing the save");
+            yield return Key(input,0x77);Check(shell.Visible&&InterfaceComparison.IsReplacement("Garage"),"F8 leaves the default native Garage visible");
+            yield return Key(input,0x77);Check(shell.Visible&&InterfaceComparison.IsReplacement("Garage")&&initial==JsonUtility.ToJson(game.Profile)&&initialDisk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Repeated F8 leaves the native interface and the save unchanged");
             yield return Click(input,"navGarage");
             string state=JsonUtility.ToJson(game.Profile);byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);
             string car=game.Profile.SelectedCar.instanceId;
@@ -99,9 +99,12 @@ namespace DragLab.Runtime
             yield return Click(input,"partsSource:Inventory");yield return Click(input,"partsTab3");shell.Root.Q<TextField>("partsSearch").value="unfindable";yield return Click(input,"partsEngines");
             yield return Click(input,"navGarage");yield return Click(input,"navBuild");yield return WaitParts();
             Check(game.PartsPage=="Shop"&&shell.Root.Q<Button>("partsTab0").ClassListContains("selected")&&shell.PartQuery.Search==""&&!shell.PartsPlanned&&shell.Root.Q("enginePage").resolvedStyle.display==DisplayStyle.None,"Build re-entry closes the engine workshop and resets source, category, search and reference");
-            var card=shell.Root.Q("partsGrid").Children().First(e=>!e.ClassListContains("hidden"));shell.Root.Q<ScrollView>("partsScroll").ScrollTo(card);yield return new WaitForSecondsRealtime(.2f);yield return Click(input,card);
+            var firstCard = shell.Root.Q("partsGrid").Children().OfType<Button>().First(card => !card.ClassListContains("hidden"));
+            string detailId = NormalizePartCardId(firstCard.name);
+            yield return ClickPartCard(input, detailId);
             yield return Click(input,"settingsButton");yield return Click(input,"tabSound");yield return Click(input,"cancelSettings");
-            Check(game.ScreenName=="Parts"&&shell.Root.Q("partsDetail").resolvedStyle.display!=DisplayStyle.None,"Settings Cancel retains the interrupted detail context");
+            Check(game.ScreenName=="Parts"&&shell.PartBrowserDetailId==detailId,"Settings Cancel returns to the same part detail");
+            yield return WaitPartDetail(detailId);
             yield return Click(input,"settingsButton");Check(shell.Category==0,"Fresh Settings navigation always starts on Difficulty / Driving");yield return Click(input,"tabUnits");yield return Click(input,"settingsButton");Check(shell.Category==0,"Reselecting Settings resets its tab without changing preferences");yield return Click(input,"cancelSettings");
             yield return Click(input,"settingsButton");yield return Click(input,"tabSound");float appliedVolume=SharedAudioSettings.MasterVolume;var volume=shell.Root.Q<Slider>("masterVolume");volume.value=volume.value<.5f?.8f:.2f;yield return Click(input,"settingsButton");
             Check(shell.SettingsDirty&&shell.Category==0&&SharedAudioSettings.MasterVolume==appliedVolume,"Reselecting Settings preserves unapplied edits while resetting its category");yield return Click(input,"navBuild");Check(shell.ModalOpen&&game.ScreenName=="Settings","Main navigation still guards unsaved settings");yield return Click(input,"dialogDiscard");
@@ -112,7 +115,7 @@ namespace DragLab.Runtime
             yield return Click(input,"navRace");yield return Click(input,"raceMode:Records");yield return Click(input,"navGarage");yield return Click(input,"navRace");
             Check(shell.Root.Q<Button>("raceMode:Career").ClassListContains("selected")&&shell.Root.Q<TextField>("raceSearch").value=="","Race re-entry starts on Career with empty event search");
             yield return Click(input,"raceMode:Practice");yield return Click(input,"navRace");Check(shell.Root.Q<Button>("raceMode:Career").ClassListContains("selected"),"Reselecting Race resets its mode too");
-            yield return Click(input,"navBuild");yield return Key(input,0x77);yield return Key(input,0x77);Check(shell.PartQuery.InStockOnly,"F8 comparison keeps the current page state");
+            yield return Click(input,"navBuild");yield return TogglePresentationForChecks();yield return TogglePresentationForChecks();Check(shell.PartQuery.InStockOnly,"Fixture presentation switch comparison keeps the current page state");
             Check(state==JsonUtility.ToJson(game.Profile)&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Navigation/filtering does not save or alter assets, money, wear, market stock or preferences");
             string stocked=shell.PartBrowser.Entries.First(e=>e.Source=="New"&&e.StockUnits>0&&e.Compatibility=="Compatible").Definition.id;game.AddToCart(stocked);yield return null;int count=game.CartCount;
             Check(count>0,"Isolated fixture stages a real cart line");yield return Click(input,"partsCart");yield return Click(input,"navBuild");

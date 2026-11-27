@@ -31,8 +31,8 @@ $requiredPhases = @(
     'scaled-save/garage-select', 'scaled-save/owned-return', 'scaled-save/oil-refill',
     'scaled-save/coolant-refill', 'scaled-save/build-navigation', 'scaled-save/inventory-transition',
     'scaled-save/installed-transition', 'scaled-save/shop-return', 'scaled-save/brake-add-install',
-    'scaled-save/cart-open-ready', 'scaled-save/cart-warm-reopen', 'scaled-save/f8-build-toggle',
-    'scaled-save/f8-garage-toggle', 'scaled-save/f8-oil-refill', 'scaled-save/f8-restore-native'
+    'scaled-save/cart-open-ready', 'scaled-save/cart-warm-reopen', 'scaled-save/cart-return',
+    'scaled-save/garage-return', 'scaled-save/oil-finish-fill', 'scaled-save/owned-return-after-refill'
 )
 $utf8 = [Text.UTF8Encoding]::new($false)
 

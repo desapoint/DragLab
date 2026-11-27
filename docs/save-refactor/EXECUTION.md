@@ -1231,3 +1231,15 @@ The exact Windows replay in `reports/player-fixtures/s06-scaled-20261127-0436218
 | Frames above 50 ms | 53 | 9 |
 
 In the largest workload, 28 batch captures took 798.398 ms in total, with one full listing validation and 27 hits. The earlier telemetry build for the same workload measured 1,192.094 ms across 28 batches with zero hits. The cumulative factory span includes request construction, validation and row valuation. The first-visit peak remains and the trace has no separate timing for certificate creation. Across all phases the current replay captured 84 interaction frames above 50 ms, plus nine startup frames above the limit. S06 remains open.
+
+### Native interface shortcut retirement
+
+The user retired the temporary F8 comparison shortcut on 2026-11-26. Desktop gameplay uses native menus, race instruments and results where implemented. Settings, race pause and the footer no longer advertise the switch. Test fixtures select a presentation explicitly so existing legacy-state and input regressions remain reproducible. The sound bench's Shift+F8 scenario-B shortcut still works.
+
+The Windows build compiled from 2,245 unchanged source inputs. The real-input interface suite passed 50 checks with zero runtime errors on `retire-f8-final-interface-20261127-050925867`. It exercised F8 during the live race, both development benches, modal and field focus, and Shift+F8 scenario B. The follow-up build changed only which virtualized grid child the navigation fixture selects. Final build evidence is in `reports/save-refactor/S06D2B1LIVE/diagnostic-retire-f8-nav-win-20261127-051123647`.
+
+The final navigation run confirmed that repeated F8 leaves Garage and the save intact, and that Settings Cancel restores the exact part detail. It also passed the fitted-part Shop routing checks. The broader suite stopped at check 91 with zero runtime errors when an unchanged synthetic tire case assumed the scaled starter had no other service needs. The separate legacy refill fixture passed 20 checks with zero runtime errors, including combined refill publication and rebuild quote parity. These runs are archived under `retire-f8-verified-*-20261127-051217152`. Independent high review approved the shortcut retirement.
+
+The updated scaled replay uses 15 native phases, including returning from Cart, returning to Garage, finishing an oil refill and returning to the roster. The two edge workloads (1 car with no spares and 20 cars with 96 spares) each passed 66 checks with zero runtime errors. Independent review verified all 30 phase intervals with the full tail and terminal samples, plus three exact refill receipts, owned asset identities and separate driving settings per case. The raw captures are `retire-f8-final-scaled-small-20261127-050925867` and `retire-f8-final-scaled-large-20261127-050925867` under `reports/player-fixtures`.
+
+These workloads still recorded 4 and 7 interaction frames above 50 ms, respectively. S06 remains open. Continue from the measured native interaction and startup costs.

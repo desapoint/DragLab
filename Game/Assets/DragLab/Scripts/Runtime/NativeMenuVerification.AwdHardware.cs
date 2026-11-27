@@ -15,7 +15,7 @@ namespace DragLab.Runtime
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
         IEnumerator AwdHardwareInterfaceChecks(WindowsKeyboardProbe input)
         {
-            if(!shell.Visible)yield return Key(input,0x77);var original=game.Profile;byte[] disk=File.ReadAllBytes(ProfileStore.FilePath),backup=File.Exists(ProfileStore.FilePath+".bak")?File.ReadAllBytes(ProfileStore.FilePath+".bak"):null;var profileField=typeof(PrototypeGame).GetField("profile",BindingFlags.Instance|BindingFlags.NonPublic);var catalog=original.catalog;
+            if(!shell.Visible)yield return SetPresentationForChecks(true);var original=game.Profile;byte[] disk=File.ReadAllBytes(ProfileStore.FilePath),backup=File.Exists(ProfileStore.FilePath+".bak")?File.ReadAllBytes(ProfileStore.FilePath+".bak"):null;var profileField=typeof(PrototypeGame).GetField("profile",BindingFlags.Instance|BindingFlags.NonPublic);var catalog=original.catalog;
             try{
                 foreach(var vehicle in game.vehicles.Where(v=>v.spec.drive==DragLab.Domain.DriveType.AWD)){
                     var p=PlayerProfile.New(DragLab.Domain.RuntimeEntropy.UtcNow.Ticks);p.SelectedCar.vehicleId=p.selectedVehicleId=vehicle.spec.id;MechanicsOwnership.Ensure(p,catalog);p.cash=1000000;p.reputation=1000;profileField.SetValue(game,p);game.settings=p.driving;game.ReturnToGarage();game.ClearNativeCart();game.DiscardPreviews();yield return Click(input,"navTuning");yield return Click(input,"tuningTabDrivetrain");
@@ -36,7 +36,7 @@ namespace DragLab.Runtime
                     }
                     PartOperations.Buy(p,catalog,p.SelectedCar.instanceId,vehicle.spec.id+"/TransferCase/RatioLocked",true);p.revision++;game.BeginTuneDraft();shell.Refresh();yield return new WaitForSecondsRealtime(.15f);shell.Root.Q<FloatField>("tuneNumber:centerRatio").value=1.5f;game.DraftValues.frontWheelDiameter=.8f;game.DraftValues.rearWheelDiameter=1.2f;shell.Refresh();yield return new WaitForSecondsRealtime(.15f);
                     var ratio=shell.Root.Q<NativeStatsPanel>("tuningStats").Proposed;Check(Math.Abs(ratio.Awd.LockedRatio-1.5)<.00001&&ratio.Awd.mode==AwdMode.LockedCenter&&!ratio.Inspection.warnings.Any(w=>w.title=="AWD tire rolling sizes differ"),"Ratio-capable transfer hardware previews matched unequal tire sizes");
-                    string draft=JsonUtility.ToJson(game.DraftValues);yield return Key(input,0x77);yield return Key(input,0x77);Check(draft==JsonUtility.ToJson(game.DraftValues),"F8 preserves the exact hardware-bounded AWD draft");
+                    string draft=JsonUtility.ToJson(game.DraftValues);yield return TogglePresentationForChecks();yield return TogglePresentationForChecks();Check(draft==JsonUtility.ToJson(game.DraftValues),"Fixture presentation switch preserves the exact hardware-bounded AWD draft");
                     Check(game.ApplyTuneDraftNow()&&Math.Abs(game.Profile.SelectedCar.tune.awd.LockedRatio-1.5)<.00001,"Explicit Apply durably stores supported AWD calibration");Check(Math.Abs(ProfileStore.Load().SelectedCar.tune.awd.LockedRatio-1.5)<.00001,"Saved AWD ratio survives compressed-profile reload");
                     if(vehicle.spec.id=="rally-sedan")yield return Capture("awd-hardware-ratio-applied");
                 }

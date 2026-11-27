@@ -35,8 +35,8 @@ namespace DragLab.Runtime
             Check(VisibleOwnedCards().Select(c=>c.name).SequenceEqual(entries.Where(e=>e.Type=="Coupe").Select(e=>"ownedCar:"+e.Id)),"Body-type Apply shows exact matching instances in stable owned order");
             yield return Click(input,"settingsButton");yield return Click(input,"cancelSettings");
             Check(shell.OwnedQuery.Type=="Coupe"&&VisibleOwnedCards().Length==entries.Count(e=>e.Type=="Coupe"),"Settings Cancel retains search/filter state");
-            yield return Key(input,0x77);Check(!shell.Visible,"F8 can compare the legacy Garage while a native filter is applied");yield return Key(input,0x77);
-            Check(shell.OwnedQuery.Type=="Coupe"&&VisibleOwnedCards().Length==entries.Count(e=>e.Type=="Coupe"),"F8 whole-interface comparison retains the native filtered view");
+            yield return TogglePresentationForChecks();Check(!shell.Visible,"Fixture presentation switch can compare the legacy Garage while a native filter is applied");yield return TogglePresentationForChecks();
+            Check(shell.OwnedQuery.Type=="Coupe"&&VisibleOwnedCards().Length==entries.Count(e=>e.Type=="Coupe"),"Fixture presentation switch whole-interface comparison retains the native filtered view");
             yield return Click(input,"ownedCarFilters");yield return Click(input,"dialogReset");
             Check(shell.OwnedQuery.Type=="Coupe"&&shell.ModalOpen&&shell.Root.Q<Label>("ownedFilterPreview").text.StartsWith(entries.Count+" /"),"Reset previews cleared filter criteria without publishing until Apply");yield return Click(input,"dialogCancel");
             yield return Click(input,"ownedCarSort");yield return CarFilterClick(input,"ownedSortBy:HP");yield return CarFilterClick(input,"ownedSortDirection:Descending");yield return Click(input,"dialogApply");

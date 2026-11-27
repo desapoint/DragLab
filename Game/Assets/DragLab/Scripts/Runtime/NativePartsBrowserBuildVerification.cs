@@ -1140,7 +1140,7 @@ namespace DragLab.Runtime
 
         IEnumerator BoundedPartsBrowserChecks(WindowsKeyboardProbe input)
         {
-            if(!shell.Visible)yield return Key(input,0x77);
+            if(!shell.Visible)yield return SetPresentationForChecks(true);
             yield return BoundedPartsPhase("initial",EnterBuildAndWait(input));
             Check(game.ScreenName=="Parts"&&shell.Root.Q("partsPage")!=null&&
                 shell.PartBrowserWindowCardCount>0,"Native Build route shows an accepted visible Parts card window");
@@ -1563,11 +1563,11 @@ namespace DragLab.Runtime
 
             yield return AttachedPartWindowLifecycleChecks(input);
 
-            // F8 hides the native view while a real step is held. Reopening returns
+            // Fixture presentation switch hides the native view while a real step is held. Reopening returns
             // through the normal route and must wait for a fresh actionable window.
             shell.HoldPartBrowserAfterNextStep();
             yield return TypePartsSearch(input,"tire");
-            yield return WaitForPartsHeld("F8 cancellation hold");
+            yield return WaitForPartsHeld("Fixture presentation switch cancellation hold");
             // Leave the real search field before exercising the guarded shortcut.
             // The native parts controls are mouse-only, so a click on the count
             // label is the real pointer transition; explicitly blur only if the
@@ -1579,14 +1579,14 @@ namespace DragLab.Runtime
             bool explicitBlur=focusedSearch!=null;
             if(explicitBlur){focusedSearch.Blur();yield return null;}
             Check(!SearchFieldHasKeyboardFocus(partsSearch),
-                "Real pointer departure or the field's Blur seam clears search focus before F8");
+                "Real pointer departure or the field's Blur seam clears search focus before Fixture presentation switch");
             report.AppendLine("PARTS_F8_FOCUS,realClick=partsCount,explicitBlur="+explicitBlur);
-            yield return BoundedPartsPhase("f8-hide",Key(input,0x77));
+            yield return BoundedPartsPhase("fixture-hide",TogglePresentationForChecks());
             Check(!shell.Visible&&!shell.PartBrowserActionsEnabled,
-                "F8 hides native Parts and its held card actions are not usable");
-            yield return BoundedPartsPhase("f8-restore",Key(input,0x77));
-            Check(shell.Visible,"F8 restores the native interface");
-            yield return WaitBoundedPartsReady("F8 route recovery");
+                "Fixture presentation switch hides native Parts and its held card actions are not usable");
+            yield return BoundedPartsPhase("fixture-restore",TogglePresentationForChecks());
+            Check(shell.Visible,"Fixture presentation switch restores the native interface");
+            yield return WaitBoundedPartsReady("Fixture presentation switch route recovery");
             yield return CaptureBoundedParts("final-actionable");
         }
 

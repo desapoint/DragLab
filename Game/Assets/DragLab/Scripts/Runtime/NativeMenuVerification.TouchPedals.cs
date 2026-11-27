@@ -62,7 +62,7 @@ namespace DragLab.Runtime
             Check(controls.Peek().throttle==1&&hud.Pedals.Gas.Depression>.9f,"Real mouse press uses the same captured pedal and animation");yield return Capture("pedals-mouse-down");
             mouse.MouseButtonAt(20,100,false);yield return new WaitForSecondsRealtime(.16f);Check(controls.Peek().throttle==0&&hud.Pedals.Gas.Depression<.1f,"Release outside the pedal springs back and cannot leave gas stuck");
             PedalTouch(hud.Pedals.Gas,1,TouchPhase.Began);InterfaceComparison.SetReplacement("Race",false);hud.Refresh();
-            Check(controls.Peek().throttle==0&&!hud.Visible,"F8 presentation change releases native contacts");InterfaceComparison.SetReplacement("Race",true);hud.Refresh();
+            Check(controls.Peek().throttle==0&&!hud.Visible,"Hiding the native HUD in the fixture releases native contacts");InterfaceComparison.SetReplacement("Race",true);hud.Refresh();
             PedalTouch(hud.Pedals.Gas,1,TouchPhase.Began);game.HandleApplicationInterruption();hud.Refresh();
             Check(controls.Peek().throttle==0&&controls.Peek().clutch==0&&controls.Peek().brake==0,"Application interruption clears every held pedal before pause");
             game.PauseRace(false);yield return null;

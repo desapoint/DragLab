@@ -72,9 +72,9 @@ namespace DragLab.Runtime
             yield return DifferenceFilterChecks(input,panel,dealer);
             yield return ComparisonClick(input,"statsGroup:Performance",dealer);
             shell.Root.Q<ScrollView>(dealer?"dealerDetailScroll":"ownedDetailScroll").scrollOffset=Vector2.zero;yield return new WaitForSecondsRealtime(.1f);
-            int captures=shell.InspectionCaptureCount;yield return Key(input,0x77);yield return Key(input,0x77);
+            int captures=shell.InspectionCaptureCount;yield return TogglePresentationForChecks();yield return TogglePresentationForChecks();
             yield return Click(input,"settingsButton");yield return Click(input,"cancelSettings");
-            Check(shell.Root.Q<NativeStatsPanel>(panelId).Proposed!=null&&shell.Root.Q<NativeStatsPanel>(panelId).DifferencesOnly,"F8 and Settings Cancel retain car comparison mode and differences filter");
+            Check(shell.Root.Q<NativeStatsPanel>(panelId).Proposed!=null&&shell.Root.Q<NativeStatsPanel>(panelId).DifferencesOnly,"Fixture presentation switch and Settings Cancel retain car comparison mode and differences filter");
             yield return Click(input,compare);Check(shell.Root.Q<NativeStatsPanel>(panelId).Proposed==null&&shell.Root.Q<NativeDynoPlot>(plotId).Series[0].Id=="Current","Second Compare click restores the normal dyno and single-car stats");Check(shell.Root.Q<NativeStatsPanel>(panelId).Q("statsDifferencesOnly")==null,"Single-car stats do not expose a comparison-only filter");
             yield return Click(input,compare);Check(shell.Root.Q<NativeStatsPanel>(panelId).DifferencesOnly,"Re-entering comparison retains the UI-session filter choice");Check(shell.InspectionCaptureCount==captures&&shell.DealerProbeCount==probes,"Repeated comparison uses cached snapshots and stock estimates rather than rerunning on gestures");yield return Click(input,compare);
             Check(profile.selectedOwnedVehicleId==selected&&JsonUtility.ToJson(game.Profile)==before&&File.ReadAllBytes(ProfileStore.FilePath).SequenceEqual(disk),"Compare, hover, stats and info leave selection, money, parts, wear, resources and saved bytes unchanged");

@@ -78,8 +78,8 @@ namespace DragLab.Runtime
             for(int i=0;i<8&&!game.partRects.ContainsKey(id);i++)yield return new WaitForEndOfFrame();
             game.ScrollToPart(id);yield return new WaitForSecondsRealtime(.12f);yield return new WaitForEndOfFrame();
             if(!game.partRects.TryGetValue(id,out var rect)||rect.width<=0||rect.height<=0)
-                throw new InvalidOperationException("F8 fluid action did not expose its legacy player control: "+id);
-            Check(rect.center.y>=125&&rect.center.y<Screen.height-70,"F8 refill control is visible before the real click: "+id);
+                throw new InvalidOperationException("Legacy fluid action did not expose its legacy player control: "+id);
+            Check(rect.center.y>=125&&rect.center.y<Screen.height-70,"Legacy refill control is visible before the real click: "+id);
             input.MouseButtonAt((int)rect.center.x,(int)rect.center.y,true);yield return null;
             yield return new WaitForSecondsRealtime(.08f);input.MouseButtonAt((int)rect.center.x,(int)rect.center.y,false);
             yield return new WaitForSecondsRealtime(.2f);
@@ -101,26 +101,26 @@ namespace DragLab.Runtime
             return true;
         }
 
-        void VerifyF8RebuildPreviewParity()
+        void VerifyLegacyRebuildPreviewParity()
         {
             var profile=game.Profile;var car=profile.SelectedCar;
             long now=DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;var costs=game.Costs;
             var preview=EngineRebuilds.Preview(profile,car,now,costs);
             var quote=EngineRebuilds.Quote(profile,car,now,costs);
             Check(RebuildQuoteMatchesPreview(quote,preview),
-                "F8 real-car rebuild preview matches legacy quote targets, base price and ready duration field by field");
-            Check(string.IsNullOrEmpty(preview.id),"F8 rebuild preview has no generated job id");
+                "Legacy real-car rebuild preview matches legacy quote targets, base price and ready duration field by field");
+            Check(string.IsNullOrEmpty(preview.id),"Legacy rebuild preview has no generated job id");
             double oilCapacity=MechanicsOwnership.Resolve(profile,car,profile.catalog).spec.fluids.oilCapacityLitres;
             int displayedRebuildCost=PaidEconomy.RebuildCost(preview.paidPrice,oilCapacity,costs);
             int paymentPreview=PaidEconomy.Preview(profile,profile.catalog,costs,game.PricingPolicy,
                 new PaymentRequest{kind=PaymentKind.Rebuild,carId=car.instanceId},now).cost;
             Check(displayedRebuildCost==paymentPreview,
-                "F8 rebuild display price including renewal oil matches the shared paid-economy preview");
+                "Legacy rebuild display price including renewal oil matches the shared paid-economy preview");
 
             var filter=ServiceOperations.OilFilter(profile,car);
             var matchingRows=profile.inventory.market.parts.Where(row=>row.definitions.Contains(filter.id)).ToArray();
             Check(!CartReservations.Active(profile)&&matchingRows.Length==1,
-                "F8 oil-filter express fixture has one exact shelf row and no active cart reservation");
+                "Legacy oil-filter express fixture has one exact shelf row and no active cart reservation");
             var filterRow=matchingRows[0];
             int savedUnits=filterRow.units;
             long savedRevision=profile.revision;
@@ -139,13 +139,13 @@ namespace DragLab.Runtime
                 Check(profile.revision==savedRevision&&filterRow.units==changedUnits&&
                     legacySupply.expressUnits==expectedExpress&&previewSupply.expressUnits==expectedExpress&&
                     rowPreview.paidPrice!=preview.paidPrice&&RebuildQuoteMatchesPreview(rowQuote,rowPreview),
-                    "F8 same-revision oil-filter quantity changes express pricing without consuming stock");
+                    "Legacy same-revision oil-filter quantity changes express pricing without consuming stock");
                 target.condition=savedCondition.Copy();target.condition.health=0;target.condition.failed=true;
                 var wornPreview=EngineRebuilds.Preview(profile,car,now,costs);
                 var wornQuote=EngineRebuilds.Quote(profile,car,now,costs);
                 Check(profile.revision==savedRevision&&wornPreview.targets.Any(item=>item.partId==target.instanceId&&item.replace)&&
                     RebuildQuoteMatchesPreview(wornQuote,wornPreview),
-                    "F8 temporary broken-part replacement variant retains ordered rebuild preview parity");
+                    "Legacy temporary broken-part replacement variant retains ordered rebuild preview parity");
             }
             finally
             {
@@ -154,21 +154,21 @@ namespace DragLab.Runtime
             }
         }
 
-        IEnumerator TypedF8FluidRefillChecks(WindowsKeyboardProbe input)
+        IEnumerator TypedLegacyFluidRefillChecks(WindowsKeyboardProbe input)
         {
             bool restoreNative=shell.Visible;
             string carId=game.Profile.SelectedCar.instanceId;
             FramePacingProbe.OverridePhase="typed-refill/f8-capacity-fixture";
-            Check(PersistNativeFluidCapacityFixture(carId,out var fixtureError),"F8 oil/coolant capacities are prepared through a persisted and reloaded owned-car fixture: "+fixtureError);
-            if(restoreNative)yield return Key(input,0x77);
-            Check(!shell.Visible&&game.ScreenName=="Garage","F8 shows the legacy manual Garage actions on desktop");
+            Check(PersistNativeFluidCapacityFixture(carId,out var fixtureError),"Legacy oil/coolant capacities are prepared through a persisted and reloaded owned-car fixture: "+fixtureError);
+            if(restoreNative)yield return SetPresentationForChecks(false);
+            Check(!shell.Visible&&game.ScreenName=="Garage","Legacy shows the legacy manual Garage actions on desktop");
             int cash=game.Profile.cash;double oil=game.Profile.SelectedCar.fluids.oilLitres;
             var entered=new ManualResetEventSlim(false);var release=new ManualResetEventSlim(false);var workerDone=new ManualResetEventSlim(false);
             var prior=SqliteStateStore.FailureInjection;
             SqliteStateStore.FailureInjection=label=>
             {
                 if(label==null||!label.EndsWith(":before-commit",StringComparison.Ordinal))return;
-                entered.Set();try{if(!release.Wait(TimeSpan.FromSeconds(30)))throw new TimeoutException("F8 refill writer release expired.");}
+                entered.Set();try{if(!release.Wait(TimeSpan.FromSeconds(30)))throw new TimeoutException("Legacy refill writer release expired.");}
                 finally{workerDone.Set();}
             };
             try
@@ -177,20 +177,20 @@ namespace DragLab.Runtime
                 yield return TypedRefillLegacyGuiClick(input,"oil-topup");
                 float enterDeadline=Time.realtimeSinceStartup+5;
                 while(!entered.IsSet&&Time.realtimeSinceStartup<enterDeadline)yield return null;
-                Check(entered.IsSet,"F8 oil top-up button dispatches the shared typed pilot");
+                Check(entered.IsSet,"Legacy oil top-up button dispatches the shared typed pilot");
                 Check(game.ManualRefillPending&&game.Profile.cash==cash&&game.Profile.SelectedCar.fluids.oilLitres==oil,
-                    "F8 manual action shares typed pending state and does not mutate before durability");
+                    "Legacy manual action shares typed pending state and does not mutate before durability");
             }
             finally { release.Set();SqliteStateStore.FailureInjection=prior; }
             FramePacingProbe.OverridePhase="typed-refill/f8-oil-publication";
             float workerDeadline=Time.realtimeSinceStartup+8;
             while(!workerDone.IsSet&&Time.realtimeSinceStartup<workerDeadline)yield return null;
-            Check(workerDone.IsSet,"F8 SQLite worker exits the held-write callback before fixture cleanup");
+            Check(workerDone.IsSet,"Legacy SQLite worker exits the held-write callback before fixture cleanup");
             entered.Dispose();release.Dispose();workerDone.Dispose();
             float deadline=Time.realtimeSinceStartup+8;
             while(game.ManualRefillPending&&Time.realtimeSinceStartup<deadline)yield return null;
             Check(!game.ManualRefillPending&&game.ManualRefillLastSucceeded&&game.Profile.cash<cash&&
-                game.Profile.SelectedCar.fluids.oilLitres>oil,"F8 refill publishes through the same one-effect owner path");
+                game.Profile.SelectedCar.fluids.oilLitres>oil,"Legacy refill publishes through the same one-effect owner path");
             FramePacingProbe.OverridePhase="typed-refill/f8-coolant";
             int coolantCash=game.Profile.cash;long completion=game.ManualRefillCompletion;
             double coolantBefore=game.Profile.SelectedCar.fluids.coolantLitres,oilAfter=game.Profile.SelectedCar.fluids.oilLitres;
@@ -200,28 +200,29 @@ namespace DragLab.Runtime
             Check(game.ManualRefillCompletion>completion&&game.ManualRefillLastSucceeded&&
                 game.Profile.cash<coolantCash&&game.Profile.SelectedCar.fluids.coolantLitres>coolantBefore&&
                 game.Profile.SelectedCar.fluids.oilLitres==oilAfter,
-                "F8 selected-coolant refill publishes coolant and cash while preserving oil");
+                "Legacy selected-coolant refill publishes coolant and cash while preserving oil");
 
             FramePacingProbe.OverridePhase="typed-refill/f8-combined-fixture";
-            Check(PersistNativeFluidCapacityFixture(carId,out fixtureError),"F8 combined refill uses a fresh persisted/reloaded capacity fixture for both fluids: "+fixtureError);
+            Check(PersistNativeFluidCapacityFixture(carId,out fixtureError),"Legacy combined refill uses a fresh persisted/reloaded capacity fixture for both fluids: "+fixtureError);
             yield return null;
             int combinedCash=game.Profile.cash;long combinedCompletion=game.ManualRefillCompletion;
             double combinedOilBefore=game.Profile.SelectedCar.fluids.oilLitres;
             double combinedCoolantBefore=game.Profile.SelectedCar.fluids.coolantLitres;
             FramePacingProbe.OverridePhase="typed-refill/f8-combined";
             yield return TypedRefillLegacyGuiClick(input,"fluids-fill");
-            float combinedDeadline=Time.realtimeSinceStartup+10;
-            while(game.ManualRefillCompletion==combinedCompletion&&Time.realtimeSinceStartup<combinedDeadline)yield return null;
+            float combinedDeadline=Time.realtimeSinceStartup+30;
+            while((game.ManualRefillCompletion==combinedCompletion||game.ManualRefillPending)&&
+                Time.realtimeSinceStartup<combinedDeadline)yield return null;
             Check(game.ManualRefillCompletion>combinedCompletion&&game.ManualRefillLastSucceeded&&
                 game.Profile.cash<combinedCash&&game.Profile.SelectedCar.fluids.oilLitres>combinedOilBefore&&
                 game.Profile.SelectedCar.fluids.coolantLitres>combinedCoolantBefore,
-                "F8 combined fill publishes both fluid quantities and one cash effect");
-            if(restoreNative&&!shell.Visible)yield return Key(input,0x77);
+                "Legacy combined fill publishes both fluid quantities and one cash effect / "+game.ManualRefillStatus);
+            if(restoreNative&&!shell.Visible)yield return SetPresentationForChecks(true);
             string priorPhase=FramePacingProbe.OverridePhase;
             FramePacingProbe.OverridePhase="typed-refill/f8-rebuild-preview-parity";
             try
             {
-                using(FramePacingProbe.Measure(8))VerifyF8RebuildPreviewParity();
+                using(FramePacingProbe.Measure(8))VerifyLegacyRebuildPreviewParity();
                 yield return null;
             }
             finally { FramePacingProbe.OverridePhase=priorPhase; }

@@ -15,7 +15,7 @@ namespace DragLab.Runtime
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
         IEnumerator BusinessChecks(WindowsKeyboardProbe input)
         {
-            if (!shell.Visible) yield return Key(input, 0x77);
+            if (!shell.Visible) yield return SetPresentationForChecks(true);
             yield return Click(input, "navBusiness");
             Check(game.ScreenName == "Business" && !shell.Root.Q("businessPage").ClassListContains("hidden"), "Business opens the native page with persistent navigation");
             Check(game.CommitParts(game.Profile.revision, p => { p.cash = 5000; p.business.bank = 200.75; p.business.accruedThroughUtcTicks = RuntimeEntropy.UtcNow.Ticks; }), "Isolated fixture supplies existing accrued income, without healing parts");
@@ -34,11 +34,11 @@ namespace DragLab.Runtime
             yield return Click(input, "businessTab:Recovery"); yield return Capture("business-recovery");
             yield return Click(input, "settingsButton"); yield return Click(input, "cancelSettings");
             Check(shell.Root.Q("businessTab:Recovery").ClassListContains("selected"), "Settings Cancel preserves the Business subpage");
-            yield return Key(input, 0x77); Check(!shell.Visible, "Desktop F8 still exposes the existing Business interface");
-            yield return Key(input, 0x77); Check(shell.Visible && shell.Root.Q("businessTab:Recovery").ClassListContains("selected"), "Returning with F8 preserves the new Business subpage");
+            yield return TogglePresentationForChecks(); Check(!shell.Visible, "Desktop Fixture presentation switch still exposes the existing Business interface");
+            yield return TogglePresentationForChecks(); Check(shell.Visible && shell.Root.Q("businessTab:Recovery").ClassListContains("selected"), "Returning with Fixture presentation switch preserves the new Business subpage");
             yield return Click(input, "navGarage"); yield return Click(input, "navBusiness");
             Check(shell.Root.Q("businessTab:Overview").ClassListContains("selected") && shell.Root.Q<ScrollView>("businessScroll").scrollOffset == Vector2.zero, "Fresh Business navigation resets Overview and scroll");
-            Check(before == JsonUtility.ToJson(game.Profile) && disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)), "Browsing jobs, car picker, recovery, Settings and F8 neither mutate nor save the profile");
+            Check(before == JsonUtility.ToJson(game.Profile) && disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)), "Browsing jobs, car picker, recovery, Settings and Fixture presentation switch neither mutate nor save the profile");
             var policy = game.BusinessPolicy; string policyJson = JsonUtility.ToJson(policy), costsJson = JsonUtility.ToJson(game.Costs);
             Check(!game.CommitNativeBusiness(game.Profile.revision - 1, policyJson, costsJson, "Income", "", "") && before == JsonUtility.ToJson(game.Profile), "Stale Business review cannot publish cash");
             Check(!game.CommitNativeBusiness(game.Profile.revision, policyJson + " ", costsJson, "Income", "", "") && before == JsonUtility.ToJson(game.Profile), "Changed captured Business terms require a new review");

@@ -80,39 +80,40 @@ namespace DragLab.Runtime
                 string disk = File.Exists(ProfileStore.FilePath) ? File.ReadAllText(ProfileStore.FilePath) : null;
                 foreach (string route in new[] { "Garage", "Settings", "Driving", "Parts", "Tuning", "Stats", "Race setup", "Career", "Business", "Collection", "Setups", "Assemblies", "Recovery" })
                 {
+                    InterfaceComparison.SetReplacement(route, false);
                     Field(game, "screen", route); yield return new WaitForSecondsRealtime(.12f);
-                    yield return Press(input, 0x77);
-                    Check(InterfaceComparison.IsReplacement(route) && game.ScreenName == route, route + " enters an empty replacement without routing elsewhere");
+                    yield return TogglePresentationForChecks(route);
+                    Check(InterfaceComparison.IsReplacement(route) && game.ScreenName == route, route + " selects the fixture presentation without routing elsewhere");
                     if (route == "Garage") yield return Capture("garage-new");
-                    yield return Press(input, 0x77);
+                    yield return TogglePresentationForChecks(route);
                     Check(!InterfaceComparison.IsReplacement(route), route + " restores the existing interface");
                 }
                 Check(ReferenceEquals(game.Profile, profile) && saved == JsonUtility.ToJson(profile), "All menu toggles retain exact player state without publication");
-                Field(game, "screen", "Garage"); yield return Press(input, 0x77);
+                Field(game, "screen", "Garage"); yield return TogglePresentationForChecks(game.ComparisonRoute);
                 Field(game, "screen", "Settings"); yield return new WaitForSecondsRealtime(.1f);
                 Check(!InterfaceComparison.IsReplacement("Settings"), "Presentation choice is independent for each main interface");
                 Field(game, "screen", "Garage"); yield return new WaitForSecondsRealtime(.1f);
                 Check(InterfaceComparison.IsReplacement("Garage"), "Returning to a main interface remembers its session choice");
-                yield return Press(input, 0x77);
+                yield return TogglePresentationForChecks(game.ComparisonRoute);
                 game.OpenTuning(); game.DraftValues.launchRpm += 100; var draft = game.DraftValues;
-                yield return Press(input, 0x77); yield return Press(input, 0x77);
+                yield return TogglePresentationForChecks(game.ComparisonRoute); yield return TogglePresentationForChecks(game.ComparisonRoute);
                 Check(ReferenceEquals(game.DraftValues, draft) && game.DraftDirty, "Unapplied tuning draft survives comparison");
                 game.ShowParts(PartCategory.Pistons);
                 var vehicle = Resources.LoadAll<DragLab.Data.VehicleDefinition>("Data/Vehicles").First(v => v.spec.id == game.Profile.selectedVehicleId);
                 game.AddToCart(game.Profile.catalog.parts.First(p => p.category == PartCategory.Pistons && game.Profile.catalog.Fits(vehicle.spec, p)).id);
-                var line = game.CartLines[0]; yield return Press(input, 0x77); yield return Press(input, 0x77);
+                var line = game.CartLines[0]; yield return TogglePresentationForChecks(game.ComparisonRoute); yield return TogglePresentationForChecks(game.ComparisonRoute);
                 Check(game.CartCount > 0 && ReferenceEquals(game.CartLines[0], line), "Unconfirmed cart retains original lines and quantities");
                 Check(disk == (File.Exists(ProfileStore.FilePath) ? File.ReadAllText(ProfileStore.FilePath) : null), "Comparison, tune draft and cart preview do not write the save");
                 game.OpenValuation(ValuationKind.Car, game.Profile.SelectedCar.instanceId);
-                yield return Press(input, 0x77); Check(InterfaceComparison.IsReplacement("Valuation"), "Valuation switches as a whole main interface");
-                yield return Press(input, 0x77);
+                yield return TogglePresentationForChecks("Valuation"); Check(InterfaceComparison.IsReplacement("Valuation"), "Valuation switches as a whole main interface");
+                yield return TogglePresentationForChecks("Valuation");
                 game.ShowDrivingSettings(); game.OpenAudioSettings(); Field(game, "resetGameConfirm", true);
-                yield return Press(input, 0x77); Check(!InterfaceComparison.IsReplacement("Settings"), "Reset confirmation blocks switching");
+                yield return Press(input, 0x77); Check(!InterfaceComparison.IsReplacement("Settings"), "F8 leaves the reset confirmation in its current presentation");
                 Field(game, "resetGameConfirm", false); game.StartPractice();
                 input.Key(0x57, true); yield return new WaitForSecondsRealtime(.3f);
                 var race = game.Race; input.Key(0x77, true); yield return new WaitForSecondsRealtime(.8f);
-                Check(InterfaceComparison.IsReplacement(game.ComparisonRoute), "Held F8 toggles only once");
-                Check(ReferenceEquals(game.Race, race) && race.player.state.throttle > .99, "Held W and the same live race survive comparison");
+                Check(InterfaceComparison.IsReplacement(game.ComparisonRoute), "Held F8 leaves the native HUD visible");
+                Check(ReferenceEquals(game.Race, race) && race.player.state.throttle > .99, "F8 leaves held W and the live race intact");
                 float scale = RaceInputAdapter.Scale(Screen.width, Screen.height);
                 Rect oldShift = RaceInputAdapter.ControlRect(RaceInputAdapter.UpControl, Screen.width / scale, Screen.height / scale);
                 int gear = race.player.state.gear;
@@ -121,31 +122,37 @@ namespace DragLab.Runtime
                 input.MouseButtonAt((int)(oldShift.center.x * scale), (int)(oldShift.center.y * scale), false);
                 Check(race.player.state.gear == gear, "Hidden legacy race shift hitbox cannot launch or change gear");
                 yield return Capture("race-new"); input.Key(0x77, false); yield return new WaitForSecondsRealtime(.1f);
-                yield return Press(input, 0x77); input.Key(0x57, false);
+                yield return TogglePresentationForChecks(game.ComparisonRoute); input.Key(0x57, false);
                 yield return Capture("race-old");
+                InterfaceComparison.SetReplacement("Race", true);
                 game.ReturnToGarage(); SceneManager.LoadScene("EngineTest"); yield return new WaitForSecondsRealtime(.5f);
                 var sound = FindFirstObjectByType<EngineTestScene>(); sound.KeyboardControl();
-                input.Key(0x57, true); yield return new WaitForSecondsRealtime(.2f); var bench = sound.Bench;
                 yield return Press(input, 0x77);
-                Check(InterfaceComparison.IsReplacement(EngineTestScene.ComparisonRoute) && !sound.RunningScenario && ReferenceEquals(sound.Bench, bench), "Sound F8 hides the entire interface without starting scenario B or replacing the engine");
+                Check(!InterfaceComparison.IsReplacement(EngineTestScene.ComparisonRoute) && !sound.RunningScenario,
+                    "Unmodified F8 leaves the sound bench visible and idle.");
+                input.Key(0x57, true); yield return new WaitForSecondsRealtime(.2f); var bench = sound.Bench;
+                yield return TogglePresentationForChecks(EngineTestScene.ComparisonRoute);
+                Check(InterfaceComparison.IsReplacement(EngineTestScene.ComparisonRoute) && !sound.RunningScenario && ReferenceEquals(sound.Bench, bench), "The fixture hides the entire interface without starting scenario B or replacing the engine");
                 Check(sound.Controls.Source == DragLab.Domain.EngineBenchControlSource.Keyboard && sound.Bench.state.throttle > .99, "Sound bench keeps held W and keyboard ownership");
-                yield return Capture("sound-new"); yield return Press(input, 0x77); input.Key(0x57, false);
+                yield return Capture("sound-new"); yield return TogglePresentationForChecks(EngineTestScene.ComparisonRoute); input.Key(0x57, false);
                 sound.ShowTestTab(5); yield return new WaitForSecondsRealtime(.2f);
-                Rect textField = sound.VerificationFieldControl("sound.engineGain:text");
-                input.MouseButtonAt((int)textField.center.x, (int)textField.center.y, true); yield return new WaitForSecondsRealtime(.1f);
-                input.MouseButtonAt((int)textField.center.x, (int)textField.center.y, false); yield return new WaitForSecondsRealtime(.2f);
+                sound.verificationFocusField = "sound.engineGain";
+                yield return new WaitForEndOfFrame();
                 Check(sound.IsEditingText, "Numeric field has actual IMGUI text focus");
-                yield return Press(input, 0x77); Check(!InterfaceComparison.IsReplacement(EngineTestScene.ComparisonRoute), "Text focus blocks comparison");
+                yield return Press(input, 0x77); Check(!InterfaceComparison.IsReplacement(EngineTestScene.ComparisonRoute) && sound.IsEditingText, "F8 leaves the sound bench field and presentation in place");
                 yield return Press(input, 0x57); Check(!sound.IsEditingText, "Intentional W takeover leaves numeric editing before scenario shortcut"); sound.CaptureSlot(false);
                 input.Key(0x10, true); yield return Press(input, 0x77); input.Key(0x10, false);
                 Check(sound.RunningScenario && !InterfaceComparison.IsReplacement(EngineTestScene.ComparisonRoute), "Shift+F8 retains scenario B without switching presentation");
                 sound.Pause(true); SceneManager.LoadScene("DrivingTest"); yield return new WaitForSecondsRealtime(.5f);
                 var physical = FindFirstObjectByType<PhysicalDrivingBench>();
-                input.Key(0x57, true); yield return new WaitForSecondsRealtime(.2f); var session = physical.Session; long tick = session.TotalTick;
                 yield return Press(input, 0x77);
-                Check(InterfaceComparison.IsReplacement(PhysicalDrivingBench.ComparisonRoute) && ReferenceEquals(physical.Session, session), "Physical F8 retains the same shared simulation session");
+                Check(!InterfaceComparison.IsReplacement(PhysicalDrivingBench.ComparisonRoute),
+                    "Unmodified F8 leaves the physical bench visible.");
+                input.Key(0x57, true); yield return new WaitForSecondsRealtime(.2f); var session = physical.Session; long tick = session.TotalTick;
+                yield return TogglePresentationForChecks(PhysicalDrivingBench.ComparisonRoute);
+                Check(InterfaceComparison.IsReplacement(PhysicalDrivingBench.ComparisonRoute) && ReferenceEquals(physical.Session, session), "The fixture retains the same shared simulation session");
                 Check(physical.KeyboardOwned && physical.AppliedInput.throttle > .99 && session.TotalTick > tick, "Physical simulation advances with held gas while hidden");
-                yield return Capture("physical-new"); yield return Press(input, 0x77); input.Key(0x57, false);
+                yield return Capture("physical-new"); yield return TogglePresentationForChecks(PhysicalDrivingBench.ComparisonRoute); input.Key(0x57, false);
                 Check(!physical.Recording, "Comparison does not enable recording"); yield return Capture("physical-old");
                 Check(errors == 0, "No native rendering or runtime errors");
             }
@@ -153,6 +160,13 @@ namespace DragLab.Runtime
             throw new InvalidOperationException("Run this probe in the Windows development player.");
 #endif
         }
+        static IEnumerator TogglePresentationForChecks(string route)
+        {
+            InterfaceComparison.SetReplacement(route, !InterfaceComparison.IsReplacement(route));
+            yield return null;
+            yield return new WaitForSecondsRealtime(.28f);
+        }
+
         // Rendering survey is deliberately separate from historical input assertions.
         // Select each presentation directly; focused probes still validate real input.
         IEnumerator CaptureInterfaceSurvey(PrototypeGame game)

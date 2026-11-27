@@ -149,11 +149,11 @@ namespace DragLab.Runtime
             Check(root.focusController.focusedElement==numericFocus && Mathf.Abs(root.Q<FloatField>("masterVolumeValue").value-32)<.01f,"Tab leaves mouse-focused numeric editing and draft value intact: "+numericFocus+" → "+root.focusController.focusedElement+" / "+root.Q<FloatField>("masterVolumeValue").value);
             input.Key(0x10,true);yield return Key(input,0x09);input.Key(0x10,false);
             Check(root.focusController.focusedElement==numericFocus,"Shift+Tab leaves numeric focus intact");
-            yield return Key(input,0x77);Check(shell.Visible,"Native numeric text focus blocks F8");
+            yield return Key(input,0x77);Check(shell.Visible,"F8 leaves the native numeric field visible");
             yield return Click(input,"tabUnits");yield return Click(input,"speed1");yield return Click(input,"pressure1");yield return Click(input,"torque1");
             Check(JsonUtility.ToJson(game.Profile)==before && JsonUtility.ToJson(SharedUnitSettings.Current)==originalUnits,"Driving/units/category edits leave applied profile untouched");
-            yield return Key(input,0x77);Check(!shell.Visible,"F8 keeps dirty draft while showing legacy Settings");
-            yield return Key(input,0x77);Check(shell.Visible && shell.SettingsDirty,"F8 restores same dirty Settings draft");
+            yield return TogglePresentationForChecks();Check(!shell.Visible,"Fixture presentation switch keeps dirty draft while showing legacy Settings");
+            yield return TogglePresentationForChecks();Check(shell.Visible && shell.SettingsDirty,"Fixture presentation switch restores same dirty Settings draft");
             yield return Click(input,"applySettings"); Check(shell.ModalOpen,"Apply opens actual-change confirmation");
             var modalFocus=root.focusController.focusedElement;
             yield return Key(input,0x09);
@@ -169,7 +169,7 @@ namespace DragLab.Runtime
             Color dialogLeft=Pixel(dialogPixels,dialogBounds.xMin+1,dialogBounds.center.y);
             Check(root.Q("modalCard").Q<RacingSurface>()!=null && root.Q("modalCard").resolvedStyle.borderLeftWidth==0,"Dialog reuses the shared brushed panel surface without a full left accent border");
             Check(dialogTop.r-dialogTop.g>.1f && dialogBottom.r-dialogBottom.g>.1f && dialogLeft.r-dialogLeft.g<.08f,"Rendered dialog has top-left/bottom-right corner highlights and a neutral middle edge"); Destroy(dialogPixels);
-            yield return Capture("settings-apply-dialog");yield return Key(input,0x77);Check(shell.Visible && shell.ModalOpen,"Confirmation blocks F8");
+            yield return Capture("settings-apply-dialog");yield return Key(input,0x77);Check(shell.Visible && shell.ModalOpen,"F8 leaves the Settings confirmation open");
             var close=root.Q("modalClose");var closeBounds=close.worldBound;
             input.MoveMouseAt(100,650);yield return new WaitForSecondsRealtime(.2f);yield return new WaitForEndOfFrame();
             var closeNormal=ScreenCapture.CaptureScreenshotAsTexture();Color normalCloseFace=Pixel(closeNormal,closeBounds.xMin+5,closeBounds.center.y);Destroy(closeNormal);

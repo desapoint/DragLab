@@ -213,7 +213,7 @@ namespace DragLab.Runtime
             Screen.SetResolution(1280,720,false);yield return new WaitForSecondsRealtime(.3f);
             Check(player==JsonUtility.ToJson(game.Profile)&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Rendering, themes/scales, units and resizing never change assets or save the profile");
             state.rpm=rpm;state.speed=speed;state.gear=gear;game.enabled=true;
-            yield return Key(input,0x77);Check(!hud.Visible,"F8 restores the original whole race interface");yield return Key(input,0x77);Check(hud.Visible,"F8 returns to the instruments on the same live race");
+            yield return TogglePresentationForChecks();Check(!hud.Visible,"Fixture presentation switch restores the original whole race interface");yield return TogglePresentationForChecks();Check(hud.Visible,"Fixture presentation switch returns to the instruments on the same live race");
             input.Key(0x57,true);yield return new WaitForSecondsRealtime(.4f);
             Check(game.Race.player.state.throttle>.9 && hud.Rpm.Value>game.Race.player.spec.idleRpm,"Held W revs the staged authoritative engine and updates the live dial");
             while(game.Race.time<3.1)yield return null;
@@ -270,8 +270,8 @@ namespace DragLab.Runtime
             yield return Capture("race-gauges-results");
             yield return Click(input,game.Results.Root.Q<Foldout>("resultDetails").Q<Toggle>());
             yield return Capture("race-paper-details");
-            yield return Key(input,0x77);Check(!game.Results.Visible&&!hud.Visible&&game.ComparisonRoute=="Results","F8 restores the complete legacy results presentation");
-            yield return Key(input,0x77);Check(game.Results.Visible,"F8 restores the paper timing slip without changing the settled race");
+            yield return TogglePresentationForChecks();Check(!game.Results.Visible&&!hud.Visible&&game.ComparisonRoute=="Results","Fixture presentation switch restores the complete legacy results presentation");
+            yield return TogglePresentationForChecks();Check(game.Results.Visible,"Fixture presentation switch restores the paper timing slip without changing the settled race");
             var printRace=game.Race;string frozenBoard=strip.Billboard.Player.Elapsed;
             yield return new WaitForSecondsRealtime(.3f);
             Check(game.Race==printRace&&strip.Billboard.Player.Elapsed==frozenBoard,"Shutdown motion cannot change a posted finish time");

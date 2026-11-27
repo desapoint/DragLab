@@ -56,7 +56,7 @@ namespace DragLab.Runtime
 
             Check(game.Profile.firstPurchasePending && game.Profile.cars.Count == 0 && game.Profile.cash == 6500 && game.Profile.reputation == 0,
                 "Preference transaction starts from the unpurchased starter fixture");
-            if (!shell.Visible) yield return Key(input, 0x77);
+            if (!shell.Visible) yield return SetPresentationForChecks(true);
             if (game.ScreenName != "Settings") yield return Click(input, "settingsButton");
             yield return Click(input, "tabDifficulty");
             var oldDriver = game.settings.Copy();

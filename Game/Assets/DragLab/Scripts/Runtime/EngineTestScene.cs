@@ -45,7 +45,6 @@ namespace DragLab.Runtime
         bool pendingConfig, mouseGas, mouseClutch, mouseBrake;
         float lastEdit;
         bool automated, editingText, showDyno = true, clearGuiFocus, guiGasW, guiGasSpace;
-        readonly InterfaceComparison interfaceComparison = new InterfaceComparison();
         internal const string ComparisonRoute = "Sound bench";
         internal bool verificationKeyboard;
         internal string verificationFocusField;
@@ -276,17 +275,16 @@ namespace DragLab.Runtime
             view.Animate(Bench.state,!Paused,true);
             Audio.Render(Bench.state, !Paused && Bench.state.rpm > 0, PlayingMusic ? music.GainAt(Math.Max(0, MusicTick - 1)) : 1, Bench.audioLoad);
         }
-        void OnApplicationFocus(bool focus) { if (!focus) { interfaceComparison.ReleaseShortcut(); guiGasW = guiGasSpace = false; if (!automated && Audio != null) Pause(true); } }
+        void OnApplicationFocus(bool focus) { if (!focus) { guiGasW = guiGasSpace = false; if (!automated && Audio != null) Pause(true); } }
         void OnDisable() { guiGasW = guiGasSpace = false; if (Audio != null) Audio.Silence(); }
         void OnDestroy() { dynoView.Dispose(); }
         void OnGUI()
         {
             if (Bench == null) return;
-            bool replacement = interfaceComparison.BeginGUI(ComparisonRoute, editingText);
+            bool replacement = InterfaceComparison.IsReplacement(ComparisonRoute);
             // Keep the existing gas event bridge active even with all fields hidden.
             if (replacement) { mouseGas = mouseClutch = mouseBrake = false; GasGUIEvents(); }
             else DrawLegacyGUI();
-            interfaceComparison.DrawStatus(ComparisonRoute);
         }
         void GasGUIEvents()
         {
@@ -421,7 +419,7 @@ namespace DragLab.Runtime
             mouseBrake = GUILayout.RepeatButton("Hold brake / S", GUILayout.Height(45));
             if ((mouseGas || mouseClutch || mouseBrake) && Controls.Source != EngineBenchControlSource.Keyboard) KeyboardControl();
             GUILayout.EndHorizontal();
-            GUILayout.Label("F: fixed RPM   [ / ]: target ±100 RPM   Up/Down: load   B: tire spin\nF5: run current   F6: repeat captured   F7: run A / Shift+F8: run B / F8: compare UI\nManual tests run endlessly; fixed RPM is a dynamometer override.");
+            GUILayout.Label("F: fixed RPM   [ / ]: target ±100 RPM   Up/Down: load   B: tire spin\nF5: run current   F6: repeat captured   F7: run A / Shift+F8: run B\nManual tests run endlessly; fixed RPM is a dynamometer override.");
             GUILayout.BeginHorizontal();
             if (GUILayout.Button(showDyno ? "Show car / wheels" : "Show live dyno")) showDyno = !showDyno;
             if (GUILayout.Button(PlayingMusic ? "Stop concert / restore" : "Dyno concert / random classic")) { if (PlayingMusic) StopMusic(); else PlayRandomMusic(); }

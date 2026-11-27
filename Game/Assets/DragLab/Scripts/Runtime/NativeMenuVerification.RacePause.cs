@@ -30,7 +30,7 @@ namespace DragLab.Runtime
             input.Key(0x57,true);yield return Key(input,0x45);yield return Key(input,0x47);input.Key(0x57,false);
             yield return Key(input,0x20);
             Check(game.Race==race&&game.NativeRacePause&&race.time==time&&race.player.state.rpm==rpm&&race.player.state.distance==distance,"Pedals, shifts and G cannot advance or quit the race behind the pause dialog");
-            yield return Key(input,0x77);Check(game.NativeRacePause&&InterfaceComparison.IsReplacement("Race")&&shell.ModalOpen,"F8 cannot switch presentation behind an open pause dialog");
+            yield return Key(input,0x77);Check(game.NativeRacePause&&InterfaceComparison.IsReplacement("Race")&&shell.ModalOpen,"F8 leaves the native pause dialog open");
             yield return Click(input,"pauseControls");
             Check(shell.RacePausePage=="controls"&&shell.Root.Q<ScrollView>("modalContent").Query<Label>().ToList().Any(l=>l.text=="W / Space"),"Controls are available as a contained read-only page with actual driving bindings");
             DialogScrollBounds("race controls");yield return Capture("race-pause-controls");

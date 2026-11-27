@@ -56,7 +56,7 @@ namespace DragLab.Runtime
             listing.parts.RemoveAll(p=>p.slot=="Interior");listing.fuel.litres=1.25;listing.fluids.oilLitres=.8;listing.fluids.coolantLitres=1.1;listing.reportedCondition=VehicleInspection.Overall(fixture.catalog,listing);VehicleInspection.Assess(fixture.catalog,listing);
             string id=listing.listingId,parts=JsonUtility.ToJson(listing.parts),liquids=JsonUtility.ToJson(listing.fluids),fuel=JsonUtility.ToJson(listing.fuel);
             try{
-                field.SetValue(game,fixture);game.QueueNativeNavigation("Garage");yield return new WaitForSecondsRealtime(.3f);if(!shell.Visible)yield return Key(input,0x77);
+                field.SetValue(game,fixture);game.QueueNativeNavigation("Garage");yield return new WaitForSecondsRealtime(.3f);if(!shell.Visible)yield return SetPresentationForChecks(true);
                 typeof(NativeMenuShell).GetField("dealerStockKey",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(shell,null);
                 typeof(NativeMenuShell).GetField("dealerInventoryKey",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(shell,null);
                 shell.InvalidateDealer();shell.Refresh();if(!shell.DealerPageOpen)yield return Click(input,"garageDealer");shell.ResetOwnedQuery();shell.Refresh();
@@ -71,9 +71,9 @@ namespace DragLab.Runtime
                 Check(shell.Root.Q("dealerCarStats")==null&&shell.Root.Q<Label>("compareSummary:HP")!=null&&content.Query(className:"car-reason").ToList().Count==0,"Comparison retains basic estimate/dyno but cannot bypass inspection");
                 yield return Click(input,"dealerCompareCar");yield return Click(input,"dealerInspect");Check(shell.ModalOpen&&shell.Root.Q<Button>("dialogInspect")!=null,"Paid inspection uses the shared confirmation dialog");
                 yield return Click(input,"dialogCancel");Check(before==JsonUtility.ToJson(game.Profile)&&File.ReadAllBytes(ProfileStore.FilePath).SequenceEqual(disk),"Cancelling inspection changes neither knowledge nor cash nor disk");
-                yield return Key(input,0x77);game.OpenCollection();yield return new WaitForSecondsRealtime(.3f);
-                Check(!shell.Visible&&game.partRects.ContainsKey("car-inspect:"+id),"Legacy/F8 dealership offers the same paid inspection instead of revealing hidden data");yield return Capture("used-uninspected-legacy");
-                game.QueueNativeNavigation("Garage");yield return new WaitForSecondsRealtime(.4f);shell.Refresh();if(!InterfaceComparison.IsReplacement("Garage"))yield return Key(input,0x77);shell.Refresh();yield return new WaitForSecondsRealtime(.2f);
+                yield return TogglePresentationForChecks();game.OpenCollection();yield return new WaitForSecondsRealtime(.3f);
+                Check(!shell.Visible&&game.partRects.ContainsKey("car-inspect:"+id),"Legacy/Fixture presentation switch dealership offers the same paid inspection instead of revealing hidden data");yield return Capture("used-uninspected-legacy");
+                game.QueueNativeNavigation("Garage");yield return new WaitForSecondsRealtime(.4f);shell.Refresh();if(!InterfaceComparison.IsReplacement("Garage"))yield return SetPresentationForChecks(true);shell.Refresh();yield return new WaitForSecondsRealtime(.2f);
                 yield return Capture("used-returned");var inspectButton=shell.Root.Q<Button>("dealerInspect");
                 Check(shell.Visible&&shell.DealerDetailsOpen&&inspectButton.enabledInHierarchy&&inspectButton.worldBound.height>0,"Inspection remains visible/actionable after legacy / visible="+shell.Visible+" / details="+shell.DealerDetailsOpen+" / route="+game.ScreenName+" / enabled="+inspectButton.enabledInHierarchy+" / rect="+inspectButton.worldBound);
                 yield return Click(input,"dealerInspect");Check(shell.ModalOpen,"Returning from legacy keeps native inspection actionable");yield return Click(input,"dialogInspect");yield return new WaitForSecondsRealtime(.3f);

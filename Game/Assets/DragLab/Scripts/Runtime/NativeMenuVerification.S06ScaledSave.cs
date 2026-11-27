@@ -305,61 +305,65 @@ namespace DragLab.Runtime
             report.AppendLine("SCALED_CART_MEMO priorHits=" + memoHitsBeforeWarmOpen.ToString(CultureInfo.InvariantCulture) +
                 " currentHits=" + shell.CartInspectionMemoHits.ToString(CultureInfo.InvariantCulture));
 
-            var f8BuildPhase = BeginScaledSavePhase("f8-build-toggle");
+            var buildReturn = BeginScaledSavePhase("cart-return");
             yield return Click(input, "cartBack");
-            yield return Key(input, 0x77);
-            Check(!shell.Visible && game.ScreenName == "Parts" && !InterfaceComparison.IsReplacement("Parts"),
-                "F8 actually exposes the retained legacy Build interface on the existing Parts route.");
-            yield return Key(input, 0x77);
-            yield return WaitParts();
-            yield return FinishScaledSavePhase(f8BuildPhase, () => shell.Visible && game.ScreenName == "Parts" && InterfaceComparison.IsReplacement("Parts") &&
-                !shell.PartBrowserPreparationPending && !shell.PartComparisonPending &&
-                (shell.PartBrowserDetailId == null ? shell.PartBrowserWindowGeometryCurrentForChecks : shell.PartBrowserDetailCurrent),
-                "F8 restores the current native Build interface on the same route.");
+            yield return WaitPartDetail("new:" + brakeDefinitionId);
+            yield return FinishScaledSavePhase(buildReturn, () => shell.Visible && game.ScreenName == "Parts" &&
+                !shell.CartPageOpen && game.CartCount == 1 && shell.PartBrowserDetailCurrent,
+                "Cart Back restores the same native part detail and staged purchase.");
 
-            var f8GaragePhase = BeginScaledSavePhase("f8-garage-toggle");
+            var garageReturn = BeginScaledSavePhase("garage-return");
             yield return Click(input, "navGarage");
-            yield return Key(input, 0x77);
-            Check(!shell.Visible && game.ScreenName == "Garage" && !InterfaceComparison.IsReplacement("Garage"),
-                "F8 actually exposes the retained legacy Garage interface on the existing Garage route.");
-            yield return FinishScaledSavePhase(f8GaragePhase, () => !shell.Visible && game.ScreenName == "Garage",
-                "Legacy Garage is rendered and remains on the exact city-three route for the native refill entry point.");
+            yield return FinishScaledSavePhase(garageReturn, () => shell.Visible && game.ScreenName == "Garage" &&
+                !shell.OwnedDetailsOpen && shell.Root.Q("ownedCar:" + carId) != null,
+                "Garage navigation restores the native roster with the selected car.");
 
-            var f8OilPhase = BeginScaledSavePhase("f8-oil-refill");
-            var ownedRefreshBeforeF8 = CaptureScaledOwnedRefresh(carId);
-            double legacyOilBefore = game.Profile.SelectedCar.fluids.oilLitres;
-            int legacyCashBefore = game.Profile.cash;
-            long legacyCommitBefore = game.Profile.storageCommit;
-            long legacyRevisionBefore = game.Profile.revision;
-            long legacyCompletionBefore = game.ManualRefillCompletion;
-            yield return TypedRefillLegacyGuiClick(input, "oil-topup");
-            float legacyDeadline = Time.realtimeSinceStartup + 30f;
-            while ((game.ManualRefillCompletion == legacyCompletionBefore || game.ManualRefillPending) && Time.realtimeSinceStartup < legacyDeadline) yield return null;
-            var afterLegacyOil = game.Profile.SelectedCar;
-            Check(game.ManualRefillCompletion == legacyCompletionBefore + 1 && !game.ManualRefillPending && game.ManualRefillLastSucceeded &&
-                ReferenceEquals(game.Profile, profile) && game.Profile.storageCommit == legacyCommitBefore + 1 &&
-                game.Profile.revision == legacyRevisionBefore + 1 && game.Profile.cash < legacyCashBefore &&
-                afterLegacyOil.instanceId == carId && afterLegacyOil.fluids.oilLitres > legacyOilBefore &&
-                afterLegacyOil.fluids.oilLitres <= city.fluids.oilCapacityLitres,
-                "F8 legacy Garage oil-topup publishes through the same durable selected-owner command, cash and physical capacity.");
-            yield return FinishScaledSavePhase(f8OilPhase, () => !game.ManualRefillPending && game.ManualRefillCompletion > legacyCompletionBefore &&
-                !shell.Visible && game.ScreenName == "Garage",
-                "Legacy Garage refill completes through the actual SQLite owner and stays on the legacy screen.");
+            var finalOilPhase = BeginScaledSavePhase("oil-finish-fill");
+            var beforeFinalRefresh = CaptureScaledOwnedRefresh(carId);
+            double priorOil = game.Profile.SelectedCar.fluids.oilLitres;
+            double priorCoolant = game.Profile.SelectedCar.fluids.coolantLitres;
+            int priorCash = game.Profile.cash;
+            long priorCommit = game.Profile.storageCommit;
+            long priorRevision = game.Profile.revision;
+            long priorCompletion = game.ManualRefillCompletion;
+            yield return Click(input, "ownedCar:" + carId);
+            yield return TypedRefillMaintenanceClick(input, "maintenanceOil");
+            var finalSlider = shell.Root.Q<Slider>("maintenanceQuantitySlider");
+            RequireScaled(shell.ModalOpen && finalSlider != null && finalSlider.highValue > .1f,
+                "The second native oil service opens with the remaining capacity.");
+            RequireScaled(Math.Abs(finalSlider.value - finalSlider.highValue) <= .01f,
+                "The quantity field defaults to a full top-up.");
+            yield return Click(input, "dialogConfirm");
+            float finalOilDeadline = Time.realtimeSinceStartup + 30f;
+            while ((game.ManualRefillCompletion == priorCompletion || game.ManualRefillPending ||
+                shell.OwnedScopedRefillRefreshCount < beforeFinalRefresh.RefreshCount + 1) &&
+                Time.realtimeSinceStartup < finalOilDeadline) yield return null;
+            var refilled = game.Profile.SelectedCar;
+            Check(game.ManualRefillCompletion == priorCompletion + 1 && !game.ManualRefillPending && game.ManualRefillLastSucceeded &&
+                ReferenceEquals(game.Profile, profile) && game.Profile.storageCommit == priorCommit + 1 &&
+                game.Profile.revision == priorRevision + 1 && game.Profile.cash < priorCash &&
+                refilled.instanceId == carId && refilled.fluids.oilLitres > priorOil &&
+                Math.Abs(refilled.fluids.oilLitres - city.fluids.oilCapacityLitres) <= .02 &&
+                refilled.fluids.coolantLitres == priorCoolant,
+                "The second native oil top-up commits once, fills remaining capacity, and preserves coolant.");
+            Check(ScaledOwnedRefreshPreservesScope(beforeFinalRefresh, carId, true),
+                "The third refill keeps the scoped roster update and leaves other cars intact.");
+            yield return CloseScaledRefill(input);
+            yield return FinishScaledSavePhase(finalOilPhase, () => !game.ManualRefillPending && !shell.ModalOpen && shell.OwnedDetailsOpen,
+                "The native Garage detail remains responsive after the final oil refill.");
 
-            var restorePhase = BeginScaledSavePhase("f8-restore-native");
-            yield return Key(input, 0x77);
-            yield return FinishScaledSavePhase(restorePhase, () => shell.Visible && game.ScreenName == "Garage" &&
-                InterfaceComparison.IsReplacement("Garage") && game.Profile.SelectedCar.instanceId == carId &&
-                shell.OwnedScopedRefillRefreshCount == ownedRefreshBeforeF8.RefreshCount + 1 &&
-                shell.HasPublishedRefillRatingForChecks(carId, afterLegacyOil.fluids.oilLitres, afterLegacyOil.fluids.coolantLitres),
-                "F8 restores the same owned car with a visible class result calculated from its refilled fluids.");
-            Check(ScaledOwnedRefreshPreservesScope(ownedRefreshBeforeF8, carId, true),
-                "Restoring native Garage preserves unrelated roster objects and updates the refilled car's weight.");
+            var rosterPhase = BeginScaledSavePhase("owned-return-after-refill");
+            yield return Click(input, "ownedBack");
+            yield return FinishScaledSavePhase(rosterPhase, () => shell.Visible && game.ScreenName == "Garage" &&
+                !shell.OwnedDetailsOpen && game.Profile.SelectedCar.instanceId == carId &&
+                shell.OwnedScopedRefillRefreshCount == beforeFinalRefresh.RefreshCount + 1 &&
+                shell.HasPublishedRefillRatingForChecks(carId, refilled.fluids.oilLitres, refilled.fluids.coolantLitres),
+                "The native roster shows the same owned car and its rating after the final refill.");
 
             // Let the final phase remain active for two more probe samples before the runner exits.
             yield return null;
             yield return null;
-            RequireScaled(scaledSavePhaseCount == 15, "All 15 named current/F8 interaction phases published timeline bounds.");
+            RequireScaled(scaledSavePhaseCount == 15, "All 15 named native interaction phases published timeline bounds.");
             report.AppendLine("SCALED_REPLAY_COMPLETE workload=" + workload + " phaseCount=" + scaledSavePhaseCount.ToString(CultureInfo.InvariantCulture) +
                 " finalFrame=" + Time.frameCount.ToString(CultureInfo.InvariantCulture));
         }

@@ -39,9 +39,7 @@
         <ui:Button name="applySettings" text="Apply" class="action-button primary-action" />
       </ui:VisualElement>
     </ui:VisualElement>
-    <ui:VisualElement name="footerBar" class="footer">
-      <ui:Label name="interactionHint" class="footer-hint" text="F8 · Old / New" />
-    </ui:VisualElement>
+    <ui:VisualElement name="footerBar" class="footer" />
     <ui:VisualElement name="modalLayer" class="modal-layer hidden">
       <ui:VisualElement name="modalCard" class="modal-card">
         <ui:VisualElement class="modal-heading"><ui:Label name="modalTitle" /><ui:Button name="modalClose" text="×" class="close-button" /></ui:VisualElement>

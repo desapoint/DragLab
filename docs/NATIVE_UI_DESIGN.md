@@ -1,5 +1,7 @@
 # Native interface direction — grey/red and Settings first
 
+Current presentation decision (2026-11-26): the F8 interface shortcut is retired across desktop and mobile. Implemented native pages, HUD and timing slip are the player presentation. Explicit development fixtures can select a presentation for regression checks. This supersedes older F8 decisions recorded below.
+
 Shifter appearance (2026-10-23): use cel-shaded manual/sequential knobs with an ink outline, flat light/midtone/shadow regions, an upper-left hard highlight and matching shaft/boot shading. Derive colors from the shared gauge palette. Keep the narrow selector, actual gate/pivot/shift timing, mobile hint beside the number and existing keyboard/flick/held-pedal behavior.
 
 Car listening (2026-10-23): place Hear engine in owned/dealership detail headers, preserving the two existing action rows. Reuse the shared dialog for Replay/Stop/Close. Audition private captured hardware/condition through production physics/audio with safe demonstration inputs; spend no assets/resources, respect engine gain and inspection disclosure, and stop on close/context/focus loss.

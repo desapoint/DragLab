@@ -29,7 +29,7 @@ namespace DragLab.Runtime
             Check(before==JsonUtility.ToJson(p)&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Complete listening sequence spends no owned fuel, wear, money or durable state");
             yield return Capture("owned-engine-listening");yield return Click(input,"dialogReplay");Check(shell.Listening!=null&&shell.Listening!=playback&&shell.Listening.Elapsed<1,"Replay starts a fresh copy of the same car");
             yield return Click(input,"dialogStop");Check(shell.Listening==null,"Stop immediately silences and releases preview audio without leaving the page");yield return Click(input,"modalClose");
-            yield return Click(input,"ownedHearEngine");yield return Key(input,0x77);Check(shell.Listening!=null&&shell.ModalOpen,"F8 preserves the existing modal guard while listening");InterfaceComparison.SetReplacement("Garage",false);shell.Refresh();yield return null;Check(shell.Listening==null,"Hiding the native interface silences listening");InterfaceComparison.SetReplacement("Garage",true);shell.Refresh();if(shell.ModalOpen)yield return Click(input,"modalClose");
+            yield return Click(input,"ownedHearEngine");yield return Key(input,0x77);Check(shell.Listening!=null&&shell.ModalOpen,"F8 leaves the listening dialog open");InterfaceComparison.SetReplacement("Garage",false);shell.Refresh();yield return null;Check(shell.Listening==null,"Hiding the native interface silences listening");InterfaceComparison.SetReplacement("Garage",true);shell.Refresh();if(shell.ModalOpen)yield return Click(input,"modalClose");
             foreach(string model in new[]{"city-three","super-v8","fjord","rally-sedan"}){
                 var vehicle=game.vehicles.Single(v=>v.spec.id==model);var tune=vehicle.CreateStockTune();var build=p.catalog.Resolve(model,p.catalog.Recipe(model,tune),tune);var initialized=new CarSimulation(build.spec,build.tune,new DriverSettings());
                 var source=new InspectionBuild{build=build,components=initialized.mechanics.parts,startingFuel=new FuelState{litres=build.spec.fuel.capacityLitres*.6},startingFluids=FluidState.Full(build.spec.fluids)};
@@ -185,7 +185,7 @@ namespace DragLab.Runtime
                 fixture.cars[4].fuel.litres=0;
                 Check(MechanicsOwnership.Validate(fixture,fixture.catalog)==null,"Owned-car interaction fixture has valid complete reservation/asset identities");
                 profileField.SetValue(game,fixture); game.QueueNativeNavigation("Garage"); yield return new WaitForSecondsRealtime(.4f);
-                if (!shell.Visible) yield return Key(input,0x77);
+                if (!shell.Visible) yield return SetPresentationForChecks(true);
                 shell.InvalidateOwnedGrid(); shell.Refresh(); yield return new WaitForSecondsRealtime(.3f);
                 string baseline = JsonUtility.ToJson(fixture);
                 Check(shell.Root.Q("ownedCarGrid").Query(className:"owned-car-card").ToList().Count==fixture.cars.Count,"Grid shows every owned instance, including duplicate models");
@@ -275,15 +275,15 @@ namespace DragLab.Runtime
                 input.MoveMouseAt(10,100);yield return new WaitForSecondsRealtime(.1f);
                 Check(!reused.Plot.HoverRpm.HasValue&&reused.Plot.HoverSamples.All(sample=>!sample.HasValue),"Shared comparison clears all series on pointer leave");
                 reused.RemoveFromHierarchy();chartParent.Insert(chartIndex,originalChart);yield return new WaitForSecondsRealtime(.1f);
-                yield return Key(input,0x77);Check(!shell.Visible,"F8 compares the whole Garage details page");
-                yield return Key(input,0x77);Check(shell.OwnedDetailsOpen,"Returning from F8 retains inspected car details");
+                yield return TogglePresentationForChecks();Check(!shell.Visible,"Fixture presentation switch compares the whole Garage details page");
+                yield return TogglePresentationForChecks();Check(shell.OwnedDetailsOpen,"Returning from Fixture presentation switch retains inspected car details");
                 yield return Key(input,0x50);Check(game.ScreenName=="Garage" && JsonUtility.ToJson(game.Profile)==baseline,"Details block practice shortcut without altering car state");
                 yield return Capture("owned-car-details-1280");
                 yield return Click(input,"settingsButton");yield return Click(input,"cancelSettings");
                 Check(shell.OwnedDetailsOpen && shell.Root.Q("ownedCarDetails").tooltip==first.instanceId,"Settings Cancel returns to the same inspected car page");
                 yield return Click(input,"ownedBack");Check(!shell.OwnedDetailsOpen,"Back returns to the grid without selecting a car");
-                yield return Key(input,0x77); yield return Key(input,0x77);
-                Check(JsonUtility.ToJson(fixture)==baseline && File.ReadAllText(ProfileStore.FilePath)==disk,"Reading/clicking cards and F8 do not select, save, spend, heal or replace assets");
+                yield return TogglePresentationForChecks(); yield return TogglePresentationForChecks();
+                Check(JsonUtility.ToJson(fixture)==baseline && File.ReadAllText(ProfileStore.FilePath)==disk,"Reading/clicking cards and Fixture presentation switch do not select, save, spend, heal or replace assets");
                 foreach (int width in new[] {1024,1920}) {
                     Screen.SetResolution(width,width==1024?768:1080,false); yield return new WaitForSecondsRealtime(.4f);shell.Refresh();yield return new WaitForEndOfFrame();
                     var viewport=shell.Root.Q<ScrollView>("ownedCars").contentViewport.worldBound;
@@ -393,7 +393,7 @@ namespace DragLab.Runtime
             yield return Click(input,"ownedCarName");
             foreach(char letter in "track build")yield return Key(input,(ushort)(letter==' '?0x20:char.ToUpperInvariant(letter)));
             Check(field.value=="track build" && shell.EditingText,"Real keyboard text entry edits the name draft");
-            yield return Key(input,0x77);Check(shell.Visible && shell.ModalOpen && field.value=="track build","F8 cannot bypass a rename draft or confirmation");
+            yield return Key(input,0x77);Check(shell.Visible && shell.ModalOpen && field.value=="track build","F8 leaves the rename draft and confirmation in place");
             yield return Key(input,0x09);Check(shell.EditingText && shell.ModalOpen,"Rename form preserves the no-Tab-navigation policy");
             yield return Capture("owned-car-rename-dialog");
             yield return Click(input,"dialogCancel");
