@@ -446,7 +446,7 @@ namespace DragLab.Runtime
                         needsFreshInputs = activePartBuild.AdvanceCapture(512,2.0);
                 if (needsFreshInputs)
                 {
-                    try { fresh=CapturePartInputs(p,game.PartsPage,partsPlanned); }
+                    try { fresh=CapturePartInputs(p,game.PartsPage,partsPlanned,activePartBuild.NeedsFreshDisplayPrices); }
                     catch(Exception error) { FailPartBrowserBuild(error.Message); return; }
                     using (FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.BuildAdvance))
                         complete=activePartBuild.Advance(fresh,512,2.0);

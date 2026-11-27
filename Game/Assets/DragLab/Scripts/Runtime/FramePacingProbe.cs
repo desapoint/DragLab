@@ -23,7 +23,8 @@ namespace DragLab.Runtime
         {
             CaptureInputs, PriceFacts, InventoryPrices, ReadSetFence, BuildAdvance,
             DetailEvaluate, DetailFacts, DetailActions, DetailStats, DetailPrice,
-            DetailAttach, DetailPublish, WindowBuild, WindowLayout, PurchaseOpen, PurchaseStage, InventoryListingPreparation, Count
+            DetailAttach, DetailPublish, WindowBuild, WindowLayout, PurchaseOpen, PurchaseStage, InventoryListingPreparation,
+            BrowserCurrent, BrowserPlanTotal, BrowserPlanProjection, Count
         }
         internal enum CartPhase { SourceFreshness, SourceCapture, Total, FeeAndRowPrices, RowAndFooterUi, PhysicalQuery, PreviewUi }
         internal enum OwnedPhase { GridBuild, BuildResolve, CardInspection, Preview, DetailBuild, DetailStatsAndDyno, RatingPreparation, RefillRecovery, Maintenance, MaintenanceRebuildPreview, Count }
@@ -115,7 +116,8 @@ namespace DragLab.Runtime
                 this.phase = phase;
                 start = owner == null ? 0 : Stopwatch.GetTimestamp();
                 queryAttached = owner != null && (phase == PartsPhase.InventoryPrices || phase == PartsPhase.DetailEvaluate ||
-                    phase == PartsPhase.InventoryListingPreparation);
+                    phase == PartsPhase.InventoryListingPreparation || phase == PartsPhase.BrowserCurrent ||
+                    phase == PartsPhase.BrowserPlanTotal || phase == PartsPhase.BrowserPlanProjection);
                 queryAttachment = queryAttached ? CartQueryWorkTiming.Attach(owner.partsQueryTicks) : default;
             }
 

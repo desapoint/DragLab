@@ -5,7 +5,11 @@ using DragLab.Domain.Mechanics;
 
 namespace DragLab.Runtime
 {
-    internal enum NativePartBrowserBuildState { Capturing, Binding, SettingUp, ValidatingSetup, Preparing, Publishing, Complete, Failed, Cancelled }
+    internal enum NativePartBrowserBuildState
+    {
+        Capturing, Binding, SettingUp, PricingPlan, ProjectingPlan, ConstructingModel,
+        ValidatingSetup, Preparing, Publishing, Complete, Failed, Cancelled
+    }
 
     // Bounded Parts preparation. All mutable model entries remain private until
     // the final same-turn typed read-set fence succeeds.
@@ -17,8 +21,12 @@ namespace DragLab.Runtime
         NativePartsBaseReadSet readSet;
         NativePartPreviewCache.TypedBinding cacheBinding;
         NativePartBrowser privateModel;
+        OrderedCartQueryProjection.BrowserPreviewReference privatePreview;
+        CartQueryInput previewCart;
         NativePartBrowserBuildState state=NativePartBrowserBuildState.Capturing;
         internal NativePartBrowserBuildState State=>state;
+        internal bool NeedsFreshDisplayPrices=>state!=NativePartBrowserBuildState.PricingPlan&&
+            state!=NativePartBrowserBuildState.ProjectingPlan&&state!=NativePartBrowserBuildState.ConstructingModel;
         internal bool Complete=>state==NativePartBrowserBuildState.Complete;
         internal bool Failed=>state==NativePartBrowserBuildState.Failed||state==NativePartBrowserBuildState.Cancelled;
         internal bool InputsChanged{get;private set;}
@@ -96,19 +104,17 @@ namespace DragLab.Runtime
                 state=NativePartBrowserBuildState.SettingUp;
                 return false;
             }
-            if(state==NativePartBrowserBuildState.SettingUp)
+            if(state==NativePartBrowserBuildState.SettingUp||state==NativePartBrowserBuildState.PricingPlan||
+                state==NativePartBrowserBuildState.ProjectingPlan||state==NativePartBrowserBuildState.ConstructingModel)
             {
-                long setupFenceStart=Stopwatch.GetTimestamp();bool setupCurrent=readSet.MatchesCurrent(freshInputs,out reason);RecordValidation(setupFenceStart,setupCurrent);
+                // Recheck source facts for each private step. Display prices are
+                // checked again before preparation, after the detached work.
+                long setupFenceStart=Stopwatch.GetTimestamp();
+                bool setupCurrent=NeedsFreshDisplayPrices?readSet.MatchesCurrent(freshInputs,out reason)
+                    :readSet.MatchesCurrentSources(freshInputs,out reason);
+                RecordValidation(setupFenceStart,setupCurrent);
                 if(!setupCurrent){Fail(reason,true);return false;}
-                // This setup reads live data, so it follows a complete atomic fence.
-                // The cache binding is typed and is never an owner-current proof.
-                privateModel=new NativePartBrowser(initialInputs.Profile,initialInputs.Lines,initialInputs.Planned,initialInputs.Page,
-                    stock=>Price("Used",stock?.Id),SalePrice,cache,true,true,readSet.ReadyShopGroups,readSet.ReadyShopGroupById,cacheBinding,
-                    OrderedCartQueryProjection.PrepareBrowserPreview(initialInputs.Profile,CartQueryInput.Capture(initialInputs.Lines),
-                        PrototypeGame.CartReservationsForQuery(initialInputs.Profile),PrototypeGame.CartQueryClock(),initialInputs.Planned));
-                ModelSetupMilliseconds=privateModel.ConstructorSetupMilliseconds;PreparationMilliseconds+=ModelSetupMilliseconds;LargestPreparationStepMilliseconds=Math.Max(LargestPreparationStepMilliseconds,ModelSetupMilliseconds);
-                if(privateModel.PreparationUnavailable){Fail("Ready Shop product groups are not available; bounded catalog warmup is required.");return false;}
-                state=NativePartBrowserBuildState.ValidatingSetup;
+                AdvanceSetup(freshInputs.Profile);
                 return false;
             }
             if(state==NativePartBrowserBuildState.ValidatingSetup)
@@ -144,6 +150,78 @@ namespace DragLab.Runtime
             catch(Exception error){Fail(error.Message);return false;}
         }
 
+        void AdvanceSetup(PlayerProfile owner)
+        {
+            long started=Stopwatch.GetTimestamp();
+            switch(state)
+            {
+                case NativePartBrowserBuildState.SettingUp:
+                    previewCart=CartQueryInput.Capture(initialInputs.Lines);
+                    // Shop captures the complete stock and dealer facts. Carts
+                    // with sales have broader valuation dependencies, so keep
+                    // their quote and projection in the same owner turn.
+                    if(!CanStagePurchases(previewCart))
+                    {
+                        privatePreview=OrderedCartQueryProjection.PrepareBrowserPreview(owner,previewCart,
+                            PrototypeGame.CartReservationsForQuery(owner),PrototypeGame.CartQueryClock(),initialInputs.Planned);
+                        ConstructModel(owner);
+                        break;
+                    }
+                    using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.BrowserCurrent))
+                        privatePreview=OrderedCartQueryProjection.PrepareBrowserCurrent(owner,initialInputs.Planned);
+                    if(privatePreview.NoTarget)
+                        ConstructModel(owner);
+                    else state=NativePartBrowserBuildState.PricingPlan;
+                    break;
+                case NativePartBrowserBuildState.PricingPlan:
+                    string error;
+                    using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.BrowserPlanTotal))
+                        error=OrderedCartQueryProjection.PriceBrowserPlan(owner,privatePreview,previewCart,
+                            PrototypeGame.CartReservationsForQuery(owner),PrototypeGame.CartQueryClock());
+                    if(error==null)state=NativePartBrowserBuildState.ProjectingPlan;
+                    else
+                    {
+                        privatePreview=privatePreview.WithPlanError(error,initialInputs.Planned);
+                        state=NativePartBrowserBuildState.ConstructingModel;
+                    }
+                    break;
+                case NativePartBrowserBuildState.ProjectingPlan:
+                    using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.BrowserPlanProjection))
+                        privatePreview=OrderedCartQueryProjection.PrepareBrowserPlan(owner,privatePreview,previewCart,initialInputs.Planned);
+                    state=NativePartBrowserBuildState.ConstructingModel;
+                    break;
+                default:
+                    ConstructModel(owner);
+                    break;
+            }
+            double elapsed=ElapsedMs(started);
+            PreparationMilliseconds+=elapsed;
+            LargestPreparationStepMilliseconds=Math.Max(LargestPreparationStepMilliseconds,elapsed);
+        }
+
+        bool CanStagePurchases(CartQueryInput cart)
+        {
+            if(initialInputs.Page!="Shop"||cart.Count==0||cart.HasCaptureError)return false;
+            for(int i=0;i<cart.Count;i++)
+            {
+                var line=cart.RowAt(i);
+                if(line.IsNull||line.Action!=CartAction.NewSet&&line.Action!=CartAction.NewUnits&&line.Action!=CartAction.BuyUsed)
+                    return false;
+            }
+            return true;
+        }
+
+        void ConstructModel(PlayerProfile owner)
+        {
+            privateModel=new NativePartBrowser(owner,initialInputs.Lines,initialInputs.Planned,initialInputs.Page,
+                stock=>Price("Used",stock?.Id),SalePrice,cache,true,true,readSet.ReadyShopGroups,readSet.ReadyShopGroupById,
+                cacheBinding,privatePreview);
+            privatePreview=null;previewCart=null;
+            ModelSetupMilliseconds=privateModel.ConstructorSetupMilliseconds;
+            if(privateModel.PreparationUnavailable){Fail("Ready Shop product groups are not available; bounded catalog warmup is required.");return;}
+            state=NativePartBrowserBuildState.ValidatingSetup;
+        }
+
         int? Price(string source,string assetKey)
         {
             return initialInputs.TryPrice(source,assetKey,out var fact)?fact.Price:null;
@@ -157,9 +235,9 @@ namespace DragLab.Runtime
         void RecordValidation(long start,bool ignored)=>RecordValidation(start);
         void RecordValidation(long start)
         {double value=ElapsedMs(start);ValidationMilliseconds+=value;LargestValidationMilliseconds=Math.Max(LargestValidationMilliseconds,value);}
-        void Fail(string reason,bool inputsChanged=false){state=NativePartBrowserBuildState.Failed;InputsChanged=inputsChanged;FailureReason=string.IsNullOrEmpty(reason)?"Parts preparation failed.":reason;privateModel?.AbandonBuild();privateModel=null;}
+        void Fail(string reason,bool inputsChanged=false){state=NativePartBrowserBuildState.Failed;InputsChanged=inputsChanged;FailureReason=string.IsNullOrEmpty(reason)?"Parts preparation failed.":reason;privateModel?.AbandonBuild();privateModel=null;privatePreview=null;previewCart=null;}
         internal void Cancel(string reason="Parts preparation was cancelled.")
-        {if(state==NativePartBrowserBuildState.Complete||Failed)return;state=NativePartBrowserBuildState.Cancelled;FailureReason=reason;privateModel?.AbandonBuild();privateModel=null;}
+        {if(state==NativePartBrowserBuildState.Complete||Failed)return;state=NativePartBrowserBuildState.Cancelled;FailureReason=reason;privateModel?.AbandonBuild();privateModel=null;privatePreview=null;previewCart=null;}
         static double ElapsedMs(long start)=>(Stopwatch.GetTimestamp()-start)*1000.0/Stopwatch.Frequency;
     }
 }

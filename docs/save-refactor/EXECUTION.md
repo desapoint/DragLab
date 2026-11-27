@@ -1373,3 +1373,23 @@ The same package passed 243 scaled checks with zero runtime errors. All 51 inter
 These are paired runs against `36dbc06`. The direct typed stage eliminates the native owned signature and rejects stale rating publication while leaving the independent cart and legacy signature callers in their existing scopes. The largest cold detail still allocates work for maintenance, measured at 22.428 ms inside the 41.816 ms detail build. The 20-car fixture also recorded brake-add frames at 66.572 and 90.756 ms. S06 remains open.
 
 Independent high review approved the checkpoint after checking the frozen source, final traces, SQLite integrity and durable parity across all six scaled primary and backup saves.
+
+### Pace the Shop purchase preview
+
+Shop prepares a nonempty purchase-only cart reference over separate frames. It captures the Current inspection, quotes the cart against the sparse stock ledger, projects the planned build, and creates the browser model. Each step runs on the owner thread and disposes its private operation scope. Exact owner, selection, authored data, cart, reservation, dealer and stock facts are checked between steps. Display prices are checked at the existing validation and publication boundaries. A failed quote skips physical projection. A changed input or cancelled request discards the private result.
+
+Inventory, Installed and carts containing a sale or move use the existing same-turn quote and projection. This preserves the broader sale validation dependencies and avoids extra Inventory valuation passes. The change uses the typed preview path and adds no save or JSON operation.
+
+The Windows build `diagnostic-browser-plan-final-win-20261127-171922004` and Editor suite `diagnostic-browser-plan-final-ed-20261127-172008041` exited successfully with 2,245 matching frozen source inputs. Nine managed suites passed 372,391 assertions. The focused cases reject same-revision edits in the private phases, discard cancelled results, require current display prices before preparing cards, and verify that quote errors skip the plan and that sales keep their existing setup sequence.
+
+The Windows real-input browser suite passed 421 checks with zero runtime errors, including stale input rejection, warning actions and cancellation. Three seeded Windows replays passed another 243 checks with zero runtime errors. All 51 interaction intervals include seven frames after readiness. Each replay also includes two terminal frames. Primary and backup SQLite integrity, foreign keys, durable ownership, fitted bindings, fluids, stock rows, cash, receipt amounts and driving settings match the paired baseline. The raw runs are `reports/player-fixtures/browser-plan-final-*-20261127-172414863`.
+
+| Owned cars / spares | Shop rebuild frame after adding brakes | Full brake interaction peak | Time through brake interaction readiness |
+| --- | ---: | ---: | ---: |
+| 1 / 0 | 86.239 → 30.183 ms | 86.239 → 65.090 ms | 2,868.065 → 2,809.233 ms |
+| 5 / 24 | 101.592 → 27.156 ms | 101.592 → 65.872 ms | 2,801.488 → 2,906.470 ms |
+| 20 / 96 | 90.756 → 28.424 ms | 90.756 → 66.092 ms | 2,905.579 → 2,868.555 ms |
+
+These are paired runs against `72e2511`. The separate brake detail still takes 65–66 ms per peak frame, including about 45 ms in detail evaluation. Cold Garage selection is also above 50 ms. The medium replay took longer to reach brake interaction readiness despite its lower peak. S06 remains open.
+
+Independent high review approved the scoped Windows checkpoint after verifying the frozen source and player assembly, all four native reports and the durable state pairs. Android and player visual acceptance remain open.

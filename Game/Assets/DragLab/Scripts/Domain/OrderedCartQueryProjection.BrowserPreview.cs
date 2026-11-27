@@ -72,6 +72,9 @@ namespace DragLab.Domain.Mechanics
                 if (!Unavailable && EffectiveBuild != null && EffectiveBuild.HasEngine)
                     Reference = planned && plannedBuild != null ? plan : current;
             }
+
+            internal BrowserPreviewReference WithPlanError(string error, bool planned)
+                => new BrowserPreviewReference(TargetCarId, EffectiveBuild, null, Current, null, error, planned);
         }
 
         // Owns only the selected build and touched inventory records. The caller's
@@ -164,6 +167,56 @@ namespace DragLab.Domain.Mechanics
             ReservedBuildContext reservations, CartQueryClockInput clock, bool planned)
             => PrepareBrowserPreview(owner, input, reservations, clock, planned, null);
 
+        // These boundaries can run in different owner-thread turns. Each call
+        // owns its operation scope, and only detached reference data carries over.
+        internal static BrowserPreviewReference PrepareBrowserCurrent(PlayerProfile owner, bool planned)
+        {
+            var car = owner.SelectedCar;
+            if (car == null) return new BrowserPreviewReference(null, null, null, null, null, null, planned);
+            using var scope = new CartQueryOperationScope(owner, includeReadProvenance: false);
+            using var state = scope.OpenState();
+            return CaptureBrowserCurrent(car.instanceId, planned, state, scope.GetCatalog());
+        }
+
+        internal static string PriceBrowserPlan(PlayerProfile owner, BrowserPreviewReference current,
+            CartQueryInput input, ReservedBuildContext reservations, CartQueryClockInput clock)
+        {
+            using var scope = new CartQueryOperationScope(owner, includeReadProvenance: false);
+            var total = EvaluateTotal(scope, current.TargetCarId, input, reservations, null, clock,
+                validateBlocks: true, includeOwnerReservation: false, useSparseTotalLedger: true);
+            return total.Success ? null : total.ErrorMessage;
+        }
+
+        internal static BrowserPreviewReference PrepareBrowserPlan(PlayerProfile owner, BrowserPreviewReference current,
+            CartQueryInput input, bool planned)
+        {
+            using var scope = new CartQueryOperationScope(owner, includeReadProvenance: false);
+            using var state = scope.OpenState();
+            try { return ProjectBrowserPlan(owner, current, input, planned, state, scope.GetCatalog()); }
+            catch (Exception error) { return current.WithPlanError(error.Message, planned); }
+        }
+
+        static BrowserPreviewReference CaptureBrowserCurrent(string carId, bool planned, CartApplyWorkingSet state,
+            ICartCatalogRead catalog)
+        {
+            var facts = BuildFacts(state, carId, catalog);
+            var current = string.IsNullOrEmpty(facts.Car.EngineAssemblyId) ? null
+                : CartInspectionSnapshot.Capture(CalculateInspection(state, catalog, false, facts, false, out _));
+            var build = new BrowserBuild(facts.Input, facts.Car, facts.Components, state, catalog, false);
+            return new BrowserPreviewReference(carId, build, null, current, null, null, planned);
+        }
+
+        static BrowserPreviewReference ProjectBrowserPlan(PlayerProfile owner, BrowserPreviewReference current,
+            CartQueryInput input, bool planned, CartApplyWorkingSet state, ICartCatalogRead catalog)
+        {
+            BrowserCartReplay.Apply(owner, state, current.TargetCarId, input);
+            var facts = BuildFacts(state, current.TargetCarId, catalog);
+            var inspection = CartInspectionSnapshot.Capture(CalculateInspection(state, catalog, false, facts, false, out _));
+            var build = planned ? new BrowserBuild(facts.Input, facts.Car, facts.Components, state, catalog, true) : null;
+            return new BrowserPreviewReference(current.TargetCarId, current.EffectiveBuild, build,
+                current.Current, inspection, null, planned);
+        }
+
         static BrowserPreviewReference PrepareBrowserPreview(PlayerProfile owner, CartQueryInput input,
             ReservedBuildContext reservations, CartQueryClockInput clock, bool planned,
             Action<BrowserPreviewReference, CartApplyWorkingSet, ICartCatalogRead> detail)
@@ -175,40 +228,30 @@ namespace DragLab.Domain.Mechanics
             using (var currentState = scope.OpenState())
             {
                 var catalog = scope.GetCatalog();
-                var actual = BuildFacts(currentState, car.instanceId, catalog);
-                var current = string.IsNullOrEmpty(actual.Car.EngineAssemblyId) ? null
-                    : CartInspectionSnapshot.Capture(CalculateInspection(currentState, catalog, false, actual, false, out _));
-                var actualBuild = new BrowserBuild(actual.Input, actual.Car, actual.Components, currentState, catalog, false);
+                var current = CaptureBrowserCurrent(car.instanceId, planned, currentState, catalog);
                 if (input == null || input.Count == 0 && !input.HasCaptureError)
-                    return Complete(null, null, null, currentState);
+                    return Complete(current, currentState);
 
                 var total = EvaluateTotal(scope, car.instanceId, input, reservations, null, clock,
                     validateBlocks: true, includeOwnerReservation: false);
-                if (!total.Success) return Complete(null, null, total.ErrorMessage, currentState);
+                if (!total.Success) return Complete(current.WithPlanError(total.ErrorMessage, planned), currentState);
 
                 using (var planState = scope.OpenState())
                 {
-                    BrowserBuild planBuild;
-                    CartInspectionSnapshot plan;
+                    BrowserPreviewReference plan;
                     try
                     {
-                        BrowserCartReplay.Apply(owner, planState, car.instanceId, input);
-                        var facts = BuildFacts(planState, car.instanceId, catalog);
-                        plan = CartInspectionSnapshot.Capture(CalculateInspection(planState, catalog, false, facts, false, out _));
-                        planBuild = planned ? new BrowserBuild(facts.Input, facts.Car, facts.Components, planState, catalog, true) : null;
+                        plan = ProjectBrowserPlan(owner, current, input, planned, planState, catalog);
                     }
                     catch (Exception error)
                     {
-                        return Complete(null, null, error.Message, currentState);
+                        return Complete(current.WithPlanError(error.Message, planned), currentState);
                     }
-                    return Complete(planBuild, plan, null, planned ? planState : currentState);
+                    return Complete(plan, planned ? planState : currentState);
                 }
 
-                BrowserPreviewReference Complete(BrowserBuild planBuild, CartInspectionSnapshot plan,
-                    string planError, CartApplyWorkingSet effectiveState)
+                BrowserPreviewReference Complete(BrowserPreviewReference result, CartApplyWorkingSet effectiveState)
                 {
-                    var result = new BrowserPreviewReference(car.instanceId, actualBuild, planBuild,
-                        current, plan, planError, planned);
                     detail?.Invoke(result, effectiveState, catalog);
                     return result;
                 }

@@ -453,18 +453,71 @@ namespace DragLab.Runtime
             return builder;
         }
 
-        static NativePartBrowserBuild HoldAtState(PlayerProfile profile,NativePartBrowserBuildState target,Action<bool,string> check)
+        static NativePartBrowserBuild HoldAtState(PlayerProfile profile,NativePartBrowserBuildState target,Action<bool,string> check,
+            PartCartLine[] cart=null,bool planned=false,string page="Shop")
         {
-            var builder=BeginShop(profile);int calls=0;
+            cart??=Array.Empty<PartCartLine>();
+            var builder=NativePartBrowserBuild.Begin(Inputs(profile,page,planned,cart),new NativePartPreviewCache());
+            int calls=0;
             while(builder.State!=target&&!builder.Failed&&!builder.Complete)
             {
                 if(++calls>100000)throw new InvalidOperationException("Browser never reached phase "+target+".");
-                builder.Advance(Inputs(profile,"Shop",false,Array.Empty<PartCartLine>(),new UnitPreferences(),Owner(),Prices(profile,"Shop")),8,2.0);
+                builder.Advance(Inputs(profile,page,planned,cart,prices:builder.NeedsFreshDisplayPrices
+                    ?Prices(profile,page):Array.Empty<NativePartsPriceFact>()),8,2.0);
             }
             Check(check,!builder.Failed&&!builder.Complete&&builder.State==target&&builder.Model==null&&
                 builder.CompletedReadSet==null&&builder.CacheBinding==null,
                 "Requested pending phase keeps all outputs private / "+target);
             return builder;
+        }
+
+        static void StagedPlanFences(PlayerProfile profile,PartCartLine[] cart,Action<bool,string> check)
+        {
+            foreach(var phase in new[]{NativePartBrowserBuildState.PricingPlan,NativePartBrowserBuildState.ProjectingPlan,
+                NativePartBrowserBuildState.ConstructingModel})
+            {
+                var builder=HoldAtState(profile,phase,check,cart);
+                var fuel=profile.SelectedCar.fuel;
+                double original=fuel.litres;
+                try
+                {
+                    fuel.litres=original+.25;
+                    builder.Advance(Inputs(profile,"Shop",lines:cart,prices:Array.Empty<NativePartsPriceFact>()),8,2.0);
+                    Check(check,builder.Failed&&builder.InputsChanged&&builder.Model==null&&builder.CompletedReadSet==null,
+                        "A same-revision fuel edit rejects the detached pending plan at "+phase);
+                }
+                finally { fuel.litres=original; }
+                var cancelled=HoldAtState(profile,phase,check,cart,planned:true);
+                cancelled.Cancel();
+                cancelled.Advance(Inputs(profile,"Shop",true,cart),8,2.0);
+                Check(check,cancelled.State==NativePartBrowserBuildState.Cancelled&&cancelled.Model==null&&
+                    cancelled.CompletedReadSet==null&&cancelled.CacheBinding==null,"Cancellation drops the private reference at "+phase);
+            }
+
+            var awaitingPrices=HoldAtState(profile,NativePartBrowserBuildState.ConstructingModel,check,cart,planned:true);
+            var noPrices=Inputs(profile,"Shop",true,cart,prices:Array.Empty<NativePartsPriceFact>());
+            Check(check,!awaitingPrices.NeedsFreshDisplayPrices&&Prices(profile,"Shop").Length>0,
+                "The private construction stage can omit available display prices");
+            awaitingPrices.Advance(noPrices,8,2.0);
+            Check(check,awaitingPrices.State==NativePartBrowserBuildState.ValidatingSetup&&
+                awaitingPrices.NeedsFreshDisplayPrices&&awaitingPrices.Model==null,
+                "Private construction still requires a full price check before preparation");
+            awaitingPrices.Advance(noPrices,8,2.0);
+            Check(check,awaitingPrices.InputsChanged&&awaitingPrices.Model==null&&
+                awaitingPrices.FailureReason.Contains("price facts changed"),"Missing display prices reject the private model at the full fence");
+
+            var invalid=new[]{new PartCartLine{definitionId="missing-product",install=true}};
+            var invalidQuote=HoldAtState(profile,NativePartBrowserBuildState.PricingPlan,check,invalid);
+            invalidQuote.Advance(Inputs(profile,"Shop",lines:invalid,prices:Array.Empty<NativePartsPriceFact>()),8,2.0);
+            Check(check,invalidQuote.State==NativePartBrowserBuildState.ConstructingModel&&invalidQuote.Model==null,
+                "A failed purchase quote skips projection and keeps the current reference private");
+            HoldAtState(profile,NativePartBrowserBuildState.ValidatingSetup,check,cart,page:"Inventory").Cancel();
+            var sale=new[]{new PartCartLine{action=CartAction.SellUnit,assetId=profile.looseEngineElements.First().element.id}};
+            var saleSetup=HoldAtState(profile,NativePartBrowserBuildState.SettingUp,check,sale);
+            saleSetup.Advance(Inputs(profile,"Shop",lines:sale),8,2.0);
+            Check(check,saleSetup.State==NativePartBrowserBuildState.ValidatingSetup&&saleSetup.Model==null,
+                "A sale keeps its quote and projection in one owner turn");
+            saleSetup.Cancel();
         }
 
         static void SetupPhaseFences(PlayerProfile profile,Action<bool,string> check)
@@ -843,6 +896,7 @@ namespace DragLab.Runtime
             finally{profile.inventory.cart=priorHold;profile.inventory.usingCartReservation=priorUsingReservation;}
 
             var legacyLines=new[]{new PartCartLine{definitionId=catalog.Id(profile.SelectedCar.vehicleId,PartCategory.HeadIntake,1),install=true}};
+            StagedPlanFences(profile,legacyLines,check);
             var legacy=SynchronousReference(profile,"Shop",legacyLines,true,new NativePartPreviewCache());
             var livePlan=CompleteBuild(profile,"Shop",legacyLines,true,check,"nonempty cart planned reference / Shop",out _,out _,out _);
             Check(check,livePlan.Model.TypedPlan!=null&&livePlan.Model.PlanError==null,"Bounded live browser publishes a valid nonempty planned reference");
