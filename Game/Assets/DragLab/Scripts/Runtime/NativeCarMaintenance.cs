@@ -23,41 +23,42 @@ namespace DragLab.Runtime
         {
             using var maintenanceTiming=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Maintenance);
             var profile=game.Profile; var catalog=profile.catalog;
+            int PreviewPrice(PaymentRequest request)=>PaidEconomy.PreviewMaintenanceDisplay(profile,game.Costs,game.PricingPolicy,request,
+                DragLab.Domain.RuntimeEntropy.UtcNow.Ticks,car,build).cost;
             var section=new VisualElement {name="carMaintenance"}; section.AddToClassList("car-maintenance"); ownedDetailContent.Add(section);
-            var installed=profile.parts.Where(p=>car.installed.slots.Any(s=>s.partInstanceId==p.instanceId)).ToList();
-            var service=installed.Where(p=>catalog.Find(p.definitionId).category!=PartCategory.Tires
-                &&PartSemantics.Wears(catalog.Find(p.definitionId).category)
-                &&(PrototypeGame.PartFailed(p)||p.condition.health<=.5f||p.condition.deposits>=.05
-                    ||p.condition.leakSeverity>=.01||p.condition.adjustmentError>=.05||EngineElements.NeedsService(p.condition)))
-                .OrderByDescending(PrototypeGame.PartFailed).ThenBy(p=>p.condition.health).ToList();
-            var wornTires=installed.Where(p=>catalog.Find(p.definitionId).category==PartCategory.Tires)
-                .SelectMany(p=>p.condition.tires.Select((t,i)=>new{Part=p,Tire=t,Corner=i}))
+            var installedIds=new HashSet<string>(car.installed.slots.Select(binding=>binding.partInstanceId),StringComparer.Ordinal);
+            var installed=profile.parts.Where(part=>installedIds.Contains(part.instanceId))
+                .Select(part=>(Part:part,Definition:catalog.Find(part.definitionId))).ToArray();
+            var service=installed.Where(item=>item.Definition.category!=PartCategory.Tires
+                &&PartSemantics.Wears(item.Definition.category)&&NeedsPartService(item.Part))
+                .OrderByDescending(item=>PrototypeGame.PartFailed(item.Part)).ThenBy(item=>item.Part.condition.health).ToList();
+            var wornTires=installed.Where(item=>item.Definition.category==PartCategory.Tires)
+                .SelectMany(item=>item.Part.condition.tires.Select((t,i)=>new{item.Part,Tire=t,Corner=i}))
                 .Where(x=>x.Tire.Failed||TireDynamics.RemainingHealth(x.Tire)<=.5f).ToList();
-            int failed=service.Count(PrototypeGame.PartFailed)+wornTires.Count(x=>x.Tire.Failed);
+            int failed=service.Count(item=>PrototypeGame.PartFailed(item.Part))+wornTires.Count(x=>x.Tire.Failed);
             int needs=service.Count+wornTires.Count-failed;
             var summary=new Label("Maintenance · "+failed+" failed · "+needs+" need service") {name="maintenanceCondition"};
             summary.AddToClassList("maintenance-summary"); summary.AddToClassList(failed>0?"car-critical":needs>0?"car-warning":"car-ready"); section.Add(summary);
             bool available=true;
             try { EngineRebuilds.RequireAvailable(car); }
             catch (InvalidOperationException restriction) { var warning=new Label(restriction.Message); warning.AddToClassList("car-warning"); section.Add(warning); available=false; }
-            ReplacementActions(section,car,available);
+            ReplacementActions(section,car,available,available&&MaintenanceReplacements.HasBrokenCandidates(installed));
             var rows=new VisualElement {name="maintenanceFluids"}; rows.AddToClassList("maintenance-fluids"); section.Add(rows);
             var fuel=FluidRow(rows,"fuel","Fuel",car.fuel.litres,build.spec.fuel.capacityLitres);
             QuantityAction(fuel,"maintenanceFuel", "Refill",new PaymentRequest {kind=PaymentKind.Fuel,carId=car.instanceId},Math.Max(0,build.spec.fuel.capacityLitres-car.fuel.litres),available);
             if (!string.IsNullOrEmpty(car.engineAssemblyId)) {
                 var oil=FluidRow(rows,"oil","Engine oil",car.fluids.oilLitres,build.spec.fluids.oilCapacityLitres,car.fluids.oilCondition);
                 QuantityAction(oil,"maintenanceOil","Refill",new PaymentRequest {kind=PaymentKind.Fluids,carId=car.instanceId},Math.Max(0,build.spec.fluids.oilCapacityLitres-car.fluids.oilLitres),available);
-                MaintenanceAction(oil,"maintenanceOilChange","Change oil",new PaymentRequest {kind=PaymentKind.OilChange,carId=car.instanceId},"Fresh oil, a new filter and labour. The old filter stays in inventory; leaks and other wear remain.",available);
+                MaintenanceAction(oil,"maintenanceOilChange","Change oil",new PaymentRequest {kind=PaymentKind.OilChange,carId=car.instanceId},"Fresh oil, a new filter and labour. The old filter stays in inventory; leaks and other wear remain.",available,PreviewPrice);
                 if(car.fluids.oilLitres>build.spec.fluids.oilCapacityLitres)
                     MaintenanceButton(oil,"maintenanceDrainOil","Drain excess",()=>OpenFreeMaintenance(car.instanceId,"Drain excess oil","Drain to the installed oil-pan capacity. Oil aging and component faults remain."),available);
                 var coolant=FluidRow(rows,"coolant","Coolant",car.fluids.coolantLitres,build.spec.fluids.coolantCapacityLitres);
                 QuantityAction(coolant,"maintenanceCoolant","Refill",new PaymentRequest {kind=PaymentKind.Fluids,carId=car.instanceId},Math.Max(0,build.spec.fluids.coolantCapacityLitres-car.fluids.coolantLitres),available,true);
-                MaintenanceAction(coolant,"maintenanceFlush","Flush",new PaymentRequest {kind=PaymentKind.CoolantFlush,carId=car.instanceId},"Renew coolant and pay labour. Leaks and component wear remain.",available);
+                MaintenanceAction(coolant,"maintenanceFlush","Flush",new PaymentRequest {kind=PaymentKind.CoolantFlush,carId=car.instanceId},"Renew coolant and pay labour. Leaks and component wear remain.",available,PreviewPrice);
             } else {var missing=new Label("No engine attached · oil/coolant stay with the stored engine");missing.AddToClassList("car-warning");section.Add(missing);}
-            foreach(var clutch in installed.Where(p=>catalog.Find(p.definitionId).category==PartCategory.Clutch && catalog.Find(p.definitionId).clutchEnvironment==ClutchEnvironment.Wet)) {
-                var d=catalog.Find(clutch.definitionId);
+            foreach(var (clutch,d) in installed.Where(item=>item.Definition.category==PartCategory.Clutch && item.Definition.clutchEnvironment==ClutchEnvironment.Wet)) {
                 var row=FluidRow(rows,"clutch","Clutch oil",clutch.condition.clutchOilLitres,d.clutchOilCapacityLitres,clutch.condition.clutchOilCondition);
-                MaintenanceAction(row,"maintenanceClutchOil","Service oil",new PaymentRequest {kind=PaymentKind.ClutchOil,carId=car.instanceId,targetId=clutch.instanceId},"Renew the wet-clutch oil bath and pay labour. Clutch wear remains.",available);
+                MaintenanceAction(row,"maintenanceClutchOil","Service oil",new PaymentRequest {kind=PaymentKind.ClutchOil,carId=car.instanceId,targetId=clutch.instanceId},"Renew the wet-clutch oil bath and pay labour. Clutch wear remains.",available,PreviewPrice);
             }
             var parts=new VisualElement {name="maintenanceParts"}; section.Add(parts);
             foreach(var entry in wornTires){
@@ -74,20 +75,22 @@ namespace DragLab.Runtime
                 var guidance=new Label("Select this corner in Replace parts to buy and fit an individual tire.");
                 guidance.AddToClassList("maintenance-summary");row.Add(guidance);
             }
-            foreach(var item in service) {
-                var d=catalog.Find(item.definitionId);var row=new VisualElement {name="maintenancePart:"+item.instanceId};row.AddToClassList("maintenance-part");parts.Add(row);
+            double boreHealth=service.Count==0?0:ServiceOperations.BoreHealth(profile,car);
+            string model=service.Count==0?null:catalog.Spec(car.vehicleId).displayName+" / ";
+            foreach(var (item,d) in service) {
+                var row=new VisualElement {name="maintenancePart:"+item.instanceId};row.AddToClassList("maintenance-part");parts.Add(row);
                 var caption=new VisualElement();caption.AddToClassList("maintenance-part-caption");row.Add(caption);
-                string model=catalog.Spec(car.vehicleId).displayName+" / "; string name=d.name.StartsWith(model,StringComparison.Ordinal)?d.name.Substring(model.Length):d.name;
+                string name=d.name.StartsWith(model,StringComparison.Ordinal)?d.name.Substring(model.Length):d.name;
                 var title=new Label(name) {tooltip=d.name+" · "+item.instanceId,enableRichText=false};title.AddToClassList("maintenance-part-name");caption.Add(title);
                 int faults=item.condition.elements.Count(e=>e is TireCondition ? ((TireCondition)e).failed||e.health<=.5f : e.Failed||e.fault!=ElementFault.None||e.health<.5f);
                 float memberHealth=d.category==PartCategory.Tires?TireDynamics.LowestHealth(item.condition):item.condition.health;
                 string failureReason=d.category==PartCategory.Tires?TireDynamics.FailedCorners(item.condition):item.condition.failureReason;
                 var state=new Label((PrototypeGame.PartFailed(item)?"Failed":"Condition "+memberHealth.ToString("P0"))+(faults>0?" · "+faults+" faulty":"")) {tooltip=failureReason};state.AddToClassList(PrototypeGame.PartFailed(item)?"car-critical":ServiceConditionClass(memberHealth));caption.Add(state);
                 var actions=new VisualElement();actions.AddToClassList("maintenance-part-actions");row.Add(actions);
-                foreach(var action in ServiceOperations.Available(d,item.condition,ServiceOperations.BoreHealth(profile,car)))
-                    MaintenanceAction(actions,"maintenanceRepair:"+action+":"+item.instanceId,action.ToString(),new PaymentRequest {kind=PaymentKind.Repair,carId=car.instanceId,targetId=item.instanceId,service=action},ServiceOperations.Description(action),available);
+                foreach(var action in ServiceOperations.Available(d,item.condition,boreHealth))
+                    MaintenanceAction(actions,"maintenanceRepair:"+action+":"+item.instanceId,action.ToString(),new PaymentRequest {kind=PaymentKind.Repair,carId=car.instanceId,targetId=item.instanceId,service=action},ServiceOperations.Description(action),available,PreviewPrice);
                 int count=Math.Max(item.condition.elements.Length,item.condition.tires.Length);
-                MaintenanceAction(actions,"maintenanceReplace:"+item.instanceId,"Buy same",new PaymentRequest {kind=PaymentKind.Part,carId=car.instanceId,targetId=item.definitionId,install=true,preserveTireFitments=d.category==PartCategory.Tires},(d.category==PartCategory.Tires&&TireFitments.HasOverrides(item)?"Current mixed tire specifications":d.name)+(count>1?(d.category==PartCategory.Tires?" · set of ":" · matched set of ")+count:"")+"\nBuy and install the same specification. The removed part/set stays in inventory with its condition; saved tuning stays.",available,item.instanceId);
+                MaintenanceAction(actions,"maintenanceReplace:"+item.instanceId,"Buy same",new PaymentRequest {kind=PaymentKind.Part,carId=car.instanceId,targetId=item.definitionId,install=true,preserveTireFitments=d.category==PartCategory.Tires},(d.category==PartCategory.Tires&&TireFitments.HasOverrides(item)?"Current mixed tire specifications":d.name)+(count>1?(d.category==PartCategory.Tires?" · set of ":" · matched set of ")+count:"")+"\nBuy and install the same specification. The removed part/set stays in inventory with its condition; saved tuning stays.",available,PreviewPrice,item.instanceId);
             }
             if(!string.IsNullOrEmpty(car.engineAssemblyId)) {
                 var engine=new VisualElement();engine.AddToClassList("maintenance-engine");section.Add(engine);
@@ -106,11 +109,17 @@ namespace DragLab.Runtime
                             quote=EngineRebuilds.Preview(profile,car,now,costs);
                         string description="Recondition the engine core/valvetrain; replace unsalvageable sets, renew oil/filter. Other systems and saved tuning stay.\nShop time: "+TimeSpan.FromTicks(quote.readyUtcTicks-now).TotalMinutes.ToString("F0")+" minutes; engine reserved until collection. Offline time counts.";
                         MaintenanceAction(engine,"maintenanceRebuild","Rebuild engine",
-                            new PaymentRequest {kind=PaymentKind.Rebuild,carId=car.instanceId},description,available,
+                            new PaymentRequest {kind=PaymentKind.Rebuild,carId=car.instanceId},description,available,PreviewPrice,
                             displayPrice:()=>PaidEconomy.RebuildCost(quote.paidPrice,build.spec.fluids.oilCapacityLitres,costs));
                     }catch(InvalidOperationException){ }
                 }
             }
+        }
+        static bool NeedsPartService(PartInstance part)
+        {
+            var condition=part.condition;
+            return PrototypeGame.PartFailed(part)||condition.health<=.5f||condition.deposits>=.05||
+                condition.leakSeverity>=.01||condition.adjustmentError>=.05||EngineElements.NeedsService(condition);
         }
         void OpenFreeMaintenance(string carId,string title,string description,string rebuildId=null)
         {
@@ -154,12 +163,14 @@ namespace DragLab.Runtime
                 checkSave||recoverSave||available&&free>.000001);
         }
         void MaintenanceAction(VisualElement parent,string id,string label,PaymentRequest request,string description,bool available,
-            string replacedId=null,Func<int> displayPrice=null)
+            Func<PaymentRequest,int> previewPrice,string replacedId=null,Func<int> displayPrice=null)
         {
             int cost=-1;string reason=null;
-            try { cost=displayPrice!=null?displayPrice():
-                PaidEconomy.Preview(game.Profile,game.Profile.catalog,game.Costs,game.PricingPolicy,request,DragLab.Domain.RuntimeEntropy.UtcNow.Ticks).cost; }
-            catch(Exception error) {reason=error.Message;}
+            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.MaintenancePrices))
+            {
+                try { cost=displayPrice!=null?displayPrice():previewPrice(request); }
+                catch(Exception error) {reason=error.Message;}
+            }
             var button=MaintenanceButton(parent,id,label+ (cost>=0?" · " + DisplayUnits.Money(cost):""),()=>OpenMaintenance(label,request,description,replacedId:replacedId),available&&cost>=0);
             button.tooltip=reason??description;
         }

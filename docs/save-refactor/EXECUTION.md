@@ -1468,3 +1468,21 @@ The race smoke test exercised the synchronous shared layer builder and captured 
 These are paired samples against `f8675a6`. In the large replay the initial frame’s synchronous art work fell from 3,332.411 ms to zero. The largest later preview scope was 6.760 ms, on a 60.130 ms frame. The cold car-detail click still regressed from 86.628 to 114.252 ms. Its 73.098 ms detail scope includes 49.186 ms of maintenance and only 0.001 ms of preview work. Garage also recorded a separate 74.468 ms frame with 54.489 ms in the owned route and 0.004 ms in previews. Raw counts of frames above 50 ms, including startup, rose from 2/2/4 to 3/3/5 across the small, medium and large saves. Initial roster assembly, cold selection, rating publication and the full S06 gate remain open.
 
 Independent high review approved this scoped artwork checkpoint after checking the frozen inputs and player, the Garage capture, all scaled frame sequences and the six durable comparisons. Android and player visual acceptance remain open.
+
+### Reuse the fitted build for Garage maintenance captions
+
+The Garage detail passes its fitted build to the read-only maintenance price captions during the same owner-thread refresh. The panel indexes the fitted IDs once, looks up each fitted definition once, and shares bore health across service rows. The broken-parts button checks the same eligibility rules as the full replacement planner. Live dialog quotes, reservations and payments continue through their authoritative paths.
+
+Unity Editor maintenance verification passed 2,731 checks. The Editor run and final Windows player build each verified 2,245 source inputs with zero drift. Their manifests differ only in a Windows Development test assertion, corrected to read the actual rendered button label. The accepted build and verification are archived under `diagnostic-maintenance-captions-final-win-20261127-230133218` and `diagnostic-maintenance-captions-ed-20261127-224954047`. An initial Windows assertion read the empty text property on the decorated button and failed.
+
+The final three scaled Windows replays passed 246 checks with zero runtime errors. All 51 interaction spans have complete frame samples, seven-frame readiness tails and two terminal frames per replay. Each primary and backup save pair passed SQLite integrity and foreign-key checks and matched stable records, receipts, and driving settings. The focused maintenance run passed 65 checks with zero runtime errors, including oil, coolant flush and Buy same caption parity, cart stock and express splits, and failed staging rollback. The focused rebuild run passed 18 checks with zero runtime errors, including price and duration parity, paid reservation, collection and SQLite reload. The raw runs are `reports/player-fixtures/maintenance-captions-final-*-20261127-230256289`.
+
+| Owned cars / spares | Full cold detail click frame | Maintenance on that frame | Price captions on that frame |
+| --- | ---: | ---: | ---: |
+| 1 / 0 | 80.632 → 84.902 ms | 21.348 → 22.491 ms | 4.937 ms |
+| 5 / 24 | 90.000 → 85.402 ms | 29.060 → 23.295 ms | 5.306 ms |
+| 20 / 96 | 114.252 → 94.931 ms | 49.186 → 27.304 ms | 5.781 ms |
+
+Paired samples use the same scaled fixtures as `12d45b4`. The new caption probe is available only in the current traces. The largest save also recorded a separate 75.510 ms Garage frame before selection and a 59.238 ms inventory transition. The cold detail click still exceeds the 50 ms S06 budget at every scale. S06 and Android validation remain open.
+
+Independent high review approved the scoped checkpoint after verifying the final build, raw interaction traces, and durable save pairs with typed refill receipt links. Wet-clutch service and component repairs were reviewed in source. Their full real-input interactions were outside these focused runs.

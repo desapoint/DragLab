@@ -115,12 +115,23 @@ namespace DragLab.Domain.Mechanics
             return Money(Math.Max(offer.price,packageFloor));
         }
         public static PaymentAmounts Preview(PlayerProfile p, MechanicalCatalog cat, OperatingPolicy policy, ValuationPolicy prices, PaymentRequest request, long now)
+            => Preview(p,cat,policy,prices,request,now,null,null);
+
+        // The native maintenance panel already resolved this exact car during
+        // the same owner-thread call. This path is for price captions only.
+        internal static PaymentAmounts PreviewMaintenanceDisplay(PlayerProfile p,OperatingPolicy policy,ValuationPolicy prices,PaymentRequest request,
+            long now,OwnedCar preparedCar,BuildResolution preparedBuild)
+            => Preview(p,p.catalog,policy,prices,request,now,preparedCar,preparedBuild);
+
+        static PaymentAmounts Preview(PlayerProfile p,MechanicalCatalog cat,OperatingPolicy policy,ValuationPolicy prices,
+            PaymentRequest request,long now,OwnedCar preparedCar,BuildResolution preparedBuild)
         {
             policy.Validate(); if (request == null || !Enum.IsDefined(typeof(PaymentKind), request.kind)) throw new InvalidOperationException("Invalid payment request.");
             var a = new PaymentAmounts { description = request.kind.ToString() };
             if (request.kind == PaymentKind.Car) { VehicleListings.RequireCurrent(p,request.offer);a.cost = DealerPrice(cat, policy, prices, request.offer); a.fuel = request.offer.parts!=null&&request.offer.parts.Count>0?request.offer.fuel.litres:cat.Spec(request.offer.model).fuel.capacityLitres; a.oil = request.offer.parts!=null&&request.offer.parts.Count>0?request.offer.fluids.oilLitres:cat.Spec(request.offer.model).fluids.oilCapacityLitres; a.coolant = request.offer.parts!=null&&request.offer.parts.Count>0?request.offer.fluids.coolantLitres:cat.Spec(request.offer.model).fluids.coolantCapacityLitres; return a; }
             if(request.kind==PaymentKind.VehicleInspection){VehicleListings.RequireCurrent(p,request.offer);if(string.IsNullOrEmpty(request.offer.listingId)||VehicleInspection.Known(request.offer))throw new InvalidOperationException("This listing is already fully disclosed.");a.cost=policy.vehicleInspectionFee;a.description="Inspect used vehicle";return a;}
-            var car = Car(p, request.carId); var build = MechanicsOwnership.Resolve(p, car, cat);
+            var car = Car(p, request.carId);
+            var build = ReferenceEquals(car,preparedCar) && preparedBuild!=null ? preparedBuild : MechanicsOwnership.Resolve(p,car,cat);
             if (request.kind == PaymentKind.Part) { var d = cat.Find(request.targetId); if (d == null || !cat.Fits(cat.Spec(car.vehicleId), d) || d.price < 0 || p.reputation<d.reputationRequired) throw new InvalidOperationException("Incompatible/unavailable part purchase; check reputation requirement."); a.cost = request.preserveTireFitments&&request.install&&d.category==PartCategory.Tires?TireFitments.ReplacementCost(p,car,d.id):PartsMarket.Quote(p,d,InventoryUnits.Count(p,car,d)).cost; a.description="Part replacement · stock / express delivery included in total";return a; }
             if (request.kind == PaymentKind.Fuel) { a.fuel = Quantity(request.litres, cat.Spec(car.vehicleId).fuel.capacityLitres - car.fuel.litres); a.cost = Money(a.fuel * policy.fuelPerLitre); return a; }
             if (request.kind == PaymentKind.Fluids || request.kind == PaymentKind.OilChange || request.kind == PaymentKind.CoolantFlush) {

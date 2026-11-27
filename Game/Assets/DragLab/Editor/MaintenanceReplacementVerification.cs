@@ -13,6 +13,7 @@ namespace DragLab.Editor
     public static class MaintenanceReplacementVerification
     {
         static string Rows(System.Collections.Generic.IEnumerable<PartCartLine> lines)=>string.Join("\n",lines.Select(l=>JsonUtility.ToJson(l)));
+
         static void SupplyLifecycle(PlayerProfile original,string carId,PartCartLine line,int available,long now,Action<bool,string> check)
         {
             var p=EngineWorkshop.Copy(original);var car=p.cars.Single(c=>c.instanceId==carId);var d=p.catalog.Find(line.definitionId);
@@ -120,7 +121,11 @@ namespace DragLab.Editor
                 var all=EngineWorkshop.Copy(p);var allPack=all.parts.Find(i=>i.instanceId==pistons.instanceId);foreach(var e in allPack.condition.elements){e.health=.1f;e.fault=ElementFault.None;}EngineElementService.RefreshAggregate(allPack.condition);var allTargets=MaintenanceReplacements.Candidates(all,carId,false).Where(t=>t.partId==allPack.instanceId).Select(t=>t.key);var full=MaintenanceReplacements.Preview(all,carId,false,15,allTargets);check(full.lines.Count==1&&full.lines[0].action==CartAction.NewSet,v.spec.id+" selecting every matching member buys a complete set");
                 all.cash=0;var poor=PartCart.Quote(all,carId,full.lines,now,300);before=JsonUtility.ToJson(all);check(!MechanicsTransactions.Try(all,catalog,all.revision,q=>PartCart.Checkout(q,poor,now),q=>true,out next,out error)&&before==JsonUtility.ToJson(all),v.spec.id+" insufficient funds cannot partly replace components");
             }
-            var folder=Path.GetFullPath(Path.Combine(Application.dataPath,"../../reports/maintenance-batch"));Directory.CreateDirectory(folder);log.AppendLine("Checks: "+count+"; failures: 0");File.WriteAllText(Path.Combine(folder,"verification.txt"),log.ToString(),new UTF8Encoding(false));Debug.Log("Maintenance replacement verification passed: "+count);
+            var args=Environment.GetCommandLineArgs();
+            int reportArgument=Array.IndexOf(args,"--garage-business-report");
+            var folder=reportArgument>=0&&reportArgument+1<args.Length?args[reportArgument+1]:
+                Path.GetFullPath(Path.Combine(Application.dataPath,"../../reports/maintenance-batch"));
+            Directory.CreateDirectory(folder);log.AppendLine("Checks: "+count+"; failures: 0");File.WriteAllText(Path.Combine(folder,"verification.txt"),log.ToString(),new UTF8Encoding(false));Debug.Log("Maintenance replacement verification passed: "+count);
         }
     }
 }

@@ -81,24 +81,32 @@ namespace DragLab.Domain.Mechanics
             var result=new List<ReplacementTarget>();
             foreach(var binding in car.installed.slots.OrderBy(s=>s.slot,StringComparer.Ordinal)){
                 var part=p.parts.Find(i=>i.instanceId==binding.partInstanceId);if(part==null)continue;
-                var d=p.catalog.Find(part.definitionId);var c=part.condition;bool isTire=d.category==PartCategory.Tires;bool broken=!isTire&&Broken(c);int members=isTire?c.tires.Length:c.elements.Length;
-                bool everyMemberFailed=c.tires.Length==4?c.tires.All(t=>t.failed||t.health<=0||t.consumedLife>=1):c.elements.Length>0&&c.elements.All(e=>e.Failed);
-                // An independent set-level failure cannot be repaired by replacing one healthy member.
-                if(members==0||broken&&!everyMemberFailed){
-                    if(Select(broken,c.health,brokenOnly,belowPercent)&&(broken||PartSemantics.Wears(d.category)))result.Add(new ReplacementTarget{key=part.instanceId,partId=part.instanceId,definitionId=d.id,complete=true,condition=c.health,broken=broken,category=d.category,count=Math.Max(members,d.category==PartCategory.Brakes?4:1)});
-                    continue;
-                }
-                for(int n=0;n<members;n++){
-                    bool tire=d.category==PartCategory.Tires;var e=tire?null:c.elements[n];var t=tire?c.tires[n]:null;
-                    double health=tire?Math.Min(t.health,Math.Max(0,1-t.consumedLife)):e.health;
-                    bool failed=tire?t.failed||health<=0:e.Failed||e.fault!=ElementFault.None;
-                    if(!Select(failed,health,brokenOnly,belowPercent))continue;
-                    string def=tire?TireFitments.DefinitionId(part,n):d.category==PartCategory.Wheels?WheelFitments.DefinitionId(part,n):d.id;
-                    string position=tire?"tire:"+n:d.category==PartCategory.Wheels?"wheel:"+n:e.id;
-                    result.Add(new ReplacementTarget{key=part.instanceId+"/"+position,partId=part.instanceId,definitionId=def,position=position,role=tire?"tire":e.role,condition=health,broken=failed,category=d.category,count=1});
-                }
+                result.AddRange(Targets(part,p.catalog.Find(part.definitionId),brokenOnly,belowPercent));
             }
             return result.ToArray();
+        }
+
+        internal static bool HasBrokenCandidates(IEnumerable<(PartInstance Part,PartDefinition Definition)> installed)
+            => installed.Any(item=>Targets(item.Part,item.Definition,true,15).Any());
+
+        static IEnumerable<ReplacementTarget> Targets(PartInstance part,PartDefinition d,bool brokenOnly,double belowPercent)
+        {
+            var c=part.condition;bool isTire=d.category==PartCategory.Tires;bool broken=!isTire&&Broken(c);int members=isTire?c.tires.Length:c.elements.Length;
+            bool everyMemberFailed=c.tires.Length==4?c.tires.All(t=>t.failed||t.health<=0||t.consumedLife>=1):c.elements.Length>0&&c.elements.All(e=>e.Failed);
+            // An independent set-level failure cannot be repaired by replacing one healthy member.
+            if(members==0||broken&&!everyMemberFailed){
+                if(Select(broken,c.health,brokenOnly,belowPercent)&&(broken||PartSemantics.Wears(d.category)))yield return new ReplacementTarget{key=part.instanceId,partId=part.instanceId,definitionId=d.id,complete=true,condition=c.health,broken=broken,category=d.category,count=Math.Max(members,d.category==PartCategory.Brakes?4:1)};
+                yield break;
+            }
+            for(int n=0;n<members;n++){
+                bool tire=d.category==PartCategory.Tires;var e=tire?null:c.elements[n];var t=tire?c.tires[n]:null;
+                double health=tire?Math.Min(t.health,Math.Max(0,1-t.consumedLife)):e.health;
+                bool failed=tire?t.failed||health<=0:e.Failed||e.fault!=ElementFault.None;
+                if(!Select(failed,health,brokenOnly,belowPercent))continue;
+                string def=tire?TireFitments.DefinitionId(part,n):d.category==PartCategory.Wheels?WheelFitments.DefinitionId(part,n):d.id;
+                string position=tire?"tire:"+n:d.category==PartCategory.Wheels?"wheel:"+n:e.id;
+                yield return new ReplacementTarget{key=part.instanceId+"/"+position,partId=part.instanceId,definitionId=def,position=position,role=tire?"tire":e.role,condition=health,broken=failed,category=d.category,count=1};
+            }
         }
         public static ReplacementPlan Preview(PlayerProfile p,string carId,bool brokenOnly,double belowPercent=15,IEnumerable<string> selected=null)
         {

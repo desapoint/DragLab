@@ -24,6 +24,14 @@ namespace DragLab.Runtime
             var track=range.Slider.Q(className:"unity-base-slider__tracker").worldBound;var knob=range.Slider.Q(className:"unity-base-slider__dragger").worldBound;
             Check(Math.Abs(track.height-6)<.1f&&Math.Abs(knob.height-18)<.1f&&Math.Abs(track.center.y-knob.center.y)<1&&range.Slider.ClassListContains("setting-slider")&&range.Slider.Q<SliderFill>()!=null,"Threshold uses the shared thin track, centered knob and fill at "+size);
         }
+        void CheckMaintenanceCaption(string buttonId,string label,PaymentRequest request)
+        {
+            var profile=game.Profile;
+            var quote=PaidEconomy.Preview(profile,profile.catalog,game.Costs,game.PricingPolicy,request,RuntimeEntropy.UtcNow.Ticks);
+            var button=shell.Root.Q<Button>(buttonId);
+            Check(button!=null&&button.enabledInHierarchy&&button.Q<Label>()?.text==label+" · "+DisplayUnits.Money(quote.cost),
+                label+" caption matches the live maintenance price for the inspected car");
+        }
         IEnumerator MaintenanceBatchChecks(WindowsKeyboardProbe input)
         {
             game.PrepareNativeCart();game.ClearNativeCart();
@@ -40,6 +48,10 @@ namespace DragLab.Runtime
             car=p.cars.Find(c=>c.instanceId==id);pistons=Part(PartCategory.Pistons);cooling=Part(PartCategory.Cooling);brakes=Part(PartCategory.Brakes);string selectedCar=p.selectedOwnedVehicleId;
             InterfaceComparison.SetReplacement("Garage",true);game.QueueNativeNavigation("Garage");yield return new WaitForSecondsRealtime(.25f);shell.InvalidateOwnedGrid();shell.Refresh();if(shell.OwnedDetailsOpen)yield return Click(input,"ownedBack");yield return Click(input,"ownedCar:"+id);
             Check(shell.Root.Q("maintenanceReplaceBroken").enabledInHierarchy&&shell.Root.Q("maintenanceReplaceWorn").enabledInHierarchy,"Inspected car exposes separate broken and under-15% actions");
+            CheckMaintenanceCaption("maintenanceOilChange","Change oil",new PaymentRequest {kind=PaymentKind.OilChange,carId=id});
+            CheckMaintenanceCaption("maintenanceFlush","Flush",new PaymentRequest {kind=PaymentKind.CoolantFlush,carId=id});
+            CheckMaintenanceCaption("maintenanceReplace:"+brakes.instanceId,"Buy same",new PaymentRequest
+                {kind=PaymentKind.Part,carId=id,targetId=brakes.definitionId,install=true});
             string before=JsonUtility.ToJson(game.Profile);byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);
             yield return MaintenanceClick(input,"maintenanceReplaceWorn");var range=shell.Root.Q<NativeTuningRange>("tuneRange:maintenanceThreshold");
             string wornKey=pistons.instanceId+"/"+pistons.condition.elements[0].id,boundaryKey=pistons.instanceId+"/"+pistons.condition.elements[1].id;

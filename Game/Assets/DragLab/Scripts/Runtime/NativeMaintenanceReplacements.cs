@@ -120,10 +120,10 @@ namespace DragLab.Runtime
     }
     internal sealed partial class NativeMenuShell
     {
-        void ReplacementActions(VisualElement parent,OwnedCar car,bool available)
+        void ReplacementActions(VisualElement parent,OwnedCar car,bool available,bool hasBroken)
         {
             var row=new VisualElement();row.AddToClassList("maintenance-part-actions");parent.Add(row);
-            MaintenanceButton(row,"maintenanceReplaceBroken","Replace broken",()=>OpenReplacements(car.instanceId,true),available&&MaintenanceReplacements.Candidates(game.Profile,car.instanceId,true).Length>0);
+            MaintenanceButton(row,"maintenanceReplaceBroken","Replace broken",()=>OpenReplacements(car.instanceId,true),available&&hasBroken);
             MaintenanceButton(row,"maintenanceReplaceWorn","Replace under 15%",()=>OpenReplacements(car.instanceId,false),available);
             var held=game.Profile.inventory.cart;
             if(held?.carId==car.instanceId&&held.lines.Count>0)MaintenanceButton(row,"maintenanceCart","View cart",()=>{
