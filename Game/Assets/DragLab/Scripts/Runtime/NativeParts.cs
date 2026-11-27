@@ -465,10 +465,10 @@ namespace DragLab.Runtime
             if(partsBrowser!=null){if(!TryFreshPartFence(out _,out var reason)){InvalidateAcceptedPartData(reason);return;}BeginPartQuery();return;}
         }
 
-        NativePartsBaseReadInputs CapturePartInputs(PlayerProfile p,string page,bool planned)
+        NativePartsBaseReadInputs CapturePartInputs(PlayerProfile p,string page,bool planned,bool includePrices=true)
         {
             using var capture = FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.CaptureInputs);
-            var prices = CapturePartPriceFacts(p, page);
+            var prices = includePrices ? CapturePartPriceFacts(p, page) : null;
             return new NativePartsBaseReadInputs(p,page,planned,game.CartLines,SharedUnitSettings.Current,NativePartsOwnerContext.Capture(),prices);
         }
 
@@ -536,39 +536,39 @@ namespace DragLab.Runtime
         void AdvancePartQuery()
         {
             if(partQueryBuild==null||partStepHeld)return;
-            NativePartsBaseReadInputs fresh;string reason;
-            if(!TryFreshPartFence(out fresh,out reason)){InvalidateAcceptedPartData(reason);return;}
+            NativePartsBaseReadInputs fresh=null;string reason;
+            if(partQueryBuild.RequiresLiveOwner&&!TryFreshPartFence(out fresh,out reason)){InvalidateAcceptedPartData(reason);return;}
             double sortBefore=partQueryBuild.SortMilliseconds;long start=Stopwatch.GetTimestamp();bool complete;
-            try { complete=partQueryBuild.Advance(fresh.Profile,512,2.0); }
+            try { complete=partQueryBuild.Advance(fresh?.Profile,512,2.0); }
             catch(Exception error) { FailPartBrowserBuild(error.Message);return; }
             PartQueryMilliseconds+=ElapsedPartMs(start);PartSortMilliseconds+=partQueryBuild.SortMilliseconds-sortBefore;
             if(partStepHoldRequested&&partQueryBuild.LastStepItems>0){partStepHoldRequested=false;partStepHeld=true;}
             if(!complete){ShowPartsPending("Filtering parts…");return;}
-            // Advance is synchronous/read-only with respect to live owner and
-            // pricing inputs. Recheck full typed facts on this same stack;
-            // regenerate external prices again only after a yield/new chunk.
-            if(!ValidatePartFence(fresh,out reason)){InvalidateAcceptedPartData(reason);return;}
+            // Queries that only read model rows wait until this boundary to
+            // regenerate prices. Live evaluation already fenced this same stack.
+            bool current=fresh==null?TryFreshPartFence(out _,out reason):ValidatePartFence(fresh,out reason);
+            if(!current){InvalidateAcceptedPartData(reason);return;}
             partSectionCount=partQueryBuild.SectionCount;partMatches=partQueryBuild.TakeResult();partQueryBuild=null;partPending.Clear();partPendingIndex=0;
             partsCount.text=partMatches.Count+" / "+partSectionCount;partsSort.Q<Label>().text=PartsQuery.Sort+(PartsQuery.Descending?" ↓":" ↑");
             partsEmpty.text=game.Profile.SelectedCar==null?"Select a car in Garage.":"No matching parts";partsEmpty.EnableInClassList("hidden",partMatches.Count>0);
             partWindowBuild=null;partLastWindowAccepted=false;EnsurePartWindowTicket();
         }
 
-        bool TryFreshPartFence(out NativePartsBaseReadInputs fresh,out string reason)
+        bool TryFreshPartFence(out NativePartsBaseReadInputs fresh,out string reason,bool includePrices=true)
         {
             using(RuntimeDataEncodingProbe.Measure("parts/readset-fence"))
             {
                 fresh=null;reason=null;if(acceptedPartFacts==null)return false;
-                try{fresh=CapturePartInputs(game.Profile,game.PartsPage,partsPlanned);return ValidatePartFence(fresh,out reason);}
+                try{fresh=CapturePartInputs(game.Profile,game.PartsPage,partsPlanned,includePrices);return ValidatePartFence(fresh,out reason,includePrices);}
                 catch(Exception error){reason=error.Message;return false;}
             }
         }
-        bool ValidatePartFence(NativePartsBaseReadInputs fresh,out string reason)
+        bool ValidatePartFence(NativePartsBaseReadInputs fresh,out string reason,bool includePrices=true)
         {
             if(acceptedPartFacts==null){reason="Parts data is no longer accepted.";return false;}
             long start=Stopwatch.GetTimestamp();
             using var timing = FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.ReadSetFence);
-            try{return acceptedPartFacts.MatchesCurrent(fresh,out reason);}
+            try{return includePrices?acceptedPartFacts.MatchesCurrent(fresh,out reason):acceptedPartFacts.MatchesCurrentSources(fresh,out reason);}
             catch(Exception error){reason=error.Message;return false;}
             finally{PartCurrentValidationMilliseconds+=ElapsedPartMs(start);}
         }
@@ -711,7 +711,10 @@ namespace DragLab.Runtime
                 ReleasePartSurfaces(ticket.Cards.Select(card=>card.Surface));ticket.Cards.Clear();partWindowBuild=null;
                 EnsurePartWindowTicket();return;
             }
-            NativePartsBaseReadInputs fresh;string reason;if(!TryFreshPartFence(out fresh,out reason)){InvalidateAcceptedPartData(reason);return;}
+            NativePartsBaseReadInputs fresh;string reason;
+            // The card is detached. Keep live source checks for mixed-corner
+            // specs, then regenerate prices before attaching the finished grid.
+            if(!TryFreshPartFence(out fresh,out reason,includePrices:ticket.CardsComplete)){InvalidateAcceptedPartData(reason);return;}
             if(ticket.CardsComplete){PublishPartWindow(ticket,fresh);return;}
             int index=ticket.First+ticket.Cards.Count;var entry=partMatches[index];long start=Stopwatch.GetTimestamp();var card=CreateStagedPartCard(entry,ticket.DataGeneration,ticket.PresentationGeneration);double elapsed=ElapsedPartMs(start);
             ticket.Add(card,elapsed);PartWindowCreateMilliseconds+=elapsed;

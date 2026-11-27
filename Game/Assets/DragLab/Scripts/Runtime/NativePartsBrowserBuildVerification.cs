@@ -562,7 +562,7 @@ namespace DragLab.Runtime
                 yield break;
             }
             string warningShape=PartWarningButtonShape();
-            yield return Click(input,"partWarnings");
+            yield return ClickBoundedPartWarning(input,warningButton);
             string warningPayload=PartWarningDialogText();
             Check(shell.ModalOpen&&!string.IsNullOrWhiteSpace(warningPayload),
                 "Real warning action opens its nonempty authored dialog payload");
@@ -617,6 +617,17 @@ namespace DragLab.Runtime
         {
             return shell.Root.Q<ScrollView>("modalContent")?.Query<Label>().ToList()
                 .Select(label=>label.text??"").FirstOrDefault(text=>!string.IsNullOrWhiteSpace(text));
+        }
+
+        IEnumerator ClickBoundedPartWarning(WindowsKeyboardProbe input,Button button)
+        {
+            var view=shell.Root.Q<ScrollView>("partsDetailScroll");
+            if(!view.contentViewport.worldBound.Contains(button.worldBound.center))view.ScrollTo(button);
+            yield return null;
+            var picked=shell.Root.panel.Pick(button.worldBound.center);
+            Check(picked!=null&&(ReferenceEquals(picked,button)||button.Contains(picked)),
+                "Revealed part warning is the physical pointer target");
+            yield return Click(input,button);
         }
 
         IEnumerator RejectEditedDetailAndRebuild(WindowsKeyboardProbe input,string label,string entryId,Action makeB,Action restoreA,
@@ -683,7 +694,7 @@ namespace DragLab.Runtime
                     Check(PartWarningButtonShape()==expectedWarningShape,
                         "Explicit retry preserves the actual warning caption and severity / "+label);
                     var warningButton=shell.Root.Q<Button>("partWarnings");
-                    if(warningButton!=null)yield return Click(input,"partWarnings");
+                    if(warningButton!=null)yield return ClickBoundedPartWarning(input,warningButton);
                     string retryDialog=PartWarningDialogText();
                     Check(shell.ModalOpen&&retryDialog==expectedWarningDialog,
                         "Explicit retry preserves the exact authored warning dialog payload / "+label);
@@ -925,6 +936,38 @@ namespace DragLab.Runtime
                         "Inventory detail rows use exact current part and typed-member sale prices from the live valuation policy");
                     Check(shell.PartBrowserWindowCardCount>0&&shell.PartBrowserActionsEnabled,
                         "Nonempty Inventory publishes a real actionable card window after bounded preparation");
+
+                    var search=shell.Root.Q<TextField>("partsSearch");
+                    var originalSearch=search.value;
+                    var listing=profile.vehicleStock.listings.First();
+                    int originalListingPrice=listing.price;
+                    try
+                    {
+                        Check(!shell.PartQuery.RequiresChanges,"Inventory publication control starts with a captured-row query");
+                        shell.HoldPartBrowserAfterNextStep();
+                        search.value=addedParts[0].instanceId;
+                        yield return WaitForPartsHeld("captured Inventory presentation before price validation");
+                        listing.price=0;
+                        shell.ResumePartBrowserPreparation();
+                        float deadline=Time.realtimeSinceStartup+30f;
+                        bool keptCardsDisabled=true;
+                        while(shell.PartBrowserPreparationState!="Failed"&&Time.realtimeSinceStartup<deadline)
+                        {
+                            keptCardsDisabled&=!shell.PartBrowserActionsEnabled;
+                            yield return null;
+                        }
+                        Check(keptCardsDisabled&&shell.PartBrowserPreparationState=="Failed"&&!shell.PartBrowserActionsEnabled&&
+                            profile.revision==revisionBefore&&shell.PartBrowserPreparationFailureForChecks?.Contains("Invalid vehicle listing.")==true,
+                            "Inventory publication still rejects invalid external pricing before a card is actionable");
+                    }
+                    finally
+                    {
+                        listing.price=originalListingPrice;
+                        shell.ResumePartBrowserPreparation();
+                        search.value=originalSearch;
+                        shell.RetryPartBrowserPreparation();
+                    }
+                    yield return WaitBoundedPartsReady("valid Inventory after price publication rejection");
                     yield return BoundedPartsPhase("owned-actions",OwnedInventoryActionChecks(input,profile,car,addedParts[0],addedUnits[0]));
                     yield return WaitBoundedPartsReady("restore nonempty Inventory after stale action batch");
                     yield return CaptureBoundedParts("nonempty-inventory-actionable");

@@ -1289,3 +1289,25 @@ The Windows package `diagnostic-inventory-price-boundary-win-20261127-113619980`
 | 20 cars, 96 spares | 31 → 30 | 677.836 → 657.343 ms | 68.321 → 78.176 ms |
 
 Only the largest presented Inventory needed a partial capture frame on these runs. The trace records one such frame with browser work and zero price capture. The final capture fence and all later visits still obtained live prices. Empty Inventory continues to skip the sale batch entirely. The timing supports removing one redundant batch under this load and does not establish an improved peak. Cold pricing and repeated post-capture validation still need work before the S06 gate can close.
+
+### Validate sale prices at native Parts presentation boundaries
+
+A filter or sort that only reads captured entries can finish its bounded query without traversing the live owner. It checks fresh external prices and the complete typed read set before producing a new window. Performance comparisons keep their existing live checks. Detached card construction checks the other typed source facts on each chunk because mixed wheel and tire labels still read authored specifications. Attaching cards, enabling the measured layout and invoking an action still require fresh prices.
+
+The managed oracle runs price sorting without a live owner and compares every section with the synchronous order. It also checks that the card source comparison ignores only pricing and still rejects a changed cart at the same revision. A native Inventory fixture holds presentation work, invalidates a dealership listing that supplies the sale validation, and checks that no new card becomes actionable before pricing is repaired.
+
+The Windows development package `diagnostic-inventory-presentation-verified-win-20261127-115926314` and Editor run `diagnostic-inventory-presentation-verified-ed-20261127-120008794` passed with the same 2,245 unchanged source inputs. The nine managed reports contain 372,316 passing checks. The first Windows browser run passed the pricing counterexample and stopped later on a warning click. Its frame trace showed that the click never reached the guarded action. The verifier now scrolls the warning into view when needed and requires a successful panel hit test before sending the real pointer click.
+
+The exact Windows browser suite passed 421 checks with zero runtime errors in `reports/player-fixtures/inventory-presentation-verified-browser-20261127-120355785`. The same-revision pricing counterexample blocks card actions, and the real warning still opens the same payload after a forced detail failure and retry.
+
+The three scaled Windows replays from the same package passed 243 checks with zero runtime errors. The paired schedule retained all 51 native interaction intervals, with seven tail frames per phase and two terminal frames per replay. The raw captures are `reports/player-fixtures/inventory-presentation-verified-*-20261127-120355785`. The comparison uses the previous committed implementation and the same isolated save inputs.
+
+| Inventory workload | Price captures before → after | Total sale batch CPU before → after | Peak frame before → after |
+| --- | ---: | ---: | ---: |
+| 1 car, 0 spares | 15 → 15 | 0 → 0 ms | 21.427 → 21.407 ms |
+| 5 cars, 24 spares | 28 → 16 | 399.263 → 239.804 ms | 61.788 → 59.330 ms |
+| 20 cars, 96 spares | 30 → 18 | 657.343 → 414.881 ms | 78.176 → 76.697 ms |
+
+The two populated replays still included one fresh dealership validation each. The large replay's peak included 62.954 ms of Inventory price capture, including 23.302 ms for core listing validation and 13.035 ms to store its proof. The accumulated batch CPU dropped about 243 ms in that replay and the transition had 53 measured frames versus 52 previously. Cold Inventory and other measured native stalls still exceed the S06 target.
+
+Independent high review approved the scoped checkpoint after verifying the frozen builds, physical input and frame traces, and SQLite integrity, asset identities and refill receipts across all scaled primary and backup saves.

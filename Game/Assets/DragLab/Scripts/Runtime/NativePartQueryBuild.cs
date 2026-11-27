@@ -22,6 +22,7 @@ namespace DragLab.Runtime
         int index,width=1,mergeStart,left,middle,right,i,j,k,sortBufferIndex;
         bool merging;
         internal readonly int PresentationGeneration;
+        internal readonly bool RequiresLiveOwner;
         internal bool Complete=>phase==Phase.Complete;
         internal IReadOnlyList<NativePartEntry> Result=>Complete?(IReadOnlyList<NativePartEntry>)sorted:null;
         internal List<NativePartEntry> TakeResult(){if(!Complete)return null;var result=sorted;sorted=null;return result;}
@@ -37,12 +38,15 @@ namespace DragLab.Runtime
         {
             model=source??throw new ArgumentNullException(nameof(source));
             query=(current??new NativePartQuery()).Copy();section=currentSection;cash=currentCash;PresentationGeneration=generation;
+            RequiresLiveOwner=query.RequiresChanges;
             phase=source.Entries.Count==0?Phase.Complete:Phase.Filter;
         }
 
         internal bool Advance(PlayerProfile owner,int itemCap,double softMilliseconds)
         {
-            if(Complete)return true;if(itemCap<1)itemCap=1;
+            if(Complete)return true;
+            if(RequiresLiveOwner&&owner==null)throw new ArgumentNullException(nameof(owner));
+            if(itemCap<1)itemCap=1;
             long start=Stopwatch.GetTimestamp();int done=0;LastStepItems=0;
             while(!Complete&&done<itemCap&&(done==0||Elapsed(start)<softMilliseconds))
             {
@@ -54,7 +58,7 @@ namespace DragLab.Runtime
                         var entry=model.Entries[index++];
                         if(NativePartBrowser.Section(entry.Definition.category)==section){SectionCount++;if(query.Matches(entry,cash,false))candidates.Add(entry);}
                         FilterMilliseconds+=Elapsed(itemStart);ItemsVisited++;done++;LastStepItems++;
-                        if(index>=model.Entries.Count){index=0;phase=query.RequiresChanges&&candidates.Count>0?Phase.Evaluate:Phase.FinalFilter;}
+                        if(index>=model.Entries.Count){index=0;phase=RequiresLiveOwner&&candidates.Count>0?Phase.Evaluate:Phase.FinalFilter;}
                         break;
                     }
                     case Phase.Evaluate:

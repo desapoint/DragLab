@@ -291,15 +291,23 @@ namespace DragLab.Runtime
             (!captureStock||ReferenceEquals(profile?.inventory?.market?.parts,stockCollection)&&(profile?.inventory?.market?.parts?.Count??0)==marketCountAtStart);
         bool IsSelectedPart(PartInstance part){if(part==null||string.IsNullOrEmpty(part.instanceId))return false;var slots=selectedCar?.installed?.slots;if(slots==null)return false;for(int i=0;i<slots.Count;i++)if(slots[i]!=null&&slots[i].partInstanceId==part.instanceId)return true;return false;}
         internal bool MatchesCurrent(NativePartsBaseReadInputs currentInputs,out string reason)
+            => MatchesCurrent(currentInputs,out reason,true);
+
+        // Detached card construction reads live authored specs for mixed corners.
+        // Guard those sources here. Attach and enable still require current prices.
+        internal bool MatchesCurrentSources(NativePartsBaseReadInputs currentInputs,out string reason)
+            => MatchesCurrent(currentInputs,out reason,false);
+
+        bool MatchesCurrent(NativePartsBaseReadInputs currentInputs,out string reason,bool comparePrices)
         {
-            AssertMainThread();long start=Stopwatch.GetTimestamp();try{return MatchesCurrentCore(currentInputs,out reason);}finally{FinalCompareMilliseconds=ElapsedMs(start);}
+            AssertMainThread();long start=Stopwatch.GetTimestamp();try{return MatchesCurrentCore(currentInputs,out reason,comparePrices);}finally{FinalCompareMilliseconds=ElapsedMs(start);}
         }
-        bool MatchesCurrentCore(NativePartsBaseReadInputs currentInputs,out string reason)
+        bool MatchesCurrentCore(NativePartsBaseReadInputs currentInputs,out string reason,bool comparePrices)
         {
             reason=null;if(currentInputs==null||profile==null||!ReferenceEquals(currentInputs.Profile,profile)||!ReferenceEquals(profile.catalog,catalog)||profile.revision!=revision||profile.storageCommit!=storageCommit||(page=="Shop"||lines.Length>0)&&(profile.cash!=cash||profile.reputation!=reputation)||profile.selectedOwnedVehicleId!=selectedOwnedVehicleId||profile.selectedVehicleId!=selectedVehicleId||!ReferenceEquals(profile.cars,carsCollection)){reason="Profile, catalog, revision, storage, selection or economy changed.";return false;}
             if(!SameOwnerWideFacts()||!StorageMatches()){reason="A cart-reached car, stored-engine or storage dependency changed.";return false;}
             if(!ReferenceEquals(reservedBuildContext,PrototypeGame.CartReservationsForQuery(profile))){reason="Reserved-build owner context changed.";return false;}
-            var liveOwner=NativePartsOwnerContext.Capture();if(owner==null||!owner.IsCurrent()||!owner.Same(liveOwner)||!owner.Same(currentInputs.Owner)||page!=(currentInputs.Page??"")||planned!=currentInputs.Planned||!SameUnits(units,currentInputs.Units)||!SameLines(lines,currentInputs.Lines)||!SamePrices(prices,currentInputs.Prices)){reason="Owner, page, units, cart or price facts changed.";return false;}
+            var liveOwner=NativePartsOwnerContext.Capture();if(owner==null||!owner.IsCurrent()||!owner.Same(liveOwner)||!owner.Same(currentInputs.Owner)||page!=(currentInputs.Page??"")||planned!=currentInputs.Planned||!SameUnits(units,currentInputs.Units)||!SameLines(lines,currentInputs.Lines)||comparePrices&&!SamePrices(prices,currentInputs.Prices)){reason="Owner, page, units, cart or price facts changed.";return false;}
             if(catalogToken==null){reason="Authored catalog key snapshot is not ready.";return false;}
             if(catalogToken!=null&&!catalogToken.MatchesCurrent(profile.catalog)){reason="Authored catalog content changed.";return false;}
             var currentSelected=profile.cars==null?null:profile.SelectedCar;

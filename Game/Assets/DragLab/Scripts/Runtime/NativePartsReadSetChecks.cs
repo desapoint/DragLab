@@ -878,6 +878,12 @@ namespace DragLab.Runtime
                 new[]{new NativePartsPriceFact("shop","asset-b",15)}),out _),"Supplied price identity invalidates read set");
 
             var prefs=new UnitPreferences{version=3,speed=SpeedUnit.MilesPerHour,pressure=PressureUnit.Psi,torque=TorqueUnit.PoundFeet};
+            var sourcesOnly=Inputs(profile,"Shop",true,lines,prefs,owner,Array.Empty<NativePartsPriceFact>());
+            Check(check,setCart.MatchesCurrentSources(sourcesOnly,out _)&&!setCart.MatchesCurrent(sourcesOnly,out _),
+                "Detached card construction accepts current sources without the price facts required for publication");
+            var changedCardSources=Inputs(profile,"Shop",true,changedLines,prefs,owner,Array.Empty<NativePartsPriceFact>());
+            Check(check,!setCart.MatchesCurrentSources(changedCardSources,out _),
+                "Detached card construction still detects exact non-price changes in the same revision");
             foreach(var field in typeof(UnitPreferences).GetFields(BindingFlags.Instance|BindingFlags.Public))
             {
                 object old=field.GetValue(prefs);MutateScalar(field,prefs);object changed=field.GetValue(prefs);field.SetValue(prefs,old);
