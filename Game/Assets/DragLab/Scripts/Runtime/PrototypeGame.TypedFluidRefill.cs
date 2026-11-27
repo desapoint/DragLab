@@ -4,6 +4,27 @@ using DragLab.Infrastructure;
 
 namespace DragLab.Runtime
 {
+    internal sealed class ManualRefillPublication
+    {
+        internal readonly PlayerProfile Profile;
+        internal readonly string CarId, SaveSlot;
+        internal readonly long OwnerEpoch, BeforeRevision, Revision, BeforeStorageCommit, StorageCommit;
+        internal readonly int AuthoringRevision;
+        internal readonly string SelectedOwnedVehicleId;
+        internal readonly TorqueUnit Torque;
+
+        internal ManualRefillPublication(PlayerProfile profile, string carId, string saveSlot, long ownerEpoch,
+            long beforeRevision, long revision, long beforeStorageCommit, long storageCommit,
+            int authoringRevision, string selectedOwnedVehicleId, TorqueUnit torque)
+        {
+            Profile=profile;CarId=carId;SaveSlot=saveSlot;OwnerEpoch=ownerEpoch;
+            BeforeRevision=beforeRevision;Revision=revision;BeforeStorageCommit=beforeStorageCommit;
+            StorageCommit=storageCommit;AuthoringRevision=authoringRevision;
+            SelectedOwnedVehicleId=selectedOwnedVehicleId;
+            Torque=torque;
+        }
+    }
+
     public sealed partial class PrototypeGame
     {
         TypedFluidRefillPilot manualRefillPilot;
@@ -11,6 +32,12 @@ namespace DragLab.Runtime
         TypedFluidRefillResult manualRefillSeenResult;
         bool manualRefillSeenSuccess;
         long manualRefillCompletion;
+        ManualRefillPublication manualRefillPublication;
+
+        internal bool TryTakeManualRefillPublication(out ManualRefillPublication publication)
+        {
+            publication=manualRefillPublication;manualRefillPublication=null;return publication!=null;
+        }
 
         TypedFluidRefillPilot ManualRefillPilot => manualRefillPilot ??
             (manualRefillPilot = new TypedFluidRefillPilot(() => profile, () => Costs));
@@ -148,16 +175,26 @@ namespace DragLab.Runtime
             {
                 var priorDraft = draft;
                 long priorRevision = profile.revision;
+                long priorCommit = profile.storageCommit;
+                string priorSelected = profile.selectedOwnedVehicleId;
+                TorqueUnit priorTorque = SharedUnitSettings.Current.torque;
                 manualRefillPilot.Poll();
                 if (manualRefillPilot.LastSucceeded && (!manualRefillSeenSuccess ||
                     !ReferenceEquals(manualRefillSeenResult, manualRefillPilot.Completion)))
                 {
+                    var result = manualRefillPilot.Completion;
                     // A successful scoped refill changes fluids/economy only. Keep the
                     // unrelated owner-thread tuning edits while advancing their fence.
                     if (priorDraft != null && priorDraft.revision == priorRevision &&
                         profile.revision == priorRevision + 1 && Build?.instanceId == priorDraft.vehicleInstanceId)
                         draft = new TuneDraft(Build, profile.revision) { values = priorDraft.values, paint = priorDraft.paint };
                     manualRefillCompletion++;
+                    manualRefillPublication = null;
+                    if (result != null && result.CommittedLedgerRevision == priorRevision + 1 && result.CommittedStorageCommit == priorCommit + 1 &&
+                        result.CommittedLedgerRevision == profile.revision && result.CommittedStorageCommit == profile.storageCommit)
+                        manualRefillPublication = new ManualRefillPublication(profile, result.CarId, result.SaveSlot,
+                            ProfileStore.OwnerEpoch, priorRevision, result.CommittedLedgerRevision, priorCommit,
+                            result.CommittedStorageCommit, profile.catalog?.AuthoringRevision ?? -1, priorSelected, priorTorque);
                     lastBenchmarkKey = null;
                     paymentCosts.Clear();
                 }

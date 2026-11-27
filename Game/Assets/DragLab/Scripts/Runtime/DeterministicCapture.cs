@@ -98,7 +98,7 @@ namespace DragLab.Runtime
     }
     internal sealed partial class NativeMenuShell
     {
-        internal bool CaptureTasksPending => (ownedRatings!=null&&!ownedRatings.IsCompleted)||(dealerRatings!=null&&!dealerRatings.IsCompleted)
+        internal bool CaptureTasksPending => HasPendingOwnedRating||(dealerRatings!=null&&!dealerRatings.IsCompleted)
             ||carInspections.Values.Any(c=>c?.Driving!=null&&!c.Driving.IsCompleted)
             ||game.ScreenName=="Parts"&&!ModalOpen&&PartBrowserVisible&&(PartBrowserPreparationPending||partsDetailId==null&&PartComparisonPending);
     }

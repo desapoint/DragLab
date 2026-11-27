@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using UnityEngine;
@@ -94,6 +95,7 @@ namespace DragLab.Runtime
             RequireScaled(selected != null && selected.vehicleId == "city-three" && selected.instanceId == profile.selectedOwnedVehicleId,
                 "Loaded fixture selects the exact city-three car before any measured interface action.");
             var carId = selected.instanceId;
+            var ownedRefreshBeforeOil = CaptureScaledOwnedRefresh(carId);
             var city = profile.catalog.Spec("city-three");
             double initialOilRoom = city.fluids.oilCapacityLitres - selected.fluids.oilLitres;
             double initialCoolantRoom = city.fluids.coolantCapacityLitres - selected.fluids.coolantLitres;
@@ -150,7 +152,8 @@ namespace DragLab.Runtime
                 "Actual mouse slider input selects a partial oil top-up rather than a full-capacity fill.");
             yield return Click(input, "dialogConfirm");
             float oilDeadline = Time.realtimeSinceStartup + 45f;
-            while ((game.ManualRefillCompletion == oilCompletionBefore || game.ManualRefillPending) && Time.realtimeSinceStartup < oilDeadline) yield return null;
+            while ((game.ManualRefillCompletion == oilCompletionBefore || game.ManualRefillPending ||
+                shell.OwnedScopedRefillRefreshCount < ownedRefreshBeforeOil.RefreshCount + 1) && Time.realtimeSinceStartup < oilDeadline) yield return null;
             var oilCar = game.Profile.cars.Single(car => car.instanceId == carId);
             Check(game.ManualRefillCompletion == oilCompletionBefore + 1 && !game.ManualRefillPending && game.ManualRefillLastSucceeded &&
                 ReferenceEquals(game.Profile, profile) && game.Profile.storageCommit == oilCommitBefore + 1 &&
@@ -158,6 +161,10 @@ namespace DragLab.Runtime
                 oilCar.fluids.oilLitres > oilBefore && oilCar.fluids.oilLitres < city.fluids.oilCapacityLitres &&
                 oilCar.fluids.coolantLitres == coolantBeforeOil && oilCar.fluids.oilLitres - oilBefore <= requestedOil + .02,
                 "Confirmed partial oil top-up publishes one durable result on the same owner and retains coolant and oil headroom.");
+            Check(shell.OwnedScopedRefillRefreshCount == ownedRefreshBeforeOil.RefreshCount + 1,
+                "Accepted oil refill schedules exactly one scoped owned-roster refresh.");
+            Check(ScaledOwnedRefreshPreservesScope(ownedRefreshBeforeOil, carId, true),
+                "Oil roster refresh retains unrelated card and entry references while updating the refilled target weight.");
             yield return CloseScaledRefill(input);
             yield return FinishScaledSavePhase(oilPhase, () => !game.ManualRefillPending && game.ManualRefillCompletion > oilCompletionBefore &&
                 shell.OwnedDetailsOpen && !shell.ModalOpen,
@@ -165,6 +172,7 @@ namespace DragLab.Runtime
 
             var coolantPhase = BeginScaledSavePhase("coolant-refill");
             var coolantCarBefore = game.Profile.cars.Single(car => car.instanceId == carId);
+            var ownedRefreshBeforeCoolant = CaptureScaledOwnedRefresh(carId);
             double oilBeforeCoolant = coolantCarBefore.fluids.oilLitres;
             double coolantBefore = coolantCarBefore.fluids.coolantLitres;
             int coolantCashBefore = game.Profile.cash;
@@ -181,7 +189,8 @@ namespace DragLab.Runtime
                 "Actual mouse slider input selects a partial coolant top-up rather than a full-capacity fill.");
             yield return Click(input, "dialogConfirm");
             float coolantDeadline = Time.realtimeSinceStartup + 45f;
-            while ((game.ManualRefillCompletion == coolantCompletionBefore || game.ManualRefillPending) && Time.realtimeSinceStartup < coolantDeadline) yield return null;
+            while ((game.ManualRefillCompletion == coolantCompletionBefore || game.ManualRefillPending ||
+                shell.OwnedScopedRefillRefreshCount < ownedRefreshBeforeCoolant.RefreshCount + 1) && Time.realtimeSinceStartup < coolantDeadline) yield return null;
             var coolantCar = game.Profile.cars.Single(car => car.instanceId == carId);
             Check(game.ManualRefillCompletion == coolantCompletionBefore + 1 && !game.ManualRefillPending && game.ManualRefillLastSucceeded &&
                 ReferenceEquals(game.Profile, profile) && game.Profile.storageCommit == coolantCommitBefore + 1 &&
@@ -189,6 +198,10 @@ namespace DragLab.Runtime
                 coolantCar.fluids.coolantLitres > coolantBefore && coolantCar.fluids.coolantLitres < city.fluids.coolantCapacityLitres &&
                 coolantCar.fluids.oilLitres == oilBeforeCoolant && coolantCar.fluids.coolantLitres - coolantBefore <= requestedCoolant + .02,
                 "Confirmed partial coolant top-up publishes one durable result on the same owner and retains oil and coolant headroom.");
+            Check(shell.OwnedScopedRefillRefreshCount == ownedRefreshBeforeCoolant.RefreshCount + 1,
+                "Accepted coolant refill schedules exactly one scoped owned-roster refresh.");
+            Check(ScaledOwnedRefreshPreservesScope(ownedRefreshBeforeCoolant, carId, true),
+                "Coolant roster refresh retains unrelated card and entry references while updating the refilled target weight.");
             yield return CloseScaledRefill(input);
             yield return FinishScaledSavePhase(coolantPhase, () => !game.ManualRefillPending && game.ManualRefillCompletion > coolantCompletionBefore &&
                 shell.OwnedDetailsOpen && !shell.ModalOpen,
@@ -305,6 +318,7 @@ namespace DragLab.Runtime
                 "Legacy Garage is rendered and remains on the exact city-three route for the native refill entry point.");
 
             var f8OilPhase = BeginScaledSavePhase("f8-oil-refill");
+            var ownedRefreshBeforeF8 = CaptureScaledOwnedRefresh(carId);
             double legacyOilBefore = game.Profile.SelectedCar.fluids.oilLitres;
             int legacyCashBefore = game.Profile.cash;
             long legacyCommitBefore = game.Profile.storageCommit;
@@ -327,8 +341,12 @@ namespace DragLab.Runtime
             var restorePhase = BeginScaledSavePhase("f8-restore-native");
             yield return Key(input, 0x77);
             yield return FinishScaledSavePhase(restorePhase, () => shell.Visible && game.ScreenName == "Garage" &&
-                InterfaceComparison.IsReplacement("Garage") && game.Profile.SelectedCar.instanceId == carId,
-                "F8 returns to native Garage with the same selected city-three owner after legacy refill.");
+                InterfaceComparison.IsReplacement("Garage") && game.Profile.SelectedCar.instanceId == carId &&
+                shell.OwnedScopedRefillRefreshCount == ownedRefreshBeforeF8.RefreshCount + 1 &&
+                shell.HasPublishedRefillRatingForChecks(carId, afterLegacyOil.fluids.oilLitres, afterLegacyOil.fluids.coolantLitres),
+                "F8 restores the same owned car with a visible class result calculated from its refilled fluids.");
+            Check(ScaledOwnedRefreshPreservesScope(ownedRefreshBeforeF8, carId, true),
+                "Restoring native Garage preserves unrelated roster objects and updates the refilled car's weight.");
 
             // Let the final phase remain active for two more probe samples before the runner exits.
             yield return null;
@@ -339,6 +357,45 @@ namespace DragLab.Runtime
         }
 
         void RequireScaled(bool ok, string label) => Check(ok, label);
+
+        sealed class ScaledOwnedRefreshSnapshot
+        {
+            internal int RefreshCount;
+            internal int GridBuildCount;
+            internal string TargetId;
+            internal Dictionary<string, VisualElement> Cards = new Dictionary<string, VisualElement>();
+            internal Dictionary<string, OwnedCarEntry> Entries = new Dictionary<string, OwnedCarEntry>();
+            internal double? TargetWeight;
+        }
+
+        ScaledOwnedRefreshSnapshot CaptureScaledOwnedRefresh(string targetId)
+        {
+            var snapshot = new ScaledOwnedRefreshSnapshot { RefreshCount = shell.OwnedScopedRefillRefreshCount,
+                GridBuildCount = shell.OwnedGridBuildCount, TargetId = targetId };
+            foreach (var entry in shell.OwnedEntries) {
+                snapshot.Entries[entry.Id] = entry;
+                var card = shell.Root.Q("ownedCar:" + entry.Id);
+                if (card != null) snapshot.Cards[entry.Id] = card;
+                if (entry.Id == targetId) snapshot.TargetWeight = entry.Weight;
+            }
+            return snapshot;
+        }
+
+        bool ScaledOwnedRefreshPreservesScope(ScaledOwnedRefreshSnapshot before, string targetId, bool requireTargetWeightChange)
+        {
+            var current = shell.OwnedEntries.ToDictionary(entry => entry.Id, entry => entry);
+            if (!current.ContainsKey(targetId) || !before.Entries.ContainsKey(targetId)) return false;
+            if (shell.OwnedGridBuildCount != before.GridBuildCount) return false;
+            if (requireTargetWeightChange && (!before.TargetWeight.HasValue ||
+                !current[targetId].Weight.HasValue || current[targetId].Weight.Value <= before.TargetWeight.Value)) return false;
+            foreach (var pair in before.Entries) {
+                if (pair.Key == targetId) continue;
+                if (!current.TryGetValue(pair.Key, out var entry) || !ReferenceEquals(pair.Value, entry)) return false;
+                var card = shell.Root.Q("ownedCar:" + pair.Key);
+                if (!before.Cards.TryGetValue(pair.Key, out var priorCard) || !ReferenceEquals(priorCard, card)) return false;
+            }
+            return true;
+        }
 
         IEnumerator CloseScaledRefill(WindowsKeyboardProbe input)
         {
