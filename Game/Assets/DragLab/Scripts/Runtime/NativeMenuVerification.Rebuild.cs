@@ -24,10 +24,20 @@ namespace DragLab.Runtime
             Check(ProfileStore.TrySave(p),"Rebuild UI probe has a durable isolated damaged-engine fixture");
             InterfaceComparison.SetReplacement("Garage",true);game.QueueNativeNavigation("Garage");yield return new WaitForSecondsRealtime(.3f);
             shell.InvalidateOwnedGrid();shell.Refresh();if(shell.OwnedDetailsOpen)yield return Click(input,"ownedBack");yield return Click(input,"ownedCar:"+carId);
-            Check(shell.Root.Q("maintenanceRebuild").enabledInHierarchy,"Broken engine still exposes the rebuild action");
+            var rebuildButton=shell.Root.Q<Button>("maintenanceRebuild");
+            Check(rebuildButton.enabledInHierarchy,"Broken engine still exposes the rebuild action");
             string before=JsonUtility.ToJson(game.Profile);byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);int cash=game.Profile.cash;
+            var current=game.Profile.SelectedCar;
+            long quoteTime=DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;
+            int price=PaidEconomy.Preview(game.Profile,game.Profile.catalog,game.Costs,game.PricingPolicy,new PaymentRequest{kind=PaymentKind.Rebuild,carId=carId},quoteTime).cost;
+            var shop=EngineRebuilds.Quote(game.Profile,current,quoteTime,game.Costs);
+            string duration=TimeSpan.FromTicks(shop.readyUtcTicks-shop.startedUtcTicks).TotalMinutes.ToString("F0");
+            string caption=rebuildButton.Q<Label>()?.text;
+            Check(caption=="Rebuild engine · "+DisplayUnits.Money(price),
+                "Native rebuild button matches the authoritative broken-engine price including oil / "+caption);
+            Check(rebuildButton.tooltip.Contains("Shop time: "+duration+" minutes"),
+                "Native rebuild button matches the authoritative shop duration / "+duration+" minutes");
             yield return MaintenanceClick(input,"maintenanceRebuild");DialogScrollBounds("rebuild confirmation");
-            int price=PaidEconomy.Preview(game.Profile,game.Profile.catalog,game.Costs,game.PricingPolicy,new PaymentRequest{kind=PaymentKind.Rebuild,carId=carId},DragLab.Domain.RuntimeEntropy.UtcNow.Ticks).cost;
             Check(shell.Root.Q("dialogConfirm").enabledInHierarchy&&shell.Root.Q<Label>("maintenanceCost").text=="Total "+DisplayUnits.Money(price)+" · Cash "+DisplayUnits.Money(cash),"Rebuild dialog shows the actual payable price and enabled confirmation");
             yield return Capture("rebuild-quote");yield return Click(input,"dialogCancel");
             Check(before==JsonUtility.ToJson(game.Profile)&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Cancelling rebuild performs no payment or save");

@@ -1331,3 +1331,23 @@ The two populated saves each used nine listing validation frames and a separate 
 The exact broader Windows Parts browser suite passed 421 checks with zero runtime errors. It verified that invalid same-revision listing prices still block action publication and that real warning actions still open the expected content. The raw browser run is `reports/player-fixtures/inventory-cold-proof-browser-20261127-122503133`.
 
 Independent high review approved the checkpoint after checking both frozen inputs, the Parts frame traces and the primary and backup databases. The scaled fixtures matched the prior replay's stable ownership, stock, component identities, driving preferences and refill receipt amounts.
+
+### Reuse the native maintenance rebuild preview
+
+Garage detail reuses the just-resolved build for maintenance capacity and its rebuild price. The rebuild action label and duration come from one existing read-only shop preview. The displayed amount uses the shared oil-inclusive rounding rule. The payment dialog previews current terms, and confirmation issues the authoritative quote. Payment and collection use their existing validation and persistence.
+
+The owned-detail sidecar records separate time for maintenance and the nested rebuild preview. The real damaged-engine fixture checks the visible price and shop duration against the authoritative rules, then exercises cancellation, payment, SQLite reload and collection.
+
+The Windows package `diagnostic-owned-rebuild-preview-win-20261127-163114949` and the Editor run `diagnostic-owned-rebuild-preview-ed-20261127-163259425` exited successfully on the same 2,245 inputs. The exact Editor run passed 85 pilot and 84 owner checks, 69 migration checks and 72 storage checks.
+
+The initial native rebuild check queried the immediate button text. The shared decoration moves it to a child label. The final Windows package `diagnostic-owned-rebuild-caption-win-20261127-164723258` differs by that development-player test file alone. Its four real-input replays `reports/player-fixtures/owned-rebuild-caption-*-20261127-164836589` passed 261 checks with zero runtime errors. Rebuild displayed the authoritative $596 and seven-minute duration, charged once, retained the removed pistons and preserved collection after reload. The three scaled replays retain all 51 interaction intervals including tail and terminal frames.
+
+| Owned cars / spares | Garage selection peak | Partial oil peak | Coolant peak | Final oil peak |
+| --- | ---: | ---: | ---: | ---: |
+| 1 / 0 | 96.606 → 88.959 ms | 50.134 → 51.983 ms | 38.721 → 34.798 ms | 52.370 → 36.102 ms |
+| 5 / 24 | 89.442 → 83.754 ms | 55.264 → 47.883 ms | 45.429 → 34.498 ms | 52.123 → 31.611 ms |
+| 20 / 96 | 92.776 → 93.795 ms | 53.314 → 49.542 ms | 50.775 → 44.893 ms | 54.499 → 33.197 ms |
+
+Compared with the `b4700dc` cold Inventory replays, the large cold detail work fell from 54.297 to 47.634 ms. It still includes 27.151 ms of maintenance and 6.294 ms inside its rebuild preview. The full cold selection frame grew slightly, and the small partial oil replay still had one frame above 50 ms. These are single paired traces with all sampled frames included. S06 remains open.
+
+Independent high review approved this checkpoint after verifying both input manifests, the final four native reports and exact durable parity for stable rows, driving settings and receipt amounts on all scaled primary and backup saves.

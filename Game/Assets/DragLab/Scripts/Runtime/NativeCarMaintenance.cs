@@ -18,11 +18,11 @@ namespace DragLab.Runtime
             foreach(var surface in ownedStatsSurfaces)surfaces.Remove(surface);ownedStatsSurfaces.Clear();
             ownedDetailContent.Clear();
         }
-        void BuildOwnedMaintenance(OwnedCar car)
+        void BuildOwnedMaintenance(OwnedCar car,BuildResolution build)
         {
+            using var maintenanceTiming=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Maintenance);
             var profile=game.Profile; var catalog=profile.catalog;
             var section=new VisualElement {name="carMaintenance"}; section.AddToClassList("car-maintenance"); ownedDetailContent.Add(section);
-            var build=MechanicsOwnership.Resolve(profile,car,catalog);
             var installed=profile.parts.Where(p=>car.installed.slots.Any(s=>s.partInstanceId==p.instanceId)).ToList();
             var service=installed.Where(p=>catalog.Find(p.definitionId).category!=PartCategory.Tires
                 &&PartSemantics.Wears(catalog.Find(p.definitionId).category)
@@ -98,9 +98,15 @@ namespace DragLab.Runtime
                     UpdateJob();status.schedule.Execute(UpdateJob).Every(1000);
                 } else {
                     try {
-                        long now=DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;var quote=EngineRebuilds.Quote(profile,car,now,game.Costs);
+                        long now=DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;
+                        var costs=game.Costs;
+                        EngineRebuildJob quote;
+                        using(FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.MaintenanceRebuildPreview))
+                            quote=EngineRebuilds.Preview(profile,car,now,costs);
                         string description="Recondition the engine core/valvetrain; replace unsalvageable sets, renew oil/filter. Other systems and saved tuning stay.\nShop time: "+TimeSpan.FromTicks(quote.readyUtcTicks-now).TotalMinutes.ToString("F0")+" minutes; engine reserved until collection. Offline time counts.";
-                        MaintenanceAction(engine,"maintenanceRebuild","Rebuild engine",new PaymentRequest {kind=PaymentKind.Rebuild,carId=car.instanceId},description,available);
+                        MaintenanceAction(engine,"maintenanceRebuild","Rebuild engine",
+                            new PaymentRequest {kind=PaymentKind.Rebuild,carId=car.instanceId},description,available,
+                            displayPrice:()=>PaidEconomy.RebuildCost(quote.paidPrice,build.spec.fluids.oilCapacityLitres,costs));
                     }catch(InvalidOperationException){ }
                 }
             }
@@ -146,10 +152,12 @@ namespace DragLab.Runtime
                     "Added liquid increases weight. Existing faults and fluid aging remain.",free,coolant),
                 checkSave||recoverSave||available&&free>.000001);
         }
-        void MaintenanceAction(VisualElement parent,string id,string label,PaymentRequest request,string description,bool available,string replacedId=null)
+        void MaintenanceAction(VisualElement parent,string id,string label,PaymentRequest request,string description,bool available,
+            string replacedId=null,Func<int> displayPrice=null)
         {
             int cost=-1;string reason=null;
-            try { cost=PaidEconomy.Preview(game.Profile,game.Profile.catalog,game.Costs,game.PricingPolicy,request,DragLab.Domain.RuntimeEntropy.UtcNow.Ticks).cost; }
+            try { cost=displayPrice!=null?displayPrice():
+                PaidEconomy.Preview(game.Profile,game.Profile.catalog,game.Costs,game.PricingPolicy,request,DragLab.Domain.RuntimeEntropy.UtcNow.Ticks).cost; }
             catch(Exception error) {reason=error.Message;}
             var button=MaintenanceButton(parent,id,label+ (cost>=0?" · " + DisplayUnits.Money(cost):""),()=>OpenMaintenance(label,request,description,replacedId:replacedId),available&&cost>=0);
             button.tooltip=reason??description;
