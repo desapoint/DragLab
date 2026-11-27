@@ -362,7 +362,9 @@ namespace DragLab.Runtime
                 NativePartsBaseReadInputs fresh;
                 try{fresh=CapturePartInputs(p,game.PartsPage,partsPlanned);}catch(Exception error){FailPartBrowserBuild(error.Message);return;}
                 int beforeCapture=activePartBuild.CaptureItems,beforePrep=activePartBuild.PreparationItems;
-                bool complete=activePartBuild.Advance(fresh,512,2.0);
+                bool complete;
+                using (FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.BuildAdvance))
+                    complete=activePartBuild.Advance(fresh,512,2.0);
                 partCurrentPlanError=activePartBuild.FailureReason;
                 if(activePartBuild.Failed){if(activePartBuild.InputsChanged)InvalidateAcceptedPartData(activePartBuild.FailureReason);else FailPartBrowserBuild(activePartBuild.FailureReason);return;}
                 MaybeHoldPartStep(activePartBuild.CaptureItems>beforeCapture||activePartBuild.PreparationItems>beforePrep||complete);
@@ -395,7 +397,16 @@ namespace DragLab.Runtime
 
         NativePartsBaseReadInputs CapturePartInputs(PlayerProfile p,string page,bool planned)
         {
-            long start=Stopwatch.GetTimestamp();var prices=new List<NativePartsPriceFact>();
+            using var capture = FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.CaptureInputs);
+            var prices = CapturePartPriceFacts(p, page);
+            return new NativePartsBaseReadInputs(p,page,planned,game.CartLines,SharedUnitSettings.Current,NativePartsOwnerContext.Capture(),prices);
+        }
+
+        List<NativePartsPriceFact> CapturePartPriceFacts(PlayerProfile p, string page)
+        {
+            using var timing = FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.PriceFacts);
+            long start=Stopwatch.GetTimestamp();
+            var prices = new List<NativePartsPriceFact>();
             if(page=="Shop")
             {
                 foreach(var stock in p.inventory?.dealer??new List<DealerStock>())
@@ -412,7 +423,9 @@ namespace DragLab.Runtime
                     if(!string.IsNullOrEmpty(unit?.element?.id)){requests.Add(new LooseSalePriceRequest(unit.element.id,true));priceKeys.Add(Tuple.Create("OwnedUnit",unit.element.id));}else prices.Add(new NativePartsPriceFact("OwnedUnit",unit?.element?.id,null));
                 if(requests.Count>0)
                 {
-                    var batch=game.CaptureNativeSalePrices(requests.ToArray(),trustTypedVehicleListingsProof:true);
+                    LooseSalePriceBatch batch;
+                    using (FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.InventoryPrices))
+                        batch=game.CaptureNativeSalePrices(requests.ToArray(),trustTypedVehicleListingsProof:true);
                     if(batch.Error!=null)throw new InvalidOperationException(batch.Error.Message);
                     for(int i=0;i<priceKeys.Count;i++)prices.Add(new NativePartsPriceFact(priceKeys[i].Item1,priceKeys[i].Item2,batch[i].Price));
                 }
@@ -421,7 +434,7 @@ namespace DragLab.Runtime
             PartPriceFactoryMaximumMilliseconds=Math.Max(PartPriceFactoryMaximumMilliseconds,elapsed);PartPriceFactoryCallCount++;
             if(partPriceFactoryFrame!=Time.frameCount){partPriceFactoryFrame=Time.frameCount;partPriceFactoryFrameCalls=0;}
             PartPriceFactoryMaximumCallsPerFrame=Math.Max(PartPriceFactoryMaximumCallsPerFrame,++partPriceFactoryFrameCalls);
-            return new NativePartsBaseReadInputs(p,page,planned,game.CartLines,SharedUnitSettings.Current,NativePartsOwnerContext.Capture(),prices);
+            return prices;
         }
 
         void StartPartBrowserBuild(PlayerProfile p)
@@ -484,6 +497,7 @@ namespace DragLab.Runtime
         {
             if(acceptedPartFacts==null){reason="Parts data is no longer accepted.";return false;}
             long start=Stopwatch.GetTimestamp();
+            using var timing = FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.ReadSetFence);
             try{return acceptedPartFacts.MatchesCurrent(fresh,out reason);}
             catch(Exception error){reason=error.Message;return false;}
             finally{PartCurrentValidationMilliseconds+=ElapsedPartMs(start);}
@@ -610,6 +624,7 @@ namespace DragLab.Runtime
         }
         void AdvancePartWindow()
         {
+            using var timing = FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.WindowBuild);
             var ticket=partWindowBuild;if(ticket==null||ticket.Complete||partStepHeld)return;
             float scrollY=partsScroll.scrollOffset.y,height=partsScroll.contentViewport.layout.height,width=partsScroll.contentViewport.layout.width;
             if(ticket.DataGeneration!=partDataGeneration||ticket.PresentationGeneration!=partPresentationGeneration||ticket.WindowGeneration!=partWindowGeneration)
@@ -695,6 +710,7 @@ namespace DragLab.Runtime
 
         void AdvancePartWindowLayout()
         {
+            using var timing = FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.WindowLayout);
             var ticket=partWindowAwaitingLayout;if(ticket==null)return;
             if(Time.frameCount<=partWindowLayoutAttachFrame)return;
             if(ModalOpen)
@@ -1056,6 +1072,10 @@ namespace DragLab.Runtime
             if(!TryFreshPartFence(out _,out var reason)){CancelPartDetailWork();InvalidateAcceptedPartData(reason);return;}
             if(!PartDetailTicketCurrent(work)){CancelPartDetailWork();return;}
             long start=Stopwatch.GetTimestamp();
+            var phase = work.Phase < 6
+                ? (FramePacingProbe.PartsPhase)((int)FramePacingProbe.PartsPhase.DetailEvaluate + work.Phase)
+                : FramePacingProbe.PartsPhase.DetailPublish;
+            using var timing = FramePacingProbe.MeasurePartsPhase(phase);
             try{switch(work.Phase)
             {
                 case 0:

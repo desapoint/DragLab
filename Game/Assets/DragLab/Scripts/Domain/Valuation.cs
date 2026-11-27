@@ -182,11 +182,14 @@ namespace DragLab.Domain.Mechanics
                 trustTypedVehicleListingsProof: trustTypedVehicleListingsProof,
                 publishTypedVehicleListingsProof: trustTypedVehicleListingsProof))
             {
-                var catalog = scope.GetCatalog();
+                ICartCatalogRead catalog;
+                using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.LooseSaleCatalogWrapper))
+                    catalog = scope.GetCatalog();
                 var view = CreateQuerySalePriceView(profile, policy, buyerId, nowUtcTicks, catalog, catalog, reservations, scope);
                 try { view.EnsureValidated(); }
                 catch (Exception error) { return new LooseSalePriceBatch(CapturePriceError(error), null); }
 
+                using var timing = CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.LooseSaleRows);
                 var rows = new List<LooseSalePriceRow>(ownedRequests.Length);
                 foreach (var request in ownedRequests)
                 {

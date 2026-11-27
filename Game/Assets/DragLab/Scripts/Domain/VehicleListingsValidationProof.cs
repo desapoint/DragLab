@@ -127,6 +127,7 @@ namespace DragLab.Domain.Mechanics
         internal static void StoreValid(PlayerProfile profile,MechanicalCatalog catalog,bool typedValidated,bool inventoryOnly=false)
         {
             if(profile==null||catalog==null)return;
+            using var timing = CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.ListingProofStore);
             try
             {
                 if(!MarketCatalogLayout.TryCaptureReadyContentToken(catalog,out var token)||token==null)return;

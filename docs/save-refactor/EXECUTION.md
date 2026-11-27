@@ -1243,3 +1243,20 @@ The final navigation run confirmed that repeated F8 leaves Garage and the save i
 The updated scaled replay uses 15 native phases, including returning from Cart, returning to Garage, finishing an oil refill and returning to the roster. The two edge workloads (1 car with no spares and 20 cars with 96 spares) each passed 66 checks with zero runtime errors. Independent review verified all 30 phase intervals with the full tail and terminal samples, plus three exact refill receipts, owned asset identities and separate driving settings per case. The raw captures are `retire-f8-final-scaled-small-20261127-050925867` and `retire-f8-final-scaled-large-20261127-050925867` under `reports/player-fixtures`.
 
 These workloads still recorded 4 and 7 interaction frames above 50 ms, respectively. S06 remains open. Continue from the measured native interaction and startup costs.
+
+### Native Parts frame attribution
+
+The development player now supports `--draglab-parts-work-probe` with the existing fixture-only frame probe. The new sidecar joins the same sampled frame and phase as the main trace. It records input capture, read-set checks, browser advancement, detail work, visible-window work and purchase callbacks. Inventory pricing attaches the existing domain timing sink to distinguish validation, proof storage and row calculation. The buffer is allocated once when requested. Its samples fit in the existing bounded trace window, and CSV output is written at shutdown. The existing Cart CSV keeps its original columns.
+
+The frozen Windows build `diagnostic-native-parts-attribution-schema-win-20261127-052107460` passed with 2,245 matching inputs. Exact captures use `reports/player-fixtures/native-parts-schema-{large,small,control}-20261127-112205385`. The two instrumented replays and the large flag-off control passed 198 checks with zero runtime errors. The 45 phase intervals include seven tail frames and two final frames per replay. The opt-in sidecars join their main traces exactly. The flag-off control emits the original 34-column Cart diagnostics and omits the Parts sidecar.
+
+| Largest workload | Worst frame | Measured work in that frame |
+| --- | ---: | --- |
+| Open populated Inventory | 102.571 ms | 89.851 ms Inventory batch, including 85.282 ms quote validation |
+| Stage the exact brake set | 98.365 ms | 92.825 ms browser advancement |
+| Return to the ready detail and reopen Cart | 57.365 ms | 52.394 ms browser advancement |
+| Return from Cart to the same part | 44.946 ms | 40.104 ms browser advancement |
+
+Across the largest Inventory interval, 30 price captures accumulated 679.324 ms of batch time, including 646.770 ms validation and 30.746 ms calculating the sale rows. The first validation ran the dealership core for 29.892 ms and stored its proof in 13.039 ms. The later 29 dealership validations reused that proof. These scopes are inclusive. Purchase callbacks can also run outside the Parts refresh, so their cost is reported separately from the native Parts total. The traces attribute observed stalls without claiming a performance improvement or changing normal save behavior.
+
+The next production checkpoint targets returning from an unchanged Cart. Keep only an already accepted part detail while the Cart is open, revalidate its complete typed inputs before activating it again, and keep the existing rebuild on changes. The first Inventory batch still needs a separate review of what the repeated whole-owner validation covers before any reuse is safe.

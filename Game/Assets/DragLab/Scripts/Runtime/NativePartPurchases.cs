@@ -53,6 +53,7 @@ namespace DragLab.Runtime
         }
         void OpenPartPurchase(NativePartEntry offer,PartCartLine editing=null,PartActionOrigin origin=null)
         {
+            using var timing = FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.PurchaseOpen);
             var d=offer.Definition;var car=game.Profile.SelectedCar;bool fresh=offer.Source=="New";
             var draft=fresh?PurchaseDraft(offer):null;CartRowsSnapshot expected=editing==null?null:CartRowsSnapshot.Capture(game.CartLines);string carId=car.instanceId;
             var roles=fresh?InventoryUnits.Roles(game.Profile,car,d):offer.Unit!=null?new[]{offer.Unit.element.role}:new string[0];
@@ -68,6 +69,7 @@ namespace DragLab.Runtime
             VisualElement positionsArea=null,roleGroup=null;Label summary=null,error=null,quantityLabel=null,unitPrice=null,notice=null;FloatField number=null;Button minus=null,plus=null;Action update=null;
             bool Current(){if(origin==null)return true;if(TryValidatePartAction(origin,out _,out var reason))return true;if(error!=null)error.text=reason;RejectPartAction(reason);return false;}
             OpenDialog(editing==null?"Choose purchase":"Edit purchase","Choose what to buy and where it goes. Payment and installation happen at checkout.",new[]{new DialogAction("Cancel",CloseDialog),new DialogAction(editing==null?"Add to cart":"Apply",()=>{
+                using var stageTiming = FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.PurchaseStage);
                 if(!Current())return;
                 var targets=all.Where(selected.Contains).ToList();
                 if(install&&game.NativeBlockPreparationPending(d)){OpenBlockPreparation(offer,quantity,editing,origin:origin);return;}

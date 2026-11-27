@@ -19,6 +19,12 @@ namespace DragLab.Runtime
         public static bool Active=>instance!=null;
         static readonly string[] Names = { "raceUpdate", "benchUpdate", "simulation", "checkpoint", "raceGUI", "benchGUI", "scenarioPreparation", "export", "importAndVerification", "nativeOwned", "nativeParts", "nativeCart", "nativeOtherMenus", "nativeSurfaces" };
         internal const int NativeCartSlot = 11;
+        internal enum PartsPhase
+        {
+            CaptureInputs, PriceFacts, InventoryPrices, ReadSetFence, BuildAdvance,
+            DetailEvaluate, DetailFacts, DetailActions, DetailStats, DetailPrice,
+            DetailAttach, DetailPublish, WindowBuild, WindowLayout, PurchaseOpen, PurchaseStage, Count
+        }
         internal enum CartPhase { SourceFreshness, SourceCapture, Total, FeeAndRowPrices, RowAndFooterUi, PhysicalQuery, PreviewUi }
         internal enum OwnedPhase { GridBuild, BuildResolve, CardInspection, Preview, DetailBuild, DetailStatsAndDyno, RatingPreparation, RefillRecovery, Count }
         internal enum LegacyGaragePhase { Garage, Fluids, Rebuild, RebuildQuote, Inspection, InspectionCapture, InspectionCalculate, Count }
@@ -50,7 +56,12 @@ namespace DragLab.Runtime
         readonly double[] cartPhaseCosts=new double[CartPhaseNames.Length];
         readonly long[] cartQueryTicks=new long[(int)CartQueryWorkTiming.Phase.Count];
         readonly long[] preferenceWorkTicks = new long[(int)PreferenceCommit.WorkPhase.Count];
-        bool measureCartQueryWork,cartQueryMeasured;
+        const int PartsWorkCapacity = 4096;
+        long[] partsTicks, partsQueryTicks, partsSamples, partsQuerySamples;
+        int[] partsSampleFrames;
+        string[] partsSamplePhases;
+        int partsSampleCount;
+        bool measureCartQueryWork,cartQueryMeasured,partsWorkMeasured;
         long cartListingProofHits,cartListingValidationRuns;
         int cartRefreshDepth;
         string folder;
@@ -89,6 +100,33 @@ namespace DragLab.Runtime
                 owner.cartListingValidationRuns+=VehicleListingsValidationProof.TypedCoreRunsForChecks-listingValidationRuns;
             }
         }
+        internal readonly struct PartsPhaseScope : IDisposable
+        {
+            readonly FramePacingProbe owner;
+            readonly PartsPhase phase;
+            readonly long start;
+            readonly bool queryAttached;
+            readonly CartQueryWorkTiming.Attachment queryAttachment;
+
+            internal PartsPhaseScope(FramePacingProbe probe, PartsPhase phase)
+            {
+                owner = probe?.partsTicks != null ? probe : null;
+                this.phase = phase;
+                start = owner == null ? 0 : Stopwatch.GetTimestamp();
+                queryAttached = owner != null && (phase == PartsPhase.InventoryPrices || phase == PartsPhase.DetailEvaluate);
+                queryAttachment = queryAttached ? CartQueryWorkTiming.Attach(owner.partsQueryTicks) : default;
+            }
+
+            public void Dispose()
+            {
+                if (queryAttached) queryAttachment.Dispose();
+                if (owner == null) return;
+                owner.partsWorkMeasured = true;
+                owner.partsTicks[(int)phase] += Stopwatch.GetTimestamp() - start;
+            }
+        }
+
+        internal static PartsPhaseScope MeasurePartsPhase(PartsPhase phase) => new PartsPhaseScope(instance, phase);
         internal static CartPhaseScope MeasureCartPhase(CartPhase phase)=>new CartPhaseScope(instance,(int)phase);
         public struct Scope : IDisposable
         {
@@ -144,6 +182,15 @@ namespace DragLab.Runtime
             instance = new GameObject("Opt-in frame pacing diagnostics").AddComponent<FramePacingProbe>();
             instance.folder = Path.GetFullPath(args[index + 1]);
             instance.measureCartQueryWork = Array.IndexOf(args, "--draglab-cart-query-work-probe") >= 0;
+            if (Array.IndexOf(args, "--draglab-parts-work-probe") >= 0)
+            {
+                instance.partsTicks = new long[(int)PartsPhase.Count];
+                instance.partsQueryTicks = new long[(int)CartQueryWorkTiming.Phase.Count];
+                instance.partsSamples = new long[PartsWorkCapacity * instance.partsTicks.Length];
+                instance.partsQuerySamples = new long[PartsWorkCapacity * instance.partsQueryTicks.Length];
+                instance.partsSampleFrames = new int[PartsWorkCapacity];
+                instance.partsSamplePhases = new string[PartsWorkCapacity];
+            }
             instance.gcAllocated = ProfilerRecorder.StartNew(ProfilerCategory.Memory,"GC Allocated In Frame");
             DontDestroyOnLoad(instance.gameObject);
         }
@@ -162,6 +209,20 @@ namespace DragLab.Runtime
                     cartQueryRows.Add((frame,(long[])cartQueryTicks.Clone()));
                 if (preferenceWorkTicks[(int)PreferenceCommit.WorkPhase.Total] > 0 && preferenceWorkRows.Count < 1024)
                     preferenceWorkRows.Add((frame, phase, (long[])preferenceWorkTicks.Clone()));
+                if (partsWorkMeasured && partsSampleCount < PartsWorkCapacity)
+                {
+                    partsSampleFrames[partsSampleCount] = frame;
+                    partsSamplePhases[partsSampleCount] = phase;
+                    Array.Copy(partsTicks, 0, partsSamples, partsSampleCount * partsTicks.Length, partsTicks.Length);
+                    Array.Copy(partsQueryTicks, 0, partsQuerySamples, partsSampleCount * partsQueryTicks.Length, partsQueryTicks.Length);
+                    partsSampleCount++;
+                }
+            }
+            if (partsWorkMeasured)
+            {
+                partsWorkMeasured = false;
+                Array.Clear(partsTicks, 0, partsTicks.Length);
+                Array.Clear(partsQueryTicks, 0, partsQueryTicks.Length);
             }
             cartQueryMeasured=false;
             Array.Clear(cartQueryTicks,0,cartQueryTicks.Length);
@@ -250,19 +311,48 @@ namespace DragLab.Runtime
             }
             if(cartQueryRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"cart-query-work.csv"),false,new UTF8Encoding(false))) {
                 writer.Write("frame");
-                for(int phase=0;phase<cartQueryTicks.Length;phase++)
+                int columns = (int)CartQueryWorkTiming.Phase.LooseSaleCatalogWrapper;
+                for(int phase=0;phase<columns;phase++)
                     writer.Write(","+((CartQueryWorkTiming.Phase)phase)+"Ms");
                 writer.WriteLine();
                 foreach(var row in cartQueryRows) {
                     writer.Write(row.Frame.ToString(CultureInfo.InvariantCulture));
-                    foreach(long ticks in row.Ticks) {
-                        writer.Write(',');
-                        writer.Write((ticks*1000.0/Stopwatch.Frequency).ToString("F3",CultureInfo.InvariantCulture));
-                    }
+                    WriteMilliseconds(writer, row.Ticks, 0, columns);
                     writer.WriteLine();
                 }
             }
+            WritePartsWork();
             gcAllocated.Dispose();
+        }
+
+        void WritePartsWork()
+        {
+            if (partsSampleCount == 0) return;
+            using var writer = new StreamWriter(Path.Combine(folder, "parts-frame-work.csv"), false, new UTF8Encoding(false));
+            writer.Write("frame,phase");
+            for (int phase = 0; phase < partsTicks.Length; phase++)
+                writer.Write("," + (PartsPhase)phase + "Ms");
+            for (int phase = 0; phase < partsQueryTicks.Length; phase++)
+                writer.Write("," + (CartQueryWorkTiming.Phase)phase + "Ms");
+            writer.WriteLine();
+            for (int sample = 0; sample < partsSampleCount; sample++)
+            {
+                writer.Write(partsSampleFrames[sample].ToString(CultureInfo.InvariantCulture));
+                writer.Write(",");
+                writer.Write(partsSamplePhases[sample]);
+                WriteMilliseconds(writer, partsSamples, sample * partsTicks.Length, partsTicks.Length);
+                WriteMilliseconds(writer, partsQuerySamples, sample * partsQueryTicks.Length, partsQueryTicks.Length);
+                writer.WriteLine();
+            }
+        }
+
+        static void WriteMilliseconds(StreamWriter writer, long[] ticks, int start, int count)
+        {
+            for (int i = start; i < start + count; i++)
+            {
+                writer.Write(",");
+                writer.Write((ticks[i] * 1000.0 / Stopwatch.Frequency).ToString("F3", CultureInfo.InvariantCulture));
+            }
         }
     }
 }
