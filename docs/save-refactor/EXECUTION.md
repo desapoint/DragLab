@@ -1411,3 +1411,20 @@ The Windows browser suite and all three scaled Windows replays passed 664 real-i
 These are paired traces against `57a5a0a`. Unity recorded about 495,000 fewer allocated bytes on each detail frame, with zero collections on those frames in both builds. The new counters attribute about 2.1 ms of each candidate detail frame to physical preparation and calculation combined. The remaining evaluation work needs separate attribution before choosing the next change. The large detail frame regressed despite lower measured evaluation time. Cold Garage selection and the large Inventory transition also exceeded 50 ms in this run. S06 remains open.
 
 Independent high review approved the scoped reuse after verifying the frozen build, all native interval samples and all six durable save pairs. Android and visual acceptance remain open.
+
+### Attribute the cold Parts detail stall
+
+The opt-in Windows Parts trace now separates offer evaluation, stat projection, inspection snapshot construction, warning and delta composition, and the purchase draft. Counters are nested. The evaluation includes the offer and purchase draft. The offer core includes physical preparation and calculation, changes, stats, and snapshot time.
+
+The Windows development build `diagnostic-detail-attribution-win-20261127-215319328` passed with all 2,245 project inputs unchanged. The 20-car/96-spare native replay `detail-attribution-20cars-96spares-20261127-215632919` passed 81 real-input checks with zero runtime errors and complete frame samples through all 17 interactions and their tails. The primary and backup each passed SQLite integrity, foreign keys, and paired comparison of 4,018 stable rows, durable receipts and driving settings.
+
+| Parts detail opening | Full frame | Read-set fence | Evaluation | Stat projection | Physical preparation and calculation |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First brake detail, frame 1116 | 63.496 ms | 9.677 ms | 43.334 ms | 31.740 ms | 2.080 ms |
+| Later in the same brake interaction, frame 1336 | 17.795 ms | 6.397 ms | 5.520 ms | 0.997 ms | 3.215 ms |
+| Reopened after cart edit, frame 1722 | 12.815 ms | 5.043 ms | 3.342 ms | 0.500 ms | 2.036 ms |
+| Reopened after condition change, frame 1869 | 12.735 ms | 4.962 ms | 3.420 ms | 0.494 ms | 2.066 ms |
+
+Frame 1116 includes 42.222 ms of offer evaluation and 1.040 ms of purchase-draft work. The 38.271 ms offer core includes 2.007 ms for changes and 0.190 ms for the snapshot and result. The largest measured cost is the first stat projection. The trace establishes where the cold cost occurs. It does not distinguish compilation, initialization and row projection within that call. S06 remains open.
+
+Independent high review approved this diagnostic checkpoint after verifying the exact build, all native intervals, and the primary and backup save comparisons. The complete trace has four frames above 50 ms across Garage, Inventory and brake detail.

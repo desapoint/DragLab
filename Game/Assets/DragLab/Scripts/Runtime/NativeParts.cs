@@ -1184,10 +1184,12 @@ namespace DragLab.Runtime
             try{switch(work.Phase)
             {
                 case 0:
-                    partsBrowser.Evaluate(game.Profile,work.Entry);
+                    using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.BrowserOffer))
+                        partsBrowser.Evaluate(game.Profile,work.Entry);
                     work.DisplayEntry=work.Entry;
                     if(work.Entry.Source=="New")
                     {
+                        using var draftTiming = CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.BrowserPurchaseDraft);
                         var draft=PurchaseDraft(work.Entry);
                         if(draft.Individual)
                         {

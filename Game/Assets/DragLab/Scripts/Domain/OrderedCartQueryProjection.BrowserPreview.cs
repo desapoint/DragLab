@@ -433,6 +433,7 @@ namespace DragLab.Domain.Mechanics
             BrowserPosition? position, bool includeStats, int? price, Func<CarInspection> secondary,
             CartApplyWorkingSet secondaryState = null, bool includeInspection = true)
         {
+            using var coreTiming = CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.BrowserOfferCore);
             var classification = ClassifyBrowserOffer(browser, catalog, definition, out var structural);
             if (!classification.RequiresEstimate)
                 return new BrowserOfferPreview(classification.Compatibility, classification.Reason, price: price);
@@ -493,11 +494,14 @@ namespace DragLab.Domain.Mechanics
                         matching, position, price: price);
 
                 proposed = CalculateBrowserInspection(candidate);
-                reason = string.Join("\n", structural.errors.Concat(structural.warnings).Concat(proposed.warnings
-                    .Select(warning => warning.title + ": " + warning.explanation + " " + warning.suggestion)).Distinct());
-                var prior = build.Input.CopyFittedPart(slot);
-                CaptureBrowserChanges(browser.Reference, proposed, candidate, definition, catalog, prior,
-                    actualPart, unit, matching, position, build, change);
+                using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.BrowserOfferChanges))
+                {
+                    reason = string.Join("\n", structural.errors.Concat(structural.warnings).Concat(proposed.warnings
+                        .Select(warning => warning.title + ": " + warning.explanation + " " + warning.suggestion)).Distinct());
+                    var prior = build.Input.CopyFittedPart(slot);
+                    CaptureBrowserChanges(browser.Reference, proposed, candidate, definition, catalog, prior,
+                        actualPart, unit, matching, position, build, change);
+                }
             }
             catch (Exception error)
             {
@@ -523,9 +527,13 @@ namespace DragLab.Domain.Mechanics
                 }
             }
 
-            InspectionStatPresentation stats = includeStats ? browser.CapturePartStats(proposed, category) : null;
-            return new BrowserOfferPreview(compatibility, reason, matching, position, change,
-                includeInspection ? CartInspectionSnapshot.Capture(proposed) : null, stats, price, secondaryFailure, secondaryQuote);
+            InspectionStatPresentation stats = null;
+            if (includeStats)
+                using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PhysicalStats))
+                    stats = browser.CapturePartStats(proposed, category);
+            using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PhysicalSnapshot))
+                return new BrowserOfferPreview(compatibility, reason, matching, position, change,
+                    includeInspection ? CartInspectionSnapshot.Capture(proposed) : null, stats, price, secondaryFailure, secondaryQuote);
         }
 
         static void RequireBrowserBaseFit(ICartCatalogRead catalog, BrowserBuild build, PartDefinition definition)

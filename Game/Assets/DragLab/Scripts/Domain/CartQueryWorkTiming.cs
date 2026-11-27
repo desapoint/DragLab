@@ -15,7 +15,8 @@ namespace DragLab.Domain.Mechanics
             PhysicalApplySnapshot, PhysicalBuildSnapshot, PhysicalHealthySnapshot,
             PartsMarketShelfValidation, PartsMarketReservationValidation, PartsMarketIdentityValidation,
             PartsMarketEngineValidation, PartsMarketShelfIndexed, TotalReservationCapture,
-            MarketFenceCapture, MarketFenceVerify, LooseSaleCatalogWrapper, LooseSaleRows, ListingProofStore, Count
+            MarketFenceCapture, MarketFenceVerify, LooseSaleCatalogWrapper, LooseSaleRows, ListingProofStore,
+            BrowserOffer, BrowserOfferCore, BrowserOfferChanges, BrowserPurchaseDraft, Count
         }
 
         [ThreadStatic] static long[] current;
