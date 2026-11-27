@@ -412,7 +412,7 @@ namespace DragLab.Runtime
                     if(!string.IsNullOrEmpty(unit?.element?.id)){requests.Add(new LooseSalePriceRequest(unit.element.id,true));priceKeys.Add(Tuple.Create("OwnedUnit",unit.element.id));}else prices.Add(new NativePartsPriceFact("OwnedUnit",unit?.element?.id,null));
                 if(requests.Count>0)
                 {
-                    var batch=game.CaptureNativeSalePrices(requests.ToArray(),false);
+                    var batch=game.CaptureNativeSalePrices(requests.ToArray(),trustTypedVehicleListingsProof:true);
                     if(batch.Error!=null)throw new InvalidOperationException(batch.Error.Message);
                     for(int i=0;i<priceKeys.Count;i++)prices.Add(new NativePartsPriceFact(priceKeys[i].Item1,priceKeys[i].Item2,batch[i].Price));
                 }

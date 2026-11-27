@@ -40,6 +40,7 @@ namespace DragLab.Runtime
                 if (profile != null)
                 {
                     LooseSaleCaptureMatrix(trace, profile, partIds, unitIds, fixtureLabels);
+                    LooseSaleTrustedListingProofChecks(trace, profile, partIds[0], unitIds[0]);
                     LooseSaleGuardAndResultChecks(trace, profile, partIds[0]);
                     LooseSalePurityChecks(trace, profile, partIds[1], unitIds[0]);
                     LooseSaleFreshnessCheck(trace, profile, partIds[0]);
@@ -164,6 +165,98 @@ namespace DragLab.Runtime
                 }
             }
             trace.Add("FIXTURE_CASES|reached=" + string.Join(",", fixtureLabels) + "|requests=" + requests.Length);
+        }
+
+        static void LooseSaleTrustedListingProofChecks(Trace trace, PlayerProfile profile, string partId, string unitId)
+        {
+            var policy = ValuationPolicy.Defaults();
+            long now = CartPreviewCharacterizationFixtures.FixedNowTicks;
+            var reservations = ReservedBuildContext.FromImportedResults(null);
+            var requests = new[] {
+                new LooseSalePriceRequest(partId, false), new LooseSalePriceRequest(unitId, true),
+                new LooseSalePriceRequest(partId, false), new LooseSalePriceRequest(null, false),
+                new LooseSalePriceRequest("missing-trusted-loose-sale", false)
+            };
+            LooseSalePriceBatch Capture(bool trust, bool stop = false) => Valuations.CaptureLooseSalePrices(
+                profile, policy, "wholesale", now, reservations, requests, stop, trust);
+            bool SameError(LooseSalePriceError a, LooseSalePriceError b) =>
+                a == null ? b == null : b != null && a.TypeName == b.TypeName && a.Message == b.Message && a.ParameterName == b.ParameterName;
+            bool SameBatch(LooseSalePriceBatch a, LooseSalePriceBatch b)
+            {
+                if (a == null || b == null || a.Count != b.Count || !SameError(a.Error, b.Error)) return false;
+                for (int i = 0; i < a.Count; i++) {
+                    if (a[i].Request.AssetId != b[i].Request.AssetId || a[i].Request.IsUnit != b[i].Request.IsUnit ||
+                        a[i].Price != b[i].Price || !SameError(a[i].Error, b[i].Error)) return false;
+                }
+                return true;
+            }
+
+            bool ready = L1DQueryWarmProofCatalog(profile.catalog) && VehicleListings.Validate(profile, profile.catalog) == null &&
+                VehicleListings.DirectProofMatchesForChecks(profile, profile.catalog);
+            trace.Assert(ready, "loose-sale replay prepares the existing exact dealership listing validation proof");
+            if (!ready) return;
+
+            var prepared = Capture(true);
+            trace.Assert(prepared.Error == null && prepared.Count == requests.Length && prepared[0].Price.HasValue &&
+                prepared[1].Price.HasValue && prepared[2].Price == prepared[0].Price && prepared[3].Error != null && prepared[4].Error != null,
+                "trusted batch reaches valid part/unit/duplicate and invalid request rows");
+            long hits = VehicleListings.TypedValidationProofHitsForChecks;
+            long runs = VehicleListings.TypedValidationCoreRunsForChecks;
+            var fullCall = CartQueryReferenceInvoke(() => Capture(false));
+            var cachedCall = CartQueryReferenceInvoke(() => Capture(true));
+            var full = fullCall.Value as LooseSalePriceBatch;
+            trace.Assert(fullCall.Error == null && cachedCall.Error == null && SameBatch(full, cachedCall.Value as LooseSalePriceBatch) &&
+                fullCall.JsonCalls == 0 && cachedCall.JsonCalls == 0 &&
+                VehicleListings.TypedValidationProofHitsForChecks == hits + 1 &&
+                VehicleListings.TypedValidationCoreRunsForChecks == runs + 1,
+                "only the opted-in batch reuses the proof with exact ordered prices/errors and no runtime JSON");
+            var stopped = Capture(true, true);
+            trace.Assert(stopped.Count == 4 && SameBatch(Capture(false, true), stopped),
+                "proof reuse preserves stop-on-first row error");
+
+            var listing = profile.vehicleStock.listings[0];
+            long revision = profile.revision;
+            int price = listing.price;
+            try {
+                listing.price = 0;
+                hits = VehicleListings.TypedValidationProofHitsForChecks;
+                runs = VehicleListings.TypedValidationCoreRunsForChecks;
+                var rejected = Capture(true);
+                trace.Assert(profile.revision == revision && rejected.Count == 0 && rejected.Error?.Message == "Invalid vehicle listing." &&
+                    SameBatch(Capture(false), rejected) && VehicleListings.TypedValidationProofHitsForChecks == hits &&
+                    VehicleListings.TypedValidationCoreRunsForChecks == runs + 2,
+                    "a same-revision invalid listing forces full rejection with the same error before any price row");
+            } finally {
+                listing.price = price;
+            }
+            hits = VehicleListings.TypedValidationProofHitsForChecks;
+            runs = VehicleListings.TypedValidationCoreRunsForChecks;
+            bool absent = !VehicleListings.DirectProofMatchesForChecks(profile, profile.catalog);
+            var restored = Capture(true);
+            trace.Assert(profile.revision == revision && absent && SameBatch(full, restored) &&
+                VehicleListings.TypedValidationProofHitsForChecks == hits && VehicleListings.TypedValidationCoreRunsForChecks == runs + 1 &&
+                VehicleListings.DirectProofMatchesForChecks(profile, profile.catalog),
+                "successful trusted validation restores exact pricing and publishes a fresh proof for a ready catalogue");
+            using (var cartScope = new CartQueryOperationScope(profile, trustTypedVehicleListingsProof: true))
+            {
+                var reader = cartScope.GetCatalog();
+                trace.Assert(!VehicleListingsValidationProof.TryValidate(profile, profile.catalog, out _) &&
+                    MechanicsOwnership.ValidateForQuoteTyped(profile, reader, reader, reservations, cartScope) == null &&
+                    VehicleListings.TypedValidationProofHitsForChecks == hits && VehicleListings.TypedValidationCoreRunsForChecks == runs + 2,
+                    "ordinary listing and Cart validation do not reuse an Inventory-only proof");
+            }
+            trace.Assert(SameBatch(full, Capture(true)) && VehicleListings.TypedValidationProofHitsForChecks == hits + 1 &&
+                VehicleListings.TypedValidationCoreRunsForChecks == runs + 2,
+                "the next Inventory batch uses the proof seeded by its own successful validation");
+
+            VehicleListingsValidationProof.StoreValid(profile, profile.catalog, typedValidated: false);
+            trace.Assert(VehicleListingsValidationProof.TryValidate(profile, profile.catalog, out _) &&
+                !VehicleListingsValidationProof.TryValidateTyped(profile, profile.catalog),
+                "an exact public validation proof initially needs typed promotion");
+            trace.Assert(SameBatch(full, Capture(true)) &&
+                VehicleListingsValidationProof.TryValidate(profile, profile.catalog, out _) &&
+                VehicleListingsValidationProof.TryValidateTyped(profile, profile.catalog),
+                "Inventory promotes an existing public proof for all its intended readers");
         }
 
         static LooseSaleExpected LooseSaleEvaluate(Func<string, bool, int> frozen, LooseSalePriceRequest request)

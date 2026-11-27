@@ -173,15 +173,17 @@ namespace DragLab.Domain.Mechanics
         }
         internal static LooseSalePriceBatch CaptureLooseSalePrices(PlayerProfile profile,
             ValuationPolicy policy, string buyerId, long nowUtcTicks, ReservedBuildContext reservations,
-            LooseSalePriceRequest[] requests, bool stopOnFirstPriceError)
+            LooseSalePriceRequest[] requests, bool stopOnFirstPriceError, bool trustTypedVehicleListingsProof = false)
         {
             if (requests == null) throw new ArgumentNullException(nameof(requests));
             if (reservations == null) throw new ArgumentNullException(nameof(reservations));
             var ownedRequests = (LooseSalePriceRequest[])requests.Clone();
-            using (var scope = new CartQueryOperationScope(profile))
+            using (var scope = new CartQueryOperationScope(profile,
+                trustTypedVehicleListingsProof: trustTypedVehicleListingsProof,
+                publishTypedVehicleListingsProof: trustTypedVehicleListingsProof))
             {
                 var catalog = scope.GetCatalog();
-                var view = CreateQuerySalePriceView(profile, policy, buyerId, nowUtcTicks, catalog, catalog, reservations);
+                var view = CreateQuerySalePriceView(profile, policy, buyerId, nowUtcTicks, catalog, catalog, reservations, scope);
                 try { view.EnsureValidated(); }
                 catch (Exception error) { return new LooseSalePriceBatch(CapturePriceError(error), null); }
 

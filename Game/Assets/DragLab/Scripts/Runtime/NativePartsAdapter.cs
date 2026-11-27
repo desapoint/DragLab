@@ -54,9 +54,10 @@ namespace DragLab.Runtime
         internal CartQueryFeeResult QueryCartFeeForDisplay(string carId, CartQueryInput input, out int?[] purchasePrices)
             => OrderedCartQueryProjection.EvaluateFeeForDisplay(profile, carId, input, out purchasePrices);
 
-        internal LooseSalePriceBatch CaptureNativeSalePrices(LooseSalePriceRequest[] requests, bool stopOnFirstPriceError = false)
+        internal LooseSalePriceBatch CaptureNativeSalePrices(LooseSalePriceRequest[] requests,
+            bool stopOnFirstPriceError = false, bool trustTypedVehicleListingsProof = false)
             => Valuations.CaptureLooseSalePrices(profile, PricingPolicy, "wholesale", RuntimeEntropy.UtcNow.Ticks,
-                CartReservationsForQuery(profile), requests, stopOnFirstPriceError);
+                CartReservationsForQuery(profile), requests, stopOnFirstPriceError, trustTypedVehicleListingsProof);
 
         internal void PrepareNativeCart(){if(Build!=null)EnsureCartOwner();}
         internal void RemoveNativeCartLine(PartCartLine line){if(BlockForManualRefill())return;if(line.preparedBlock&&line.preparationOwner!=null)cart.RemoveAll(l=>l.preparationOwner==line.preparationOwner);else cart.Remove(line);CartChanged();}

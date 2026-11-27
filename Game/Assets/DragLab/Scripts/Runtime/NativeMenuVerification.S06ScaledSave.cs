@@ -216,6 +216,10 @@ namespace DragLab.Runtime
                 "Real Build navigation publishes a ready Shop browser for the 20/5/1-car and spare workload.");
 
             var inventoryPhase = BeginScaledSavePhase("inventory-transition");
+            long listingRunsBefore = VehicleListings.TypedValidationCoreRunsForChecks;
+            long listingProofsBefore = VehicleListings.TypedValidationProofHitsForChecks;
+            double priceWorkBefore = shell.PartPriceFactoryMilliseconds;
+            int priceCallsBefore = shell.PartPriceFactoryCallCount;
             yield return Click(input, "partsSource:Inventory");
             yield return Click(input, "partsTab4");
             yield return WaitParts();
@@ -229,6 +233,10 @@ namespace DragLab.Runtime
                 .SequenceEqual(shell.PartBrowser.Entries.Where(entry => entry.Part?.location == PartLocation.Inventory)
                     .Select(entry => entry.AssetId).OrderBy(id => id, StringComparer.Ordinal)),
                 "Native Inventory browser contains the exact archived spare identities.");
+            report.AppendLine("SCALED_INVENTORY_PRICES calls=" + (shell.PartPriceFactoryCallCount - priceCallsBefore).ToString(CultureInfo.InvariantCulture) +
+                " captureMs=" + (shell.PartPriceFactoryMilliseconds - priceWorkBefore).ToString("F3", CultureInfo.InvariantCulture) +
+                " listingCoreRuns=" + (VehicleListings.TypedValidationCoreRunsForChecks - listingRunsBefore).ToString(CultureInfo.InvariantCulture) +
+                " listingProofHits=" + (VehicleListings.TypedValidationProofHitsForChecks - listingProofsBefore).ToString(CultureInfo.InvariantCulture));
 
             var installedPhase = BeginScaledSavePhase("installed-transition");
             yield return Click(input, "partsSource:Installed");

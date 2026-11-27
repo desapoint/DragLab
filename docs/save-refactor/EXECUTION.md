@@ -1209,3 +1209,25 @@ The same Windows assembly passed 97 fresh-profile native lifecycle checks with z
 Peak attributed native Garage work fell from 200.817 to 40.734 ms in the oil phases, from 186.035 to 40.884 ms in the coolant phases, and from 148.170 to 13.598 ms when returning to native from F8. All 135 phase tails and 18 terminal frames were retained. The second replay also waits for the class result on F8 return, and the sample counts and overall frame cadence differ between runs. Frame comparisons are descriptive. The fine-grained Garage sidecar omits roster-only updates because those frames have neither a full grid nor a detail build. The main frame trace carries their aggregate Garage time.
 
 All nine workloads still miss the inclusive 50 ms budget. Across 16,639 interaction frames, 121 exceeded the limit, including 53 Inventory and 23 F8 Build frames. The remaining phase work and ordinary save-path conversion stay open. Independent `gpt-6.2-sol` high review approved the scoped Garage update and verified the source hashes, replay timelines and SQLite outcomes.
+
+### Reuse dealership validation during Inventory pricing
+
+Inventory rebuilds its sale-price inputs as it prepares the list and checks current actions. Every populated batch previously ran full dealership validation. A fresh 20-car, 96-spare replay measured 28 full listing validations in 28 batch captures, with no reusable validations and 1,192.094 ms of cumulative capture work.
+
+The Inventory price batch now binds its exact catalogue within the scoped operation and can reuse a successful dealership validation for that owner. The first successful typed validation can capture the listing data and ordered ownership identities against the ready catalogue. A subsequent batch checks those exact inputs before reusing it. Each batch runs the remaining whole-owner checks and computes its requested prices from current data. An existing public validation keeps its audience when Inventory promotes it for typed use. Validations created solely by Inventory are private to that route.
+
+Frozen Windows build `diagnostic-invproof4-win-20261127-043509636` exited 0 on 2,245 matching inputs. Source manifest SHA-256 is `2269AA78F13D4367FADA4820EB1BFF8FAB46C58E71291F5BFAB2A23A33F59B81` and Windows assembly SHA-256 is `40F1B9693AF8EC0D8BFC7F7BC37D545A4CFE7B285AF75ABD9363749EA2A555F4`.
+
+The exact-source Editor run `diagnostic-invproof4-ed-20261127-044016747` passed all 301 assertions with the identical manifest. It covers ordered price and error parity, same-revision rejection and restoration, proof publication from valid data, isolation from Cart, and promotion of an existing public validation. Independent `gpt-6.2-sol` high review approved this checkpoint after checking both frozen runs, the complete Windows replays, and the recovered database contents.
+
+The exact Windows replay in `reports/player-fixtures/s06-scaled-20261127-043621885` passed 594 interaction checks with zero runtime errors across nine cases. The six populated cases each ran one full listing validation and recorded 155 proof hits in total. The three empty Inventories made zero listing-validation calls. All 135 phase intervals kept their seven-frame tails and the nine replays kept two terminal frames each. Read-only checks of each SQLite primary and backup verified integrity, ownership, installed slots, full parts and member data and three typed refill receipts for the exact selected car. Driving files matched their archived copies.
+
+| Inventory timing | Scoped refill baseline | Current Inventory build |
+| --- | ---: | ---: |
+| Captured frames | 721 | 745 |
+| P95 | 54.540 ms | 36.239 ms |
+| P99 | 67.296 ms | 52.763 ms |
+| Peak | 76.362 ms | 90.556 ms |
+| Frames above 50 ms | 53 | 9 |
+
+In the largest workload, 28 batch captures took 798.398 ms in total, with one full listing validation and 27 hits. The earlier telemetry build for the same workload measured 1,192.094 ms across 28 batches with zero hits. The cumulative factory span includes request construction, validation and row valuation. The first-visit peak remains and the trace has no separate timing for certificate creation. Across all phases the current replay captured 84 interaction frames above 50 ms, plus nine startup frames above the limit. S06 remains open.

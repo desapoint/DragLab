@@ -1071,6 +1071,7 @@ namespace DragLab.Domain.Mechanics
     {
         readonly bool includeReadProvenance;
         readonly bool trustTypedVehicleListingsProof;
+        internal bool PublishTypedVehicleListingsProof { get; }
         PlayerProfile owner;
         MechanicalCatalog catalogSource;
         ICartCatalogRead catalog;
@@ -1095,7 +1096,7 @@ namespace DragLab.Domain.Mechanics
         }
 
         internal CartQueryOperationScope(PlayerProfile owner, bool includeReadProvenance = true,
-            bool trustTypedVehicleListingsProof = false)
+            bool trustTypedVehicleListingsProof = false, bool publishTypedVehicleListingsProof = false)
         {
 #if UNITY_EDITOR
             System.Threading.Interlocked.Increment(ref scopesOpenedForChecks);
@@ -1103,6 +1104,7 @@ namespace DragLab.Domain.Mechanics
             this.owner = owner;
             this.includeReadProvenance = includeReadProvenance;
             this.trustTypedVehicleListingsProof = trustTypedVehicleListingsProof;
+            PublishTypedVehicleListingsProof = publishTypedVehicleListingsProof;
         }
 
         internal CartQueryProvenanceFence CreateFence() => new CartQueryProvenanceFence(includeReadProvenance);
@@ -1137,6 +1139,9 @@ namespace DragLab.Domain.Mechanics
             if (disposed || !trustTypedVehicleListingsProof || owner == null || !ReferenceEquals(candidate, owner) || deferredCatalog == null ||
                 !ReferenceEquals(explicitReader, deferredCatalog) || !ReferenceEquals(profileReader, deferredCatalog))
                 return false;
+            // Inventory validates listings before its first catalogue read. Bind
+            // the reader after the authority checks, without opening its lookup.
+            if (catalog == null && owner.catalog != null) ResolveCatalog();
             var captured = catalogSource;
             if (captured == null || !ReferenceEquals(owner.catalog,captured) ||
                 !ReferenceEquals(candidate.catalog,captured)) return false;

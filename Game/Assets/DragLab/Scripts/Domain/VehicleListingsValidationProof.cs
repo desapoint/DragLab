@@ -18,13 +18,14 @@ namespace DragLab.Domain.Mechanics
             internal readonly MechanicalCatalog catalog;
             internal readonly MarketCatalogLayout.ReadyContentToken authored;
             internal readonly bool firstPurchasePending;
+            internal readonly bool InventoryOnly;
             internal readonly int version,seed,generation,purchases,completedRuns,knowledgeRevision;
             internal readonly VehicleOffer[] listings;
             internal readonly string[] ownedPartIds;
             readonly PartCategory[] engineSlots;
 
             internal Certificate(PlayerProfile profile,MechanicalCatalog source,MarketCatalogLayout.ReadyContentToken token,
-                VehicleOffer[] offers,string[] partIds,bool typedValidated)
+                VehicleOffer[] offers,string[] partIds,bool typedValidated,bool inventoryOnly)
             {
                 catalog=source;authored=token;firstPurchasePending=profile.firstPurchasePending;
                 var stock=profile.vehicleStock;version=stock.version;seed=stock.seed;generation=stock.generation;
@@ -32,6 +33,7 @@ namespace DragLab.Domain.Mechanics
                 listings=offers;ownedPartIds=partIds;
                 engineSlots = (PartCategory[])MechanicalCatalog.EngineSlots.Clone();
                 typedEligible = typedValidated ? 1 : 0;
+                InventoryOnly = inventoryOnly;
             }
 
             internal bool TypedEligible=>Volatile.Read(ref typedEligible)!=0;
@@ -82,17 +84,17 @@ namespace DragLab.Domain.Mechanics
         }
 
         internal static bool TryValidate(PlayerProfile profile,MechanicalCatalog catalog,out string result)
-            =>TryValidateExact(profile,catalog,false,out result);
+            =>TryValidateExact(profile,catalog,false,false,out result);
 
-        internal static bool TryValidateTyped(PlayerProfile profile,MechanicalCatalog catalog)
-            =>TryValidateExact(profile,catalog,true,out _);
+        internal static bool TryValidateTyped(PlayerProfile profile,MechanicalCatalog catalog,bool includeInventoryProof=false)
+            =>TryValidateExact(profile,catalog,true,includeInventoryProof,out _);
 
-        static bool TryValidateExact(PlayerProfile profile,MechanicalCatalog catalog,bool typed,out string result)
+        static bool TryValidateExact(PlayerProfile profile,MechanicalCatalog catalog,bool typed,bool includeInventoryProof,out string result)
         {
             result=null;
             if(profile==null||!buckets.TryGetValue(profile,out var bucket))return false;
             var certificate=Volatile.Read(ref bucket.current);
-            if(certificate==null||typed&&!certificate.TypedEligible)return false;
+            if(certificate==null||(typed&&!certificate.TypedEligible)||(certificate.InventoryOnly&&!includeInventoryProof))return false;
             if(!certificate.Matches(profile,catalog))
             {
                 Interlocked.CompareExchange(ref bucket.current,null,certificate);
@@ -111,17 +113,18 @@ namespace DragLab.Domain.Mechanics
 #endif
         }
 
-        internal static void StoreValidTyped(PlayerProfile profile,MechanicalCatalog catalog)
+        internal static bool StoreValidTyped(PlayerProfile profile,MechanicalCatalog catalog)
         {
             // After typed validation succeeds, mark only an already captured exact
             // certificate. Every subsequent hit compares the current source again.
-            if(profile==null||catalog==null||!buckets.TryGetValue(profile,out var bucket))return;
+            if(profile==null||catalog==null||!buckets.TryGetValue(profile,out var bucket))return false;
             var certificate=Volatile.Read(ref bucket.current);
-            if(certificate!=null&&!certificate.TypedEligible&&certificate.Matches(profile,catalog))
-                certificate.MarkTypedEligible();
+            if(certificate==null||certificate.TypedEligible||!certificate.Matches(profile,catalog))return false;
+            certificate.MarkTypedEligible();
+            return true;
         }
 
-        internal static void StoreValid(PlayerProfile profile,MechanicalCatalog catalog,bool typedValidated)
+        internal static void StoreValid(PlayerProfile profile,MechanicalCatalog catalog,bool typedValidated,bool inventoryOnly=false)
         {
             if(profile==null||catalog==null)return;
             try
@@ -132,7 +135,7 @@ namespace DragLab.Domain.Mechanics
                 for(int i=0;i<listings.Length;i++)if(!TryCopyOffer(stock.listings[i],out listings[i]))return;
                 var partIds=new string[profile.parts.Count];
                 for(int i=0;i<partIds.Length;i++){var part=profile.parts[i];if(part==null)return;partIds[i]=part.instanceId;}
-                var certificate=new Certificate(profile,catalog,token,listings,partIds,typedValidated);
+                var certificate=new Certificate(profile,catalog,token,listings,partIds,typedValidated,inventoryOnly);
                 if(!certificate.Matches(profile,catalog))return;
                 var bucket=buckets.GetValue(profile,_=>new Bucket());Volatile.Write(ref bucket.current,certificate);
                 if(!certificate.Matches(profile,catalog))Interlocked.CompareExchange(ref bucket.current,null,certificate);

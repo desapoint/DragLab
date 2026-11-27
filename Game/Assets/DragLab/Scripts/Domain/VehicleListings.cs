@@ -115,10 +115,14 @@ namespace DragLab.Domain.Mechanics {
      using var measure=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.VehicleListings);
      if(trustedScope==null||!trustedScope.TryGetTrustedVehicleListingsSource(p,explicitCatalog,profileCatalog,out var source))
          return ValidateForQuery(p,explicitCatalog);
-     if(VehicleListingsValidationProof.TryValidateTyped(p,source))return null;
+     if (VehicleListingsValidationProof.TryValidateTyped(p, source, trustedScope.PublishTypedVehicleListingsProof)) return null;
      VehicleListingsValidationProof.RecordTypedCoreRun();
      string result=ValidateReadOnly(p, explicitCatalog);
-     if(result==null)VehicleListingsValidationProof.StoreValidTyped(p,source);
+     if (result == null && !VehicleListingsValidationProof.StoreValidTyped(p, source) &&
+         trustedScope.PublishTypedVehicleListingsProof &&
+         trustedScope.TryGetTrustedVehicleListingsSource(p, explicitCatalog, profileCatalog, out var current) &&
+         ReferenceEquals(source, current))
+         VehicleListingsValidationProof.StoreValid(p, source, typedValidated: true, inventoryOnly: true);
      return result;
  }
  static string ValidateCore(PlayerProfile p,ICartCatalogRead explicitCatalog,
