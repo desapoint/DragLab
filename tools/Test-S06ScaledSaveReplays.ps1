@@ -32,7 +32,9 @@ $requiredPhases = @(
     'scaled-save/coolant-refill', 'scaled-save/build-navigation', 'scaled-save/inventory-transition',
     'scaled-save/installed-transition', 'scaled-save/shop-return', 'scaled-save/brake-add-install',
     'scaled-save/cart-open-ready', 'scaled-save/cart-warm-reopen', 'scaled-save/cart-return',
-    'scaled-save/garage-return', 'scaled-save/oil-finish-fill', 'scaled-save/owned-return-after-refill'
+    'scaled-save/cart-return-after-edit', 'scaled-save/cart-return-after-condition-change',
+    'scaled-save/garage-return', 'scaled-save/oil-finish-fill',
+    'scaled-save/owned-return-after-refill'
 )
 $utf8 = [Text.UTF8Encoding]::new($false)
 

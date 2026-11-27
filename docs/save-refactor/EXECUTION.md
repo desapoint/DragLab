@@ -1260,3 +1260,16 @@ The frozen Windows build `diagnostic-native-parts-attribution-schema-win-2026112
 Across the largest Inventory interval, 30 price captures accumulated 679.324 ms of batch time, including 646.770 ms validation and 30.746 ms calculating the sale rows. The first validation ran the dealership core for 29.892 ms and stored its proof in 13.039 ms. The later 29 dealership validations reused that proof. These scopes are inclusive. Purchase callbacks can also run outside the Parts refresh, so their cost is reported separately from the native Parts total. The traces attribute observed stalls without claiming a performance improvement or changing normal save behavior.
 
 The next production checkpoint targets returning from an unchanged Cart. Keep only an already accepted part detail while the Cart is open, revalidate its complete typed inputs before activating it again, and keep the existing rebuild on changes. The first Inventory batch still needs a separate review of what the repeated whole-owner validation covers before any reuse is safe.
+
+### Reuse the exact native detail when returning from Cart
+
+Opening Cart now suspends an accepted part detail on the same UI stack. It releases list cards and disables the hidden detail's mutations. Back checks the saved panel geometry, then the existing idle context and full typed read set while the detail is still hidden. Matching inputs reuse the same detail and browser. Navigation away, changed inputs or a failed check hide the old detail and use normal preparation. The same action fences run when the restored UI is used. No save operation or new profile snapshot is involved.
+
+The Windows development package `diagnostic-part-detail-cart-fenced-win-20261127-112956700` built with 2,245 matching inputs. Isolated real-input captures use `reports/player-fixtures/part-detail-cart-fenced-*-20261127-113042031`. Small, medium and large saves passed 243 checks with zero runtime errors. All 51 reported intervals retained seven tail frames and two terminal frames per replay. The expanded replay checks two unchanged Cart returns, a same-revision install-destination edit, and an in-place condition change that leaves the idle context unchanged. Both stale controls require the old panel to stay hidden and one new detail to publish.
+
+| Large fixture | Previous peak | New peak | Browser advancement before → after |
+| --- | ---: | ---: | ---: |
+| Warm Cart reopen | 57.365 ms | 21.538 ms | 261.519 → 0 ms |
+| Cart Back | 44.946 ms | 21.522 ms | 256.322 → 0 ms |
+
+The new return path still checks the full typed inputs. Its maximum recorded read-set check was 5.122 ms in the warm reopen and 4.654 ms in Cart Back. The deliberately stale edit still ran the full rebuild, with a 56.802 ms peak in the large replay. These paired captures establish the unchanged-Cart improvement. The S06 performance gate remains open, with cold Inventory valuation and browser rebuilds after cart changes still measured.

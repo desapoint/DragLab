@@ -277,9 +277,17 @@ namespace DragLab.Runtime
                 ScaledCartReviewButton() != null,
                 "Nonempty brake set is ready to review from its real part detail.");
 
+            var savedDetail = shell.Root.Q("partsDetail");
+            var savedPurchase = savedDetail.Q<Button>("partAdd");
+            int detailBuilds = shell.PartBrowserBuildCount;
+            int detailQueries = shell.PartQueryApplyCount;
+            long cartReturnRevision = profile.revision;
+            long cartReturnCommit = profile.storageCommit;
+            var unchangedCart = CartRowsSnapshot.Capture(game.CartLines);
             var cartPhase = BeginScaledSavePhase("cart-open-ready");
             yield return Click(input, ScaledCartReviewButton());
             Check(shell.CartPageOpen, "Clicking the hit-tested Review cart button opens the native Cart.");
+            Check(!savedPurchase.enabledInHierarchy, "The suspended detail purchase is disabled while Cart is visible.");
             yield return WaitForScaledCartPreview(brakeDefinitionId, brakeQuote);
             yield return FinishScaledSavePhase(cartPhase, () => shell.CartPageOpen && game.CartCount == 1 &&
                 shell.Root.Q("cartPreviewPending") == null && shell.Root.Q<NativeDynoPlot>("cartDyno") != null &&
@@ -292,6 +300,10 @@ namespace DragLab.Runtime
             yield return Click(input, "cartBack");
             RequireScaled(!shell.CartPageOpen && game.CartCount == 1, "Cart Back returns to the same shop detail without clearing its staged line.");
             yield return WaitPartDetail("new:" + brakeDefinitionId);
+            Check(ReferenceEquals(savedDetail, shell.Root.Q("partsDetail")) && savedPurchase.enabledInHierarchy &&
+                shell.PartBrowserBuildCount == detailBuilds && shell.PartQueryApplyCount == detailQueries &&
+                profile.revision == cartReturnRevision && profile.storageCommit == cartReturnCommit && unchangedCart.MatchesRows(game.CartLines),
+                "Returning through an unchanged Cart reuses the exact detail and keeps the save and cart intact.");
             yield return WaitPurchaseState(() => ScaledCartReviewButton() != null, "Refreshed detail exposes the hit-testable Review cart action.");
             yield return Click(input, ScaledCartReviewButton());
             Check(shell.CartPageOpen, "Clicking Review cart again reopens the native Cart.");
@@ -308,9 +320,58 @@ namespace DragLab.Runtime
             var buildReturn = BeginScaledSavePhase("cart-return");
             yield return Click(input, "cartBack");
             yield return WaitPartDetail("new:" + brakeDefinitionId);
+            Check(ReferenceEquals(savedDetail, shell.Root.Q("partsDetail")) && shell.PartBrowserBuildCount == detailBuilds &&
+                shell.PartQueryApplyCount == detailQueries,
+                "A further unchanged Cart return still reuses the accepted detail and browser.");
             yield return FinishScaledSavePhase(buildReturn, () => shell.Visible && game.ScreenName == "Parts" &&
                 !shell.CartPageOpen && game.CartCount == 1 && shell.PartBrowserDetailCurrent,
                 "Cart Back restores the same native part detail and staged purchase.");
+
+            var changedReturn = BeginScaledSavePhase("cart-return-after-edit");
+            yield return Click(input, ScaledCartReviewButton());
+            Check(shell.CartPageOpen, "The real Review cart action reopens Cart for the stale detail control.");
+            var existingLine = game.CartLines.Single();
+            var fluids = profile.SelectedCar.fluids;
+            double previousOilCondition = fluids.oilCondition;
+            try
+            {
+                // Change an ordered cart input without changing either save version.
+                existingLine.install = false;
+                Check(profile.revision == cartReturnRevision && profile.storageCommit == cartReturnCommit &&
+                    !unchangedCart.MatchesRows(game.CartLines), "The stale-cart control changes the plan at the same save revision.");
+                yield return Click(input, "cartBack");
+                Check(savedDetail.ClassListContains("hidden") && !savedPurchase.enabledInHierarchy,
+                    "A failed restore keeps the retired detail and purchase hidden while replacement data is prepared.");
+                yield return WaitPartDetail("new:" + brakeDefinitionId);
+                Check(!ReferenceEquals(savedDetail, shell.Root.Q("partsDetail")) && savedDetail.panel == null &&
+                    shell.PartBrowserBuildCount == detailBuilds + 1 &&
+                    shell.Root.Q<Label>("partQueued").text.Contains("Keep in") && !existingLine.install,
+                    "A same-revision cart edit discards the retired detail and publishes the changed destination after one rebuild.");
+                yield return FinishScaledSavePhase(changedReturn, () => shell.PartBrowserDetailCurrent && !shell.CartPageOpen,
+                    "A new accepted detail is ready after the cart edit.");
+
+                var conditionReturn = BeginScaledSavePhase("cart-return-after-condition-change");
+                var detailBeforeCondition = shell.Root.Q("partsDetail");
+                yield return Click(input, ScaledCartReviewButton());
+                Check(shell.CartPageOpen, "Review cart reopens the Cart for the full typed freshness check.");
+                // Preserve the references, counts, cart rows and save stamps used by the idle check.
+                fluids.oilCondition = previousOilCondition == .5 ? .4 : .5;
+                Check(profile.revision == cartReturnRevision && profile.storageCommit == cartReturnCommit &&
+                    ReferenceEquals(profile.SelectedCar.fluids, fluids), "The freshness control changes only the live condition value.");
+                yield return Click(input, "cartBack");
+                Check(detailBeforeCondition.ClassListContains("hidden"), "The full typed check rejects stale condition data before revealing the page.");
+                yield return WaitPartDetail("new:" + brakeDefinitionId);
+                Check(!ReferenceEquals(detailBeforeCondition, shell.Root.Q("partsDetail")) &&
+                    shell.PartBrowserBuildCount == detailBuilds + 2,
+                    "Same-revision condition changes force one fresh detail even with identical owner and cart references.");
+                yield return FinishScaledSavePhase(conditionReturn, () => shell.PartBrowserDetailCurrent && !shell.CartPageOpen,
+                    "The detail is ready again after the typed condition check.");
+            }
+            finally
+            {
+                existingLine.install = true;
+                fluids.oilCondition = previousOilCondition;
+            }
 
             var garageReturn = BeginScaledSavePhase("garage-return");
             yield return Click(input, "navGarage");
@@ -363,7 +424,7 @@ namespace DragLab.Runtime
             // Let the final phase remain active for two more probe samples before the runner exits.
             yield return null;
             yield return null;
-            RequireScaled(scaledSavePhaseCount == 15, "All 15 named native interaction phases published timeline bounds.");
+            RequireScaled(scaledSavePhaseCount == 17, "All 17 named native interaction phases published timeline bounds.");
             report.AppendLine("SCALED_REPLAY_COMPLETE workload=" + workload + " phaseCount=" + scaledSavePhaseCount.ToString(CultureInfo.InvariantCulture) +
                 " finalFrame=" + Time.frameCount.ToString(CultureInfo.InvariantCulture));
         }

@@ -97,7 +97,9 @@ namespace DragLab.Runtime
         void OpenNativeCart()
         {
             using var cartTiming = FramePacingProbe.Measure(FramePacingProbe.NativeCartSlot);
-            if(ModalOpen)CloseDialog();game.PrepareNativeCart();SetCartPageOwner(game.Profile.SelectedCar?.instanceId);cartPageOpen=true;RefreshNativeCart("Parts");partsPage.AddToClassList("hidden");
+            if(ModalOpen)CloseDialog();game.PrepareNativeCart();SetCartPageOwner(game.Profile.SelectedCar?.instanceId);cartPageOpen=true;
+            RefreshParts("Parts");
+            RefreshNativeCart("Parts");
         }
         void BackFromNativeCart()
         {

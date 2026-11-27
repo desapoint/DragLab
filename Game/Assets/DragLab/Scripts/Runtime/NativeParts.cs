@@ -65,6 +65,10 @@ namespace DragLab.Runtime
         long partWindowLayoutAttachStarted;
         int partPublishedPresentationGeneration=-1;
         bool partActionsEnabled,partDetailActionsReady,partWindowLayoutHoldRequested,partWindowLayoutBlockedByModal;
+        bool partDetailSuspendedForCart;
+        Vector2Int partDetailCartPanelSize;
+        Rect partDetailCartSafeArea;
+        float partDetailCartScale;
         const int MaxPartWindowLayoutValidationAttempts=4;
         Action partDetailPurchaseAction;
         PartDetailWork partDetailWork;
@@ -137,7 +141,8 @@ namespace DragLab.Runtime
         internal int PartBrowserDetailDataGeneration=>partDetailDataGeneration;
         internal int PartBrowserDetailPresentationGeneration=>partDetailPresentationGeneration;
         internal int PartBrowserDetailPhase=>partDetailWork?.Phase??-1;
-        internal bool PartBrowserDetailCurrent=>partsDetailId!=null&&partDetailActionsReady&&partDetailDataGeneration==partDataGeneration&&partDetailPresentationGeneration==partPresentationGeneration&&acceptedPartFacts!=null;
+        bool CurrentPartDetailData=>partsDetailId!=null&&partDetailActionsReady&&partDetailDataGeneration==partDataGeneration&&partDetailPresentationGeneration==partPresentationGeneration&&acceptedPartFacts!=null;
+        internal bool PartBrowserDetailCurrent=>!cartPageOpen&&CurrentPartDetailData;
         internal bool PartBrowserActionsEnabled=>partActionsEnabled;
         internal bool PartBrowserStepHeld=>partStepHeld;
         internal string PartBrowserPreparationState=>partBuildFailed?"Failed":partDetailWork!=null?"Detail:"+partDetailWork.Phase:activePartBuild!=null&&!activePartBuild.Complete&&!activePartBuild.Failed?activePartBuild.State.ToString():PartComparisonPending?"Query":partWindowAwaitingLayout!=null?"WindowLayout":partWindowLayoutBlockedByModal?"WindowPaused":(partWindowBuild!=null&&!partWindowBuild.Complete||partWindowLayoutFallback!=null)?"Window":partsBrowser!=null?"Ready":"Idle";
@@ -282,10 +287,20 @@ namespace DragLab.Runtime
         }
         void RefreshParts(string route)
         {
-            partsPage.EnableInClassList("hidden",route!="Parts"||cartPageOpen||enginePageOpen);
-            if(route!="Parts"||cartPageOpen||enginePageOpen){CancelPartBrowserPreparation();ReleasePartCards();return;}
+            if (route != "Parts" || cartPageOpen || enginePageOpen)
+            {
+                partsPage.AddToClassList("hidden");
+                if (route == "Parts" && cartPageOpen && !enginePageOpen && SuspendPartDetailForCart())
+                    return;
+                CancelPartBrowserPreparation();
+                ReleasePartCards();
+                return;
+            }
+            game.PrepareNativeCart();
+            RestorePartDetailFromCart();
+            partsPage.RemoveFromClassList("hidden");
             if (partsDetailId == null && partsScroll.ClassListContains("hidden")) RestorePartList();
-            var p=game.Profile;game.PrepareNativeCart();var car=p.SelectedCar;
+            var p=game.Profile;var car=p.SelectedCar;
             root.Q<Label>("partsCarName").text=car==null?"No car":VehicleCollection.DisplayName(p.catalog,car);
             partsCart.Q<Label>().text="Cart · "+game.CartCount;partsCart.SetEnabled(car!=null);
             if(partsStateKey!=game.PartsPage)partsSearch.SetValueWithoutNotify(PartsQuery.Search);
@@ -295,6 +310,53 @@ namespace DragLab.Runtime
 
             RefreshBoundedParts(p);
             partsReference.text=(partsPlanned?"Planned build":"Current build")+(partCurrentPlanError==null?"":" · "+partCurrentPlanError);
+        }
+
+        Vector2Int PartDetailPanelSize() => panel.targetTexture == null
+            ? new Vector2Int(Screen.width, Screen.height)
+            : new Vector2Int(panel.targetTexture.width, panel.targetTexture.height);
+
+        bool SuspendPartDetailForCart()
+        {
+            if (!CurrentPartDetailData || activePartBuild?.Complete != true || partDetailWork != null)
+                return false;
+            if (partDetailSuspendedForCart) return true;
+            partDetailSuspendedForCart = true;
+            partDetailCartPanelSize = PartDetailPanelSize();
+            partDetailCartSafeArea = Screen.safeArea;
+            partDetailCartScale = panel.scale;
+            SetPartDetailMutationsEnabled(false);
+            CancelPartQueryAndWindow();
+            SetPartCardsEnabled(false);
+            ReleasePartCards();
+            partLastWindowAccepted = false;
+            return true;
+        }
+
+        void RestorePartDetailFromCart()
+        {
+            if (!partDetailSuspendedForCart) return;
+            partDetailSuspendedForCart = false;
+            string reason = "Parts context changed while Cart was open.";
+            // Check the live sources while the old detail is still hidden.
+            if (partDetailCartPanelSize == PartDetailPanelSize() && partDetailCartSafeArea == Screen.safeArea &&
+                partDetailCartScale == panel.scale && PartBrowserDetailCurrent &&
+                partIdleSnapshot?.Matches(game, game.PartsPage, partsPlanned) == true &&
+                TryFreshPartFence(out _, out reason))
+            {
+                SetPartDetailMutationsEnabled(true);
+                return;
+            }
+            InvalidateAcceptedPartData(reason);
+            HideOutdatedCartDetail();
+        }
+
+        void HideOutdatedCartDetail()
+        {
+            partsDetail.AddToClassList("hidden");
+            partsScroll.RemoveFromClassList("hidden");
+            ShowPartsBrowsing(true);
+            ShowPartsPending("Preparing parts…");
         }
 
         void RefreshLegacyParts(PlayerProfile p)
@@ -590,6 +652,11 @@ namespace DragLab.Runtime
 
         void CancelPartBrowserPreparation()
         {
+            if (partDetailSuspendedForCart)
+            {
+                partDetailSuspendedForCart = false;
+                HideOutdatedCartDetail();
+            }
             if(partDetailWork!=null)CancelPartDetailWork();
             bool hadData=activePartBuild!=null||acceptedPartFacts!=null||partQueryBuild!=null||partWindowBuild!=null;
             if(hadData)partDataGeneration++;
