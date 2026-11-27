@@ -156,8 +156,19 @@ namespace DragLab.Runtime
                     : legacy.Entries.FirstOrDefault(offer => offer.Part != null);
                 if (legacyOffer == null) { trace.Add("OPEN|legacy authored shop offer unavailable|" + definitionId); continue; }
                 legacy.Evaluate(legacyOffer);
-                var typedOffer = OrderedCartQueryProjection.EvaluateBrowserOffer(typedOwner, browser,
-                    legacyOffer.Definition.id, legacyOffer.AssetId, false, null, true);
+                var previousOperations = CartQueryOperationScope.OperationsForChecks;
+                var detailOperations = new List<CartQueryCheckOperation>();
+                OrderedCartQueryProjection.BrowserOfferPreview typedOffer;
+                try
+                {
+                    CartQueryOperationScope.OperationsForChecks = detailOperations;
+                    typedOffer = OrderedCartQueryProjection.EvaluateBrowserOffer(typedOwner, browser,
+                        legacyOffer.Definition.id, legacyOffer.AssetId, false, null, true);
+                }
+                finally { CartQueryOperationScope.OperationsForChecks = previousOperations; }
+                TypedBrowserCheck(trace, typedOffer.Stats != null
+                    && detailOperations.SequenceEqual(new[] { CartQueryCheckOperation.PhysicalCalculation }),
+                    "Detailed offer calculates only the proposed inspection / " + page + "/" + planned);
                 TypedBrowserCheck(trace, typedOffer.Compatibility == legacyOffer.Compatibility && typedOffer.Reason == legacyOffer.Reason &&
                     typedOffer.RequiresMatchingSet == legacyOffer.RequiresMatchingSet && Canonical(typedOffer.Change) == Canonical(legacyOffer.Change),
                     "Offer fit, warning and seven deltas parity / " + (planned ? "Planned" : "Current"));
@@ -374,6 +385,12 @@ namespace DragLab.Runtime
                     typedTireId, typedRole, typedPositionsForPreview.Where(position => position.Corner == 1 || position.Corner == 2), true);
                 TypedBrowserCheck(trace, InspectionMatches(typedPreview.Proposed, legacyPreview.Proposed),
                     "Multi-position result inspection / " + caseName);
+                var request = new InspectionStatRequest(InspectionStatViews.PartSummary | InspectionStatViews.PartSpecific
+                    | InspectionStatViews.PartEffects, new[] { PartCategory.Tires });
+                var expectedStats = InspectionStatPresentation.Capture(legacyOwner.SelectedCar.instanceId,
+                    legacyBrowser.Reference, legacyPreview.Proposed, request);
+                TypedBrowserCheck(trace, Canonical(typedPreview.Stats) == Canonical(expectedStats),
+                    "Multi-position stats use the effective planned reference / " + caseName);
                 int expectedLocal = caseName == "matching-base" || caseName == "nonmatching-hold" || caseName == "expired-base" ? 1 : 2;
                 int expectedExpress = expectedLocal == 1 ? 1 : 0;
                 int expectedFee = expectedExpress == 1 ? 5 : 0;

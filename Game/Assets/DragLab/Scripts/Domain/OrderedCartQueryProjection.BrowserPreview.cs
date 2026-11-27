@@ -52,6 +52,9 @@ namespace DragLab.Domain.Mechanics
     {
         internal sealed class BrowserPreviewReference
         {
+            // The effective inspection owns its build and is used only for stats
+            // projection. Only the immutable snapshots leave this reference.
+            readonly CarInspection referenceInspection;
             internal readonly string TargetCarId, PlanError;
             internal readonly CartInspectionSnapshot Current, Plan, Reference;
             internal readonly BrowserBuild EffectiveBuild;
@@ -60,8 +63,12 @@ namespace DragLab.Domain.Mechanics
             internal string[] FittedDefinitionIds => EffectiveBuild?.Input.CopyDefinitions().Values.ToArray()
                 ?? Array.Empty<string>();
 
-            internal BrowserPreviewReference(string carId, BrowserBuild currentBuild, BrowserBuild plannedBuild,
-                CartInspectionSnapshot current, CartInspectionSnapshot plan, string planError, bool planned)
+            internal BrowserPreviewReference(string carId, BrowserBuild currentBuild, CarInspection current)
+                : this(carId, currentBuild, null, CartInspectionSnapshot.Capture(current), null, null, false, current) { }
+
+            BrowserPreviewReference(string carId, BrowserBuild currentBuild, BrowserBuild plannedBuild,
+                CartInspectionSnapshot current, CartInspectionSnapshot plan, string planError, bool planned,
+                CarInspection effectiveInspection)
             {
                 TargetCarId = carId;
                 Current = current;
@@ -70,11 +77,26 @@ namespace DragLab.Domain.Mechanics
                 EffectiveBuild = planned && plannedBuild != null ? plannedBuild : currentBuild;
                 Unavailable = planned && planError != null;
                 if (!Unavailable && EffectiveBuild != null && EffectiveBuild.HasEngine)
+                {
                     Reference = planned && plannedBuild != null ? plan : current;
+                    referenceInspection = effectiveInspection;
+                }
             }
 
+            internal BrowserPreviewReference WithPlan(BrowserBuild plannedBuild, CarInspection inspection)
+                => new BrowserPreviewReference(TargetCarId, EffectiveBuild, plannedBuild, Current,
+                    CartInspectionSnapshot.Capture(inspection), null, plannedBuild != null,
+                    plannedBuild != null ? inspection : referenceInspection);
+
             internal BrowserPreviewReference WithPlanError(string error, bool planned)
-                => new BrowserPreviewReference(TargetCarId, EffectiveBuild, null, Current, null, error, planned);
+                => new BrowserPreviewReference(TargetCarId, EffectiveBuild, null, Current, null, error, planned, referenceInspection);
+
+            internal InspectionStatPresentation CapturePartStats(CarInspection proposed, PartCategory category)
+            {
+                var request = new InspectionStatRequest(InspectionStatViews.PartSummary | InspectionStatViews.PartSpecific
+                    | InspectionStatViews.PartEffects, new[] { category });
+                return InspectionStatPresentation.Capture(TargetCarId, referenceInspection, proposed, request);
+            }
         }
 
         // Owns only the selected build and touched inventory records. The caller's
@@ -169,13 +191,13 @@ namespace DragLab.Domain.Mechanics
 
         // These boundaries can run in different owner-thread turns. Each call
         // owns its operation scope, and only detached reference data carries over.
-        internal static BrowserPreviewReference PrepareBrowserCurrent(PlayerProfile owner, bool planned)
+        internal static BrowserPreviewReference PrepareBrowserCurrent(PlayerProfile owner)
         {
             var car = owner.SelectedCar;
-            if (car == null) return new BrowserPreviewReference(null, null, null, null, null, null, planned);
+            if (car == null) return new BrowserPreviewReference(null, null, null);
             using var scope = new CartQueryOperationScope(owner, includeReadProvenance: false);
             using var state = scope.OpenState();
-            return CaptureBrowserCurrent(car.instanceId, planned, state, scope.GetCatalog());
+            return CaptureBrowserCurrent(car.instanceId, state, scope.GetCatalog());
         }
 
         internal static string PriceBrowserPlan(PlayerProfile owner, BrowserPreviewReference current,
@@ -196,14 +218,14 @@ namespace DragLab.Domain.Mechanics
             catch (Exception error) { return current.WithPlanError(error.Message, planned); }
         }
 
-        static BrowserPreviewReference CaptureBrowserCurrent(string carId, bool planned, CartApplyWorkingSet state,
+        static BrowserPreviewReference CaptureBrowserCurrent(string carId, CartApplyWorkingSet state,
             ICartCatalogRead catalog)
         {
             var facts = BuildFacts(state, carId, catalog);
             var current = string.IsNullOrEmpty(facts.Car.EngineAssemblyId) ? null
-                : CartInspectionSnapshot.Capture(CalculateInspection(state, catalog, false, facts, false, out _));
+                : CalculateInspection(state, catalog, false, facts, false, out _);
             var build = new BrowserBuild(facts.Input, facts.Car, facts.Components, state, catalog, false);
-            return new BrowserPreviewReference(carId, build, null, current, null, null, planned);
+            return new BrowserPreviewReference(carId, build, current);
         }
 
         static BrowserPreviewReference ProjectBrowserPlan(PlayerProfile owner, BrowserPreviewReference current,
@@ -211,10 +233,9 @@ namespace DragLab.Domain.Mechanics
         {
             BrowserCartReplay.Apply(owner, state, current.TargetCarId, input);
             var facts = BuildFacts(state, current.TargetCarId, catalog);
-            var inspection = CartInspectionSnapshot.Capture(CalculateInspection(state, catalog, false, facts, false, out _));
+            var inspection = CalculateInspection(state, catalog, false, facts, false, out _);
             var build = planned ? new BrowserBuild(facts.Input, facts.Car, facts.Components, state, catalog, true) : null;
-            return new BrowserPreviewReference(current.TargetCarId, current.EffectiveBuild, build,
-                current.Current, inspection, null, planned);
+            return current.WithPlan(build, inspection);
         }
 
         static BrowserPreviewReference PrepareBrowserPreview(PlayerProfile owner, CartQueryInput input,
@@ -223,12 +244,12 @@ namespace DragLab.Domain.Mechanics
         {
             if (owner == null) throw new ArgumentNullException(nameof(owner));
             var car = owner.SelectedCar;
-            if (car == null) return new BrowserPreviewReference(null, null, null, null, null, null, planned);
+            if (car == null) return new BrowserPreviewReference(null, null, null);
             using (var scope = new CartQueryOperationScope(owner))
             using (var currentState = scope.OpenState())
             {
                 var catalog = scope.GetCatalog();
-                var current = CaptureBrowserCurrent(car.instanceId, planned, currentState, catalog);
+                var current = CaptureBrowserCurrent(car.instanceId, currentState, catalog);
                 if (input == null || input.Count == 0 && !input.HasCaptureError)
                     return Complete(current, currentState);
 
@@ -502,14 +523,7 @@ namespace DragLab.Domain.Mechanics
                 }
             }
 
-            InspectionStatPresentation stats = null;
-            if (includeStats)
-            {
-                var referenceInspection = CalculateBrowserInspection(build.Input.Inspection(catalog));
-                var request = new InspectionStatRequest(InspectionStatViews.PartSummary | InspectionStatViews.PartSpecific
-                    | InspectionStatViews.PartEffects, new[] { category });
-                stats = InspectionStatPresentation.Capture(browser.TargetCarId, referenceInspection, proposed, request);
-            }
+            InspectionStatPresentation stats = includeStats ? browser.CapturePartStats(proposed, category) : null;
             return new BrowserOfferPreview(compatibility, reason, matching, position, change,
                 includeInspection ? CartInspectionSnapshot.Capture(proposed) : null, stats, price, secondaryFailure, secondaryQuote);
         }
@@ -576,9 +590,12 @@ namespace DragLab.Domain.Mechanics
 
         static CarInspection CalculateBrowserInspection(InspectionBuild build)
         {
-            var simulation = CarInspection.PrepareCar(build);
+            CarSimulation simulation;
+            using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PhysicalPrepare))
+                simulation = CarInspection.PrepareCar(build);
             CartQueryOperationScope.RecordForChecks(CartQueryCheckOperation.PhysicalCalculation);
-            return CarInspection.CalculatePrepared(build, simulation, false);
+            using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PhysicalCalculate))
+                return CarInspection.CalculatePrepared(build, simulation, false);
         }
     }
 }

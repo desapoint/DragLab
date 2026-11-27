@@ -1393,3 +1393,21 @@ The Windows real-input browser suite passed 421 checks with zero runtime errors,
 These are paired runs against `72e2511`. The separate brake detail still takes 65–66 ms per peak frame, including about 45 ms in detail evaluation. Cold Garage selection is also above 50 ms. The medium replay took longer to reach brake interaction readiness despite its lower peak. S06 remains open.
 
 Independent high review approved the scoped Windows checkpoint after verifying the frozen source and player assembly, all four native reports and the durable state pairs. Android and player visual acceptance remain open.
+
+### Reuse the Parts detail reference inspection
+
+The browser keeps the already-calculated effective Current or Planned inspection private for stat projection. It owns the detached build, condition and results for this single reference. Offer evaluation still calculates the proposed inspection and runs the existing multi-position replay when needed. Detail publication and actions retain their existing freshness checks. This removes one physical calculation per eligible comparison without changing its stats or adding a save or JSON operation.
+
+The frozen comparison suite `diagnostic-detail-reference-typed-20261127-173349724` passed 114 assertions, including one proposed calculation per offer across the six page and reference combinations and exact multi-position stats and quote parity across five reservation cases. The matching Windows build `diagnostic-detail-reference-win-20261127-174240803` and Editor run `diagnostic-detail-reference-ed-20261127-174328985` passed with 2,245 identical frozen inputs. The nine Editor suites passed 372,379 additional assertions.
+
+The Windows browser suite and all three scaled Windows replays passed 664 real-input checks with zero runtime errors. All 51 scaled interaction intervals include seven frames after readiness and each replay includes two terminal frames. The six primary and backup pairs match in durable ownership, fitted bindings, fluids, stock, cash and receipt amounts. SQLite integrity and foreign keys passed, and driving settings match byte for byte. The runs are `reports/player-fixtures/detail-reference-*-20261127-174731184`.
+
+| Owned cars / spares | Detail evaluation | Frame containing detail evaluation |
+| --- | ---: | ---: |
+| 1 / 0 | 45.363 → 43.113 ms | 65.090 → 61.756 ms |
+| 5 / 24 | 45.498 → 43.937 ms | 65.872 → 64.010 ms |
+| 20 / 96 | 45.131 → 42.672 ms | 66.092 → 68.289 ms |
+
+These are paired traces against `57a5a0a`. Unity recorded about 495,000 fewer allocated bytes on each detail frame, with zero collections on those frames in both builds. The new counters attribute about 2.1 ms of each candidate detail frame to physical preparation and calculation combined. The remaining evaluation work needs separate attribution before choosing the next change. The large detail frame regressed despite lower measured evaluation time. Cold Garage selection and the large Inventory transition also exceeded 50 ms in this run. S06 remains open.
+
+Independent high review approved the scoped reuse after verifying the frozen build, all native interval samples and all six durable save pairs. Android and visual acceptance remain open.

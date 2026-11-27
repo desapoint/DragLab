@@ -168,7 +168,7 @@ namespace DragLab.Runtime
                         break;
                     }
                     using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.BrowserCurrent))
-                        privatePreview=OrderedCartQueryProjection.PrepareBrowserCurrent(owner,initialInputs.Planned);
+                        privatePreview=OrderedCartQueryProjection.PrepareBrowserCurrent(owner);
                     if(privatePreview.NoTarget)
                         ConstructModel(owner);
                     else state=NativePartBrowserBuildState.PricingPlan;
