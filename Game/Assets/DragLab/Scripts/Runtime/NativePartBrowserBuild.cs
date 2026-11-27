@@ -50,6 +50,25 @@ namespace DragLab.Runtime
             return new NativePartBrowserBuild(inputs,cache);
         }
 
+        // Partial capture uses the initial price facts and independently guards
+        // owner and source shape. Only a complete capture needs live price facts.
+        internal bool AdvanceCapture(int itemCap,double softMilliseconds)
+        {
+            NativePartsOwnerContext.AssertMainThread();
+            if (state != NativePartBrowserBuildState.Capturing) return false;
+            try
+            {
+                bool captured = capture.Complete || capture.Advance(itemCap,softMilliseconds);
+                if (capture.Failed) { Fail(capture.FailureReason,true); return false; }
+                if (!captured) return false;
+                if (capture.PriceFactsComplete) return true;
+                Fail(capture.PriceFactsFailure);
+                return false;
+            }
+            catch (NativePartsStaleInputsException error) { Fail(error.Message,true); return false; }
+            catch (Exception error) { Fail(error.Message); return false; }
+        }
+
         internal bool Advance(NativePartsBaseReadInputs freshInputs,int itemCap,double softMilliseconds)
         {
             NativePartsOwnerContext.AssertMainThread();
@@ -61,10 +80,7 @@ namespace DragLab.Runtime
             {
             if(state==NativePartBrowserBuildState.Capturing)
             {
-                bool captured=capture.Advance(itemCap,softMilliseconds);
-                if(capture.Failed){Fail(capture.FailureReason,true);return false;}
-                if(!captured)return false;
-                if(!capture.PriceFactsComplete){Fail(capture.PriceFactsFailure);return false;}
+                if (!AdvanceCapture(itemCap,softMilliseconds)) return false;
                 long validateStart=Stopwatch.GetTimestamp();bool finished=capture.TryFinish(freshInputs,out readSet,out reason);
                 if(!finished){Fail(reason,true);return false;}
                 RecordValidation(validateStart,true);

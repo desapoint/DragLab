@@ -421,12 +421,20 @@ namespace DragLab.Runtime
             if(partStepHeld){ShowPartsPending("Preparing parts…");return;}
             if(!activePartBuild.Complete)
             {
-                NativePartsBaseReadInputs fresh;
-                try{fresh=CapturePartInputs(p,game.PartsPage,partsPlanned);}catch(Exception error){FailPartBrowserBuild(error.Message);return;}
                 int beforeCapture=activePartBuild.CaptureItems,beforePrep=activePartBuild.PreparationItems;
-                bool complete;
-                using (FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.BuildAdvance))
-                    complete=activePartBuild.Advance(fresh,512,2.0);
+                NativePartsBaseReadInputs fresh = null;
+                bool complete = false;
+                bool needsFreshInputs = true;
+                if (activePartBuild.State == NativePartBrowserBuildState.Capturing)
+                    using (FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.BuildAdvance))
+                        needsFreshInputs = activePartBuild.AdvanceCapture(512,2.0);
+                if (needsFreshInputs)
+                {
+                    try { fresh=CapturePartInputs(p,game.PartsPage,partsPlanned); }
+                    catch(Exception error) { FailPartBrowserBuild(error.Message); return; }
+                    using (FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.BuildAdvance))
+                        complete=activePartBuild.Advance(fresh,512,2.0);
+                }
                 partCurrentPlanError=activePartBuild.FailureReason;
                 if(activePartBuild.Failed){if(activePartBuild.InputsChanged)InvalidateAcceptedPartData(activePartBuild.FailureReason);else FailPartBrowserBuild(activePartBuild.FailureReason);return;}
                 MaybeHoldPartStep(activePartBuild.CaptureItems>beforeCapture||activePartBuild.PreparationItems>beforePrep||complete);

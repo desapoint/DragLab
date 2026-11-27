@@ -1273,3 +1273,19 @@ The Windows development package `diagnostic-part-detail-cart-fenced-win-20261127
 | Cart Back | 44.946 ms | 21.522 ms | 256.322 → 0 ms |
 
 The new return path still checks the full typed inputs. Its maximum recorded read-set check was 5.122 ms in the warm reopen and 4.654 ms in Cart Back. The deliberately stale edit still ran the full rebuild, with a 56.802 ms peak in the large replay. These paired captures establish the unchanged-Cart improvement. The S06 performance gate remains open, with cold Inventory valuation and browser rebuilds after cart changes still measured.
+
+### Skip redundant pricing during private Parts capture
+
+Partial native Parts capture keeps using its initial typed price facts as it gathers owner and row dependencies into the existing private read set. Every capture chunk still checks the selected owner and live source shape. Once capture completes, the browser regenerates external prices and compares them with the full typed inputs before binding. Setup, preparation, publication and action checks retain fresh inputs. Partial capture can expose neither a model nor a bound read set. This removes repeated sale-price validation before its result is used and adds no worker, persistence operation or profile copy.
+
+A focused managed case completes private Inventory capture in small chunks, checks that it still has no published outputs, and tests both admission with equal price facts and rejection after an externally supplied price changes at the same revision.
+
+The Windows package `diagnostic-inventory-price-boundary-win-20261127-113619980` and Editor run `diagnostic-inventory-price-boundary-checked-ed-20261127-113734672` used the same 2,245-file source manifest and both exited successfully. The Editor passed 370,393 checks across browser builds, the constructor oracle, read sets, ready catalogue groups and supply projection. The three real-input Windows replays in `reports/player-fixtures/inventory-price-boundary-*-20261127-114100145` passed 243 checks and retained all 51 intervals with seven tail frames and two final frames per replay. The first Editor command was rejected before running cases because its checkpoint selector was too long. The corrected run supplies the managed evidence.
+
+| Inventory workload | Price captures before → after | Total sale batch CPU before → after | Peak frame before → after |
+| --- | ---: | ---: | ---: |
+| 1 car, 0 spares | 15 → 15 | 0 → 0 ms | 21.525 → 21.427 ms |
+| 5 cars, 24 spares | 28 → 28 | 393.135 → 399.263 ms | 59.527 → 61.788 ms |
+| 20 cars, 96 spares | 31 → 30 | 677.836 → 657.343 ms | 68.321 → 78.176 ms |
+
+Only the largest presented Inventory needed a partial capture frame on these runs. The trace records one such frame with browser work and zero price capture. The final capture fence and all later visits still obtained live prices. Empty Inventory continues to skip the sale batch entirely. The timing supports removing one redundant batch under this load and does not establish an improved peak. Cold pricing and repeated post-capture validation still need work before the S06 gate can close.

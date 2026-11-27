@@ -515,6 +515,37 @@ namespace DragLab.Runtime
             }
         }
 
+        static void DeferredInventoryPriceFence(PlayerProfile profile,Action<bool,string> check)
+        {
+            foreach (bool changedPrice in new[] { false, true })
+            {
+                const string page = "Inventory";
+                var builder = NativePartBrowserBuild.Begin(Inputs(profile,page),new NativePartPreviewCache());
+                Check(check,!builder.AdvanceCapture(1,2.0)&&builder.CaptureItems==1&&builder.Model==null,
+                    "Private Inventory capture advances one item without fresh prices or a visible model");
+                int chunks = 0;
+                while (!builder.AdvanceCapture(8,2.0))
+                    if (builder.Failed || ++chunks > 10000)
+                        throw new InvalidOperationException("Inventory capture did not finish: "+builder.FailureReason);
+                Check(check,builder.State==NativePartBrowserBuildState.Capturing && builder.Model==null &&
+                    builder.CompletedReadSet==null && builder.CacheBinding==null,
+                    "A finished Inventory capture waits for fresh price facts before typed binding");
+
+                var prices = Prices(profile,page);
+                if (changedPrice)
+                {
+                    var first = prices[0];
+                    prices[0] = new NativePartsPriceFact(first.Source,first.AssetKey,first.Price+1);
+                }
+                builder.Advance(Inputs(profile,page,prices:prices),8,2.0);
+                Check(check,changedPrice
+                    ? builder.Failed && builder.InputsChanged && builder.Model==null && builder.FailureReason.Contains("price facts changed")
+                    : builder.State==NativePartBrowserBuildState.Binding && builder.Model==null,
+                    changedPrice ? "A changed external price rejects the captured Inventory before binding" :
+                        "Matching fresh Inventory prices admit the complete capture to binding");
+            }
+        }
+
         static void ObservedMutationRejectsAndRetry(PlayerProfile profile,Action<bool,string> check,string label,
             Action mutate,Action restore)
         {
@@ -724,6 +755,7 @@ namespace DragLab.Runtime
                 "Changing planned/current mode rejects held browser preparation");
 
             SetupPhaseFences(profile,check);
+            DeferredInventoryPriceFence(profile,check);
 
             int cash=profile.cash;
             ObservedMutationRejectsAndRetry(profile,check,"same-revision cash A-B-A",
