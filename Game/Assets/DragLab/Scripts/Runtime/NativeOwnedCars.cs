@@ -58,9 +58,11 @@ namespace DragLab.Runtime
             internal PlayerProfile Profile;
             internal OwnedCar Car;
             internal OwnedInspection Inspection;
+            internal BuildResolution Build;
             internal long Revision,StorageCommit,OwnerEpoch;
             internal int AuthoringRevision,NextFrame;
             internal VisualElement Dyno,Maintenance;
+            internal IEnumerator<VisualElement> MaintenanceSteps;
         }
         OwnedDetailSections ownedDetailSections;
         internal bool OwnedDetailSectionsPending=>ownedDetailSections!=null&&OwnedDetailsOpen&&!ModalOpen&&disposalCarId==null&&
@@ -562,7 +564,8 @@ namespace DragLab.Runtime
                 var pendingMaintenance=OwnedDetailLoading("ownedMaintenancePending","car-maintenance","Loading maintenance…");
                 ownedDetailContent.Add(pendingMaintenance);
                 ownedDetailSections=new OwnedDetailSections {
-                    Profile=profile,Car=car,Inspection=viewedInspection,Revision=profile.revision,StorageCommit=profile.storageCommit,
+                    Profile=profile,Car=car,Inspection=viewedInspection??InspectOwned(car,includeChassis:true),Build=detailBuild,
+                    Revision=profile.revision,StorageCommit=profile.storageCommit,
                     OwnerEpoch=ProfileStore.OwnerEpoch,AuthoringRevision=profile.catalog.AuthoringRevision,
                     NextFrame=Time.frameCount+1,Dyno=pendingDyno,Maintenance=pendingMaintenance
                 };
@@ -595,7 +598,7 @@ namespace DragLab.Runtime
                 InvalidateOwnedGrid();
                 return;
             }
-            var inspection=InspectOwned(work.Car);
+            var inspection=InspectOwned(work.Car,includeChassis:true);
             if(!ReferenceEquals(work.Inspection,inspection)) {
                 // The heading and actions still describe the opening inspection.
                 // Let the roster rebuild publish a single fresh view.
@@ -614,12 +617,29 @@ namespace DragLab.Runtime
                 work.NextFrame=Time.frameCount+1;
                 return;
             }
+            if(inspection==null) {
+                CancelOwnedDetailSections();
+                BuildResolution build;
+                using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
+                    build=MechanicsOwnership.Resolve(profile,work.Car,profile.catalog);
+                BuildOwnedMaintenance(work.Car,build,work.Maintenance);
+                ExcludeTabTraversal(work.Maintenance);
+                return;
+            }
+            work.MaintenanceSteps??=OwnedMaintenanceSteps(work.Car,work.Build,work.Maintenance).GetEnumerator();
+            using var maintenanceTiming=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Maintenance);
+            if(work.MaintenanceSteps.MoveNext()) {
+                if(ReferenceEquals(work.MaintenanceSteps.Current,work.Maintenance))
+                    ExcludeTabTraversal(work.Maintenance);
+                work.NextFrame=Time.frameCount+1;
+            }
+            else CancelOwnedDetailSections();
+        }
+
+        void CancelOwnedDetailSections()
+        {
+            ownedDetailSections?.MaintenanceSteps?.Dispose();
             ownedDetailSections=null;
-            BuildResolution build;
-            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
-                build=MechanicsOwnership.Resolve(profile,work.Car,profile.catalog);
-            BuildOwnedMaintenance(work.Car,build,work.Maintenance);
-            ExcludeTabTraversal(work.Maintenance);
         }
         static VisualElement CopyCarSummary(VisualElement original)
         {

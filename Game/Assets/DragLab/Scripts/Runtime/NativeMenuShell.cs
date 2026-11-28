@@ -197,7 +197,7 @@ namespace DragLab.Runtime
         {
             renderedRoute=null;
             if(route=="Garage"){
-                ownedDetailSections=null;
+                CancelOwnedDetailSections();
                 ownedDetailId=dealerDetailId=disposalCarId=null;comparingOwnedId=comparingDealerId=null;
                 dealerMode=game.Profile.firstPurchasePending;
                 ResetCarQuery(savedOwnedQuery);ResetCarQuery(dealerQuery);ownedSearch.SetValueWithoutNotify("");ownedSearch.Q("ownedCarSearchHint").RemoveFromClassList("hidden");

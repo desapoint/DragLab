@@ -275,17 +275,27 @@ namespace DragLab.Runtime
                 shell.Root.Q("ownedDynoPlot")==null&&shell.Root.Q("carMaintenance")==null,
                 "Leaving an unfinished detail cancels both pending sections");
             open.Invoke(shell,new object[]{car.instanceId});
-            int openedFrame=Time.frameCount,dynoFrame=-1;
+            int openedFrame=Time.frameCount,dynoFrame=-1,refillFrame=-1;
+            bool refillReadyBeforePartWork=false;
             float deadline=Time.realtimeSinceStartup+10;
             while(shell.OwnedDetailSectionsPending&&Time.realtimeSinceStartup<deadline)
             {
                 if(dynoFrame<0&&shell.Root.Q("ownedDynoPlot")!=null)dynoFrame=Time.frameCount;
+                if(refillFrame<0&&shell.Root.Q<Button>("maintenanceOil") is Button refill)
+                {
+                    refillFrame=Time.frameCount;
+                    refillReadyBeforePartWork=refill.enabledInHierarchy&&shell.Root.Q("maintenanceCoolant")!=null&&
+                        shell.Root.Q("maintenanceParts")==null&&shell.Root.Q("maintenanceRebuild")==null;
+                }
                 yield return null;
             }
             var plot=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
             Check(!shell.OwnedDetailSectionsPending&&dynoFrame>openedFrame&&Time.frameCount>dynoFrame&&plot?.Series.Count==2&&
                 shell.Root.Q("maintenanceFuel")!=null&&shell.Root.Q("maintenanceOil")!=null&&shell.Root.Q("maintenanceCoolant")!=null,
                 "Dyno and maintenance finish on separate frames with the same fitted curves and service controls");
+            Check(refillFrame>dynoFrame&&Time.frameCount>refillFrame&&refillReadyBeforePartWork&&
+                shell.Root.Q("carMaintenance")!=null&&shell.Root.Q("maintenanceRebuild")!=null,
+                "Refills become actionable before worn-part rows and the rebuild quote finish");
             Check(disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Phased detail opening leaves the durable save intact");
             back.Invoke(shell,null);
 
@@ -294,12 +304,18 @@ namespace DragLab.Runtime
             try
             {
                 open.Invoke(shell,new object[]{car.instanceId});
-                var staleDyno=shell.Root.Q("ownedDynoPending");
+                deadline=Time.realtimeSinceStartup+10;
+                while(shell.OwnedDetailSectionsPending&&shell.Root.Q("maintenanceOil")==null&&
+                    Time.realtimeSinceStartup<deadline)yield return null;
+                var staleDyno=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                var staleMaintenance=shell.Root.Q("ownedMaintenancePending");
+                Check(shell.OwnedDetailSectionsPending&&staleDyno!=null&&staleMaintenance!=null,
+                    "The freshness fixture edits the car with the maintenance overview already attached");
                 car.fluids.oilLitres=oil+.125;
                 deadline=Time.realtimeSinceStartup+10;
                 while(shell.OwnedDetailSectionsPending&&Time.realtimeSinceStartup<deadline)yield return null;
                 plot=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
-                Check(!shell.OwnedDetailSectionsPending&&staleDyno?.panel==null&&plot?.Series.Count==2&&
+                Check(!shell.OwnedDetailSectionsPending&&staleDyno.panel==null&&staleMaintenance.panel==null&&plot?.Series.Count==2&&
                     plot.Series.All(series=>series.Inspection.source.startingFluids.oilLitres==car.fluids.oilLitres)&&
                     game.Profile.revision==revision&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),
                     "A same-revision fluid edit discards the pending view and publishes both curves from current state");

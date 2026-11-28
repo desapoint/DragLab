@@ -1522,3 +1522,19 @@ The focused maintenance and rebuild suites passed another 65 and 18 real-input c
 | 20 / 96 | 94.172 → 36.866 ms | 22.534 ms | 62.060 ms | 200.337 → 200.701 ms |
 
 Paired samples are against `80865cb`. Readiness includes the existing real-click harness delay. On the 20-car save, the owner-thread scopes total 60.904 ms across the three frames, compared with 53.182 ms in the previous synchronous build. The improvement comes from spreading preparation across frames. The large maintenance frame still contains 35.936 ms in maintenance, and remaining spikes include the pre-click Garage transition, Inventory and Cart open. The full 50 ms S06 gate, Android run and visual acceptance remain open.
+
+### Pace the first maintenance panel
+
+The first maintenance frame displays the service summary, replacement shortcuts, fluid levels and refill buttons. Worn-part rows then render at up to three per frame. The engine rebuild price or collection status follows separately. Full readiness still includes all those controls. An exact current inspection allows the opening build to be reused for capacity and display prices. Each step repeats the owner and fitted-state checks, and Back or navigation reset retires the pending work. The normal synchronous refresh consumes the same steps immediately. If a car cannot produce even a chassis inspection, the synchronous maintenance fallback resolves the build live.
+
+The Windows package `diagnostic-garage-maintenance-paced-win-20261128-032834544` passed with 2,245 frozen source inputs and zero drift. All 246 scaled assertions passed, with zero runtime errors and complete frame samples across 51 readiness spans and their tails. All six primary and backup save comparisons passed SQLite integrity and foreign-key checks, with matching stable values, linked refill receipts and byte-identical settings. The focused cache, maintenance and rebuild runs passed another 22, 65 and 18 assertions with zero runtime errors. The focused checks include refill controls available before part rows, a same-revision fluid edit after the overview appeared, exact price captions, stock reservations, rollback and engine rebuild reload.
+
+The fitted-parts run on the scaled starter fixture failed before any detail opened, with no detail construction in its trace. Running the same package against a disposable copy of the previously passing fitted-parts fixture produced 93 passing assertions and zero runtime errors, including the detached-engine car. Independent high review approved after checking the exact build, 444 successful native assertions, traces and durable state comparisons. The raw reports are `reports/player-fixtures/garage-maintenance-paced-*-20261128-033524586`, `garage-maintenance-paced-fitted-20261128-033804568` and `garage-maintenance-paced-fitted-reference-20261128-033915517`.
+
+| Owned cars / spares | Peak from click through readiness tail before → after | Maintenance overview | Part rows | Rebuild |
+| --- | ---: | ---: | ---: | ---: |
+| 1 / 0 | 48.068 → 39.723 ms | 39.723 ms | 10.790 ms | 12.287 ms |
+| 5 / 24 | 43.057 → 36.863 ms | 36.152 ms | 10.968 ms | 12.352 ms |
+| 20 / 96 | 62.060 → 37.889 ms | 35.146 ms | 11.395 ms | 13.464 ms |
+
+The paired measurements use `eedf676`. All three first-open sequences stayed below 50 ms after the click. In the largest replay, the full click-through-ready interval grew from 200.701 to 206.047 ms, including the harness delay. Its overview, rows and rebuild logged 18.736, 3.392 and 5.508 ms of maintenance work, with no second build resolution during those steps. Before the click, the large replay still reached 53.295 ms. Inventory reached 60.473 ms with 58.101 ms in Parts, and Cart open reached 55.191 ms with 30.152 ms in preview UI. S06 and Android and visual validation remain open.

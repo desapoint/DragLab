@@ -13,7 +13,7 @@ namespace DragLab.Runtime
         readonly List<RacingSurface> maintenanceSurfaces = new List<RacingSurface>();
         void ClearOwnedDetailContent()
         {
-            ownedDetailSections=null;
+            CancelOwnedDetailSections();
             CancelOwnedDetailPreviews();
             foreach (var surface in maintenanceSurfaces) surfaces.Remove(surface);
             maintenanceSurfaces.Clear();
@@ -23,6 +23,12 @@ namespace DragLab.Runtime
         void BuildOwnedMaintenance(OwnedCar car,BuildResolution build,VisualElement section=null)
         {
             using var maintenanceTiming=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Maintenance);
+            using var steps=OwnedMaintenanceSteps(car,build,section).GetEnumerator();
+            while(steps.MoveNext()) { }
+        }
+
+        IEnumerable<VisualElement> OwnedMaintenanceSteps(OwnedCar car,BuildResolution build,VisualElement section)
+        {
             var profile=game.Profile; var catalog=profile.catalog;
             int PreviewPrice(PaymentRequest request)=>PaidEconomy.PreviewMaintenanceDisplay(profile,game.Costs,game.PricingPolicy,request,
                 DragLab.Domain.RuntimeEntropy.UtcNow.Ticks,car,build).cost;
@@ -32,8 +38,8 @@ namespace DragLab.Runtime
                 ownedDetailContent.Add(section);
             }
             else section.Clear();
-            section.name="carMaintenance";
             section.pickingMode=PickingMode.Position;
+            bool hasEngine=!string.IsNullOrEmpty(car.engineAssemblyId);
             var installedIds=new HashSet<string>(car.installed.slots.Select(binding=>binding.partInstanceId),StringComparer.Ordinal);
             var installed=profile.parts.Where(part=>installedIds.Contains(part.instanceId))
                 .Select(part=>(Part:part,Definition:catalog.Find(part.definitionId))).ToArray();
@@ -54,7 +60,7 @@ namespace DragLab.Runtime
             var rows=new VisualElement {name="maintenanceFluids"}; rows.AddToClassList("maintenance-fluids"); section.Add(rows);
             var fuel=FluidRow(rows,"fuel","Fuel",car.fuel.litres,build.spec.fuel.capacityLitres);
             QuantityAction(fuel,"maintenanceFuel", "Refill",new PaymentRequest {kind=PaymentKind.Fuel,carId=car.instanceId},Math.Max(0,build.spec.fuel.capacityLitres-car.fuel.litres),available);
-            if (!string.IsNullOrEmpty(car.engineAssemblyId)) {
+            if (hasEngine) {
                 var oil=FluidRow(rows,"oil","Engine oil",car.fluids.oilLitres,build.spec.fluids.oilCapacityLitres,car.fluids.oilCondition);
                 QuantityAction(oil,"maintenanceOil","Refill",new PaymentRequest {kind=PaymentKind.Fluids,carId=car.instanceId},Math.Max(0,build.spec.fluids.oilCapacityLitres-car.fluids.oilLitres),available);
                 MaintenanceAction(oil,"maintenanceOilChange","Change oil",new PaymentRequest {kind=PaymentKind.OilChange,carId=car.instanceId},"Fresh oil, a new filter and labour. The old filter stays in inventory; leaks and other wear remain.",available,PreviewPrice);
@@ -68,7 +74,11 @@ namespace DragLab.Runtime
                 var row=FluidRow(rows,"clutch","Clutch oil",clutch.condition.clutchOilLitres,d.clutchOilCapacityLitres,clutch.condition.clutchOilCondition);
                 MaintenanceAction(row,"maintenanceClutchOil","Service oil",new PaymentRequest {kind=PaymentKind.ClutchOil,carId=car.instanceId,targetId=clutch.instanceId},"Renew the wet-clutch oil bath and pay labour. Clutch wear remains.",available,PreviewPrice);
             }
+            yield return section;
+
             var parts=new VisualElement {name="maintenanceParts"}; section.Add(parts);
+            const int rowsPerFrame=3;
+            int rowCount=wornTires.Count+service.Count,renderedRows=0;
             foreach(var entry in wornTires){
                 var row=new VisualElement{name="maintenanceTire:"+entry.Corner};row.AddToClassList("maintenance-part");parts.Add(row);
                 var caption=new VisualElement();caption.AddToClassList("maintenance-part-caption");row.Add(caption);
@@ -82,6 +92,9 @@ namespace DragLab.Runtime
                 state.AddToClassList(tireFailed?"car-critical":ServiceConditionClass((float)life));caption.Add(state);
                 var guidance=new Label("Select this corner in Replace parts to buy and fit an individual tire.");
                 guidance.AddToClassList("maintenance-summary");row.Add(guidance);
+                ExcludeTabTraversal(row);
+                renderedRows++;
+                if(renderedRows%rowsPerFrame==0&&(renderedRows<rowCount||hasEngine))yield return parts;
             }
             double boreHealth=service.Count==0?0:ServiceOperations.BoreHealth(profile,car);
             string model=service.Count==0?null:catalog.Spec(car.vehicleId).displayName+" / ";
@@ -99,8 +112,12 @@ namespace DragLab.Runtime
                     MaintenanceAction(actions,"maintenanceRepair:"+action+":"+item.instanceId,action.ToString(),new PaymentRequest {kind=PaymentKind.Repair,carId=car.instanceId,targetId=item.instanceId,service=action},ServiceOperations.Description(action),available,PreviewPrice);
                 int count=Math.Max(item.condition.elements.Length,item.condition.tires.Length);
                 MaintenanceAction(actions,"maintenanceReplace:"+item.instanceId,"Buy same",new PaymentRequest {kind=PaymentKind.Part,carId=car.instanceId,targetId=item.definitionId,install=true,preserveTireFitments=d.category==PartCategory.Tires},(d.category==PartCategory.Tires&&TireFitments.HasOverrides(item)?"Current mixed tire specifications":d.name)+(count>1?(d.category==PartCategory.Tires?" · set of ":" · matched set of ")+count:"")+"\nBuy and install the same specification. The removed part/set stays in inventory with its condition; saved tuning stays.",available,PreviewPrice,item.instanceId);
+                ExcludeTabTraversal(row);
+                renderedRows++;
+                if(renderedRows%rowsPerFrame==0&&(renderedRows<rowCount||hasEngine))yield return parts;
             }
-            if(!string.IsNullOrEmpty(car.engineAssemblyId)) {
+            if(hasEngine) {
+                if(renderedRows%rowsPerFrame!=0)yield return parts;
                 var engine=new VisualElement();engine.AddToClassList("maintenance-engine");section.Add(engine);
                 var job=car.engineRebuild;
                 if(job!=null&&job.active) {
@@ -121,7 +138,9 @@ namespace DragLab.Runtime
                             displayPrice:()=>PaidEconomy.RebuildCost(quote.paidPrice,build.spec.fluids.oilCapacityLitres,costs));
                     }catch(InvalidOperationException){ }
                 }
+                ExcludeTabTraversal(engine);
             }
+            section.name="carMaintenance";
         }
         static bool NeedsPartService(PartInstance part)
         {
