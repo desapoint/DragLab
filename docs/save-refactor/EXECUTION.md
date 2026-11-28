@@ -1538,3 +1538,19 @@ The fitted-parts run on the scaled starter fixture failed before any detail open
 | 20 / 96 | 62.060 → 37.889 ms | 35.146 ms | 11.395 ms | 13.464 ms |
 
 The paired measurements use `eedf676`. All three first-open sequences stayed below 50 ms after the click. In the largest replay, the full click-through-ready interval grew from 200.701 to 206.047 ms, including the harness delay. Its overview, rows and rebuild logged 18.736, 3.392 and 5.508 ms of maintenance work, with no second build resolution during those steps. Before the click, the large replay still reached 53.295 ms. Inventory reached 60.473 ms with 58.101 ms in Parts, and Cart open reached 55.191 ms with 30.152 ms in preview UI. S06 and Android and visual validation remain open.
+
+### Simplify Cart warning summary before publication
+
+The preview prepares its warning count and tooltip from distinct warning keys while building its off-tree controls. The displayed states retain the detailed comparison's duplicate handling, component-specific keys and tooltip order. The warnings dialog still creates its full sorted rows when opened. Checkout and both preview freshness checks stay on their existing paths. The trace now distinguishes off-tree construction, panel attachment, warning button updates and surface registration.
+
+A hidden-attachment experiment passed the three scaled suites but raised the large first-open peak to 72.257 ms. Each hidden attachment took less than 0.2 ms and the final reveal still took 46.621 ms. That candidate was discarded. Its broad run stopped during onboarding before opening Cart. Kept as diagnostic evidence under `reports/player-fixtures/cart-preview-staged-*-20261128-034758734`.
+
+The revised Windows package `diagnostic-cart-warning-summary-win-20261128-035147613` passed with 2,245 frozen inputs and zero drift. The established, isolated Cart fixture passed 934 native checks with zero runtime errors. Coverage includes warning summary parity with detailed rows, header count and tooltip on an actual comparison, same-revision stock and fitted-state rejection, scroll, checkout retry and reservation release. Four scaled replays passed 328 checks with zero runtime errors across 68 complete interaction spans and their tails. Both 20-car traces are retained. The first submitted a 1.01 L coolant request at $4 before Cart opened, while the baseline and repeat submitted 1.00 L at $3. The 1-car, 5-car and repeat 20-car paired primary and backup databases matched stable ownership, fluids, balances and linked receipt results. All passed integrity and foreign-key checks and retained byte-identical driving settings. Independent high review approved the exact package and scoped evidence.
+
+| Owned cars / spares | Whole-frame cold Cart peak before → after | Preview UI on reveal before → after | Click through tested readiness before → after |
+| --- | ---: | ---: | ---: |
+| 1 / 0 | 30.340 → 34.587 ms | 6.139 → 0.347 ms | 402.785 → 402.942 ms |
+| 5 / 24 | 40.976 → 24.172 ms | 6.114 → 0.322 ms | 402.782 → 402.816 ms |
+| 20 / 96 | 55.191 → 25.617 ms | 30.152 → 0.350 ms | 402.760 → 402.757 ms |
+
+The table pairs `fea8293` with `reports/player-fixtures/cart-warning-summary-*-20261128-035247113` and the paired large repeat `cart-warning-summary-repeat-20cars-96spares-20261128-035549851`. The first large run peaked at 25.423 ms. In the repeat, off-tree construction took 4.158 ms and the reveal recorded 0.257 ms of attachment, 0.057 ms of warning UI and 0.022 ms of surface registration. The whole 1-car peak increased despite the shorter Cart scope. Every revised scaled run had a pre-selection Garage frame above 50 ms. The large repeat peaked there at 65.725 ms with 0.002 ms in Cart. The inclusive S06 gate, Android and visual validation remain open.

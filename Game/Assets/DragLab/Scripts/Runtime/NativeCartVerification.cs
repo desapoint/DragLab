@@ -259,8 +259,40 @@ namespace DragLab.Runtime
                 ? !note.ClassListContains("hidden") && note.text == "Express delivery included · "+DisplayUnits.Money(fee.DeliveryFee)+" (5–10% on missing stock)"
                 : note.ClassListContains("hidden")),"Displayed delivery charge matches the independently queried fee");
         }
+        void CheckCartWarningSummary()
+        {
+            (int Count,string Tooltip) Expected(SetupWarning[] current,SetupWarning[] planned)
+            {
+                var combined=NativeWarningOverview.Combine(current,planned,planned!=null);
+                return (combined.Length,combined.Length==0?"No warnings reported":
+                    string.Join(" · ",combined.GroupBy(w=>w.State).Select(g=>g.Count()+" "+g.Key.ToLowerInvariant())));
+            }
+            var currentCases=new[]{
+                new SetupWarning("Oil needs service","Oil condition","Service it"),
+                new SetupWarning("Oil needs service","Same title","Service it",true),
+                new SetupWarning("Component needs attention","Tires","Check tread"),
+                new SetupWarning("Component needs attention","Brakes","Check pads")
+            };
+            var plannedCases=new[]{
+                currentCases[0],currentCases[0],currentCases[2],new SetupWarning("Clutch may slip","Clutch","Check it")
+            };
+            var none=Array.Empty<SetupWarning>();
+            Check(new[]{(none,none),(currentCases,null),(none,plannedCases),(currentCases,none),(currentCases,plannedCases)}
+                .All(pair=>NativeWarningOverview.Summarize(pair.Item1,pair.Item2)==Expected(pair.Item1,pair.Item2)),
+                "Cart header counts match detailed warning states for duplicates, component keys, and empty comparisons");
+
+            var plot=shell.Root.Q<NativeDynoPlot>("cartDyno");
+            SetupWarning[] Warnings(string id)=>plot.Series.Single(series=>series.Id==id).CartInspection.Warnings
+                .Select(w=>new SetupWarning(w.Title,w.Explanation,w.Suggestion,w.Critical)).ToArray();
+            var expected=Expected(Warnings("Current"),Warnings("Plan"));
+            var button=shell.Root.Q<Button>("cartWarnings");
+            Check(button.Q<Label>().text=="Warnings · "+expected.Count&&button.tooltip==expected.Tooltip,
+                "Published Cart warning count and tooltip match the detailed live comparison");
+        }
+
         IEnumerator NativeCartStatChecks(WindowsKeyboardProbe input)
         {
+            CheckCartWarningSummary();
             var panel=shell.Root.Q<NativeStatsPanel>("cartStats");
             var p=game.Profile;var car=p.SelectedCar;
             int oracleFrame=Time.frameCount;

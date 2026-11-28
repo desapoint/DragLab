@@ -26,17 +26,17 @@ namespace DragLab.Runtime
             DetailAttach, DetailPublish, WindowBuild, WindowLayout, PurchaseOpen, PurchaseStage, InventoryListingPreparation,
             BrowserCurrent, BrowserPlanTotal, BrowserPlanProjection, Count
         }
-        internal enum CartPhase { SourceFreshness, SourceCapture, Total, FeeAndRowPrices, RowAndFooterUi, PhysicalQuery, PreviewUi }
+        internal enum CartPhase { SourceFreshness, SourceCapture, Total, FeeAndRowPrices, RowAndFooterUi, PhysicalQuery, PreviewUi, PreviewBuild, PreviewAttach, PreviewReveal, PreviewWarnings, PreviewSurfaces }
         internal enum OwnedPhase { GridBuild, BuildResolve, CardInspection, Preview, DetailBuild, DetailStatsAndDyno, RatingPreparation, RefillRecovery, Maintenance, MaintenanceRebuildPreview, MaintenancePrices, RatingPublication, DetailPublication, Count }
         internal enum LegacyGaragePhase { Garage, Fluids, Rebuild, RebuildQuote, Inspection, InspectionCapture, InspectionCalculate, Count }
-        static readonly string[] CartPhaseNames={"sourceFreshness","sourceCapture","total","feeAndRowPrices","rowAndFooterUi","physicalQuery","previewUi"};
+        static readonly string[] CartPhaseNames={"sourceFreshness","sourceCapture","total","feeAndRowPrices","rowAndFooterUi","physicalQuery","previewUi","previewBuild","previewAttach","previewReveal","previewWarnings","previewSurfaces"};
         static readonly int NativeSettingsApplySlot = Names.Length+(int)OwnedPhase.Count;
         static readonly int LegacyGarageStartSlot = NativeSettingsApplySlot+1;
         readonly double[] costs = new double[LegacyGarageStartSlot+(int)LegacyGaragePhase.Count];
         int legacyGarageCalls, legacyRebuildQuoteCalls, legacyInspectionCalculateCalls;
         int ownedRatingsDequeued, ownedRatingsAccepted;
         struct Row { public int frame,gc; public string phase; public double ms,a,b,c,d,e,f,g,h,i,j,k,l,m,n,settingsApply; public long bytes,unityBytes; }
-        struct CartDetailRow { public int frame;public string phase;public double sourceFreshness,sourceCapture,total,feeAndRowPrices,rowAndFooterUi,physicalQuery,previewUi;public long listingProofHits,listingValidationRuns; }
+        struct CartDetailRow { public int frame;public string phase;public double sourceFreshness,sourceCapture,total,feeAndRowPrices,rowAndFooterUi,physicalQuery,previewUi,previewBuild,previewAttach,previewReveal,previewWarnings,previewSurfaces;public long listingProofHits,listingValidationRuns; }
         struct OwnedDetailRow
         {
             public int frame;
@@ -215,7 +215,7 @@ namespace DragLab.Runtime
                 int frame=Time.frameCount;string phase=OverridePhase??Phase;
                 rows.Add(new Row{frame=frame,phase=phase,ms=(now-last)*1000.0/Stopwatch.Frequency,a=costs[0],b=costs[1],c=costs[2],d=costs[3],e=costs[4],f=costs[5],g=costs[6],h=costs[7],i=costs[8],j=costs[9],k=costs[10],l=costs[11],m=costs[12],n=costs[13],settingsApply=costs[NativeSettingsApplySlot],bytes=bytes-allocated,gc=gc-collections,unityBytes=gcAllocated.Valid?gcAllocated.LastValue:-1});
                 if(cartPhaseCosts[0]+cartPhaseCosts[1]+cartPhaseCosts[2]+cartPhaseCosts[3]+cartPhaseCosts[4]+cartPhaseCosts[5]+cartPhaseCosts[6]>0&&cartDetailRows.Count<100000)
-                    cartDetailRows.Add(new CartDetailRow{frame=frame,phase=phase,sourceFreshness=cartPhaseCosts[0],sourceCapture=cartPhaseCosts[1],total=cartPhaseCosts[2],feeAndRowPrices=cartPhaseCosts[3],rowAndFooterUi=cartPhaseCosts[4],physicalQuery=cartPhaseCosts[5],previewUi=cartPhaseCosts[6],listingProofHits=cartListingProofHits,listingValidationRuns=cartListingValidationRuns});
+                    cartDetailRows.Add(new CartDetailRow{frame=frame,phase=phase,sourceFreshness=cartPhaseCosts[0],sourceCapture=cartPhaseCosts[1],total=cartPhaseCosts[2],feeAndRowPrices=cartPhaseCosts[3],rowAndFooterUi=cartPhaseCosts[4],physicalQuery=cartPhaseCosts[5],previewUi=cartPhaseCosts[6],previewBuild=cartPhaseCosts[7],previewAttach=cartPhaseCosts[8],previewReveal=cartPhaseCosts[9],previewWarnings=cartPhaseCosts[10],previewSurfaces=cartPhaseCosts[11],listingProofHits=cartListingProofHits,listingValidationRuns=cartListingValidationRuns});
                 CaptureOwnedDetailRow(frame,phase);
                 CaptureLegacyGarageRow(frame,phase);
                 if(cartQueryMeasured&&cartQueryRows.Count<4096)
@@ -314,8 +314,8 @@ namespace DragLab.Runtime
                 }
             }
             if(cartDetailRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"cart-frame-detail.csv"),false,new UTF8Encoding(false))) {
-                writer.WriteLine("frame,phase,sourceFreshnessMs,sourceCaptureMs,totalMs,feeAndRowPricesMs,rowAndFooterUiMs,physicalQueryMs,previewUiMs,typedListingProofHits,typedListingValidationRuns");
-                foreach(var row in cartDetailRows)writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9},{10}",row.frame,row.phase,row.sourceFreshness,row.sourceCapture,row.total,row.feeAndRowPrices,row.rowAndFooterUi,row.physicalQuery,row.previewUi,row.listingProofHits,row.listingValidationRuns));
+                writer.WriteLine("frame,phase,sourceFreshnessMs,sourceCaptureMs,totalMs,feeAndRowPricesMs,rowAndFooterUiMs,physicalQueryMs,previewUiMs,typedListingProofHits,typedListingValidationRuns,previewBuildMs,previewAttachMs,previewRevealMs,previewWarningsMs,previewSurfacesMs");
+                foreach(var row in cartDetailRows)writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9},{10},{11:F3},{12:F3},{13:F3},{14:F3},{15:F3}",row.frame,row.phase,row.sourceFreshness,row.sourceCapture,row.total,row.feeAndRowPrices,row.rowAndFooterUi,row.physicalQuery,row.previewUi,row.listingProofHits,row.listingValidationRuns,row.previewBuild,row.previewAttach,row.previewReveal,row.previewWarnings,row.previewSurfaces));
             }
             if(ownedDetailRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"owned-frame-detail.csv"),false,new UTF8Encoding(false))) {
                 writer.WriteLine("frame,phase,gridBuildMs,buildResolveMs,cardInspectionMs,previewMs,detailBuildMs,detailStatsAndDynoMs,ratingPreparationMs,refillRecoveryMs,maintenanceMs,maintenanceRebuildPreviewMs,maintenancePricesMs,ratingPublicationMs,ratingsDequeued,ratingsAccepted,detailPublicationMs");

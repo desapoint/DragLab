@@ -24,6 +24,32 @@ namespace DragLab.Runtime
             var b=(compare?planned??Enumerable.Empty<SetupWarning>():Enumerable.Empty<SetupWarning>()).GroupBy(Key).ToDictionary(g=>g.Key,g=>g.OrderByDescending(w=>w.critical).First());
             return a.Keys.Union(b.Keys).Select(key=>{a.TryGetValue(key,out var old);b.TryGetValue(key,out var next);return new NativeWarningChange{Current=old,Planned=next,State=!compare?"Current":old==null?"Introduced":next==null?"Resolved":"Remaining"};}).OrderBy(w=>w.State=="Introduced"?0:w.State=="Remaining"?1:w.State=="Current"?0:2).ThenByDescending(w=>w.Display.critical).ThenBy(w=>w.Display.title,StringComparer.OrdinalIgnoreCase).ToArray();
         }
+        internal static (int Count,string Tooltip) Summarize(SetupWarning[] current,SetupWarning[] planned)
+        {
+            var currentKeys=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var warning in current)currentKeys.Add(Key(warning));
+            if(planned==null)
+            {
+                int count=currentKeys.Count;
+                return (count,count==0?"No warnings reported":count+" current");
+            }
+
+            var plannedKeys=new HashSet<string>(StringComparer.Ordinal);
+            int remaining=0;
+            foreach(var warning in planned)
+            {
+                string key=Key(warning);
+                if(plannedKeys.Add(key)&&currentKeys.Contains(key))remaining++;
+            }
+            int introduced=plannedKeys.Count-remaining,resolved=currentKeys.Count-remaining;
+            int total=introduced+remaining+resolved;
+            if(total==0)return (0,"No warnings reported");
+            var states=new List<string>(3);
+            if(introduced>0)states.Add(introduced+" introduced");
+            if(remaining>0)states.Add(remaining+" remaining");
+            if(resolved>0)states.Add(resolved+" resolved");
+            return (total,string.Join(" · ",states));
+        }
         static readonly KeyValuePair<PartCategory,string>[] partNames=Enum.GetValues(typeof(PartCategory)).Cast<PartCategory>().Select(c=>new KeyValuePair<PartCategory,string>(c,c.ToString())).ToArray();
         static bool HasWord(string text,string word)
         {

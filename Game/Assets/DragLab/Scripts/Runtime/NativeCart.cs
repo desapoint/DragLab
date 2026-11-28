@@ -384,6 +384,7 @@ namespace DragLab.Runtime
             internal readonly CultureInfo UiCulture = CultureInfo.CurrentUICulture;
             internal SetupWarning[] CurrentWarnings, PlannedWarnings;
             internal string WarningUnavailable;
+            internal (int Count,string Tooltip) WarningSummary;
             internal Dictionary<string, bool> StatGroups;
             internal bool Published;
         }
@@ -610,25 +611,33 @@ namespace DragLab.Runtime
                 content = BuildCartInspectionContent(car, request, units, plan, actual);
             pendingCartInspection = null;
             using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewUi))
+            using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewReveal))
             {
                 CartPreviewBuildCount++;
-                cartPreview.Clear();
-                cartWarnings.SetEnabled(true);
-                cartCurrentWarnings = content.CurrentWarnings;
-                cartPlannedWarnings = content.PlannedWarnings;
-                cartWarningUnavailable = content.WarningUnavailable;
-                SetWarningButton(cartWarnings, cartPlannedWarnings ?? cartCurrentWarnings);
-                if (!string.IsNullOrEmpty(car.engineAssemblyId))
+                using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewAttach))
+                    cartPreview.Clear();
+                using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewWarnings))
                 {
-                    var combined = NativeWarningOverview.Combine(cartCurrentWarnings, cartPlannedWarnings, cartPlannedWarnings != null);
-                    cartWarnings.Q<Label>().text = "Warnings · " + combined.Length;
-                    cartWarnings.tooltip = combined.Length == 0 ? "No warnings reported" : string.Join(" · ", combined.GroupBy(w => w.State).Select(g => g.Count() + " " + g.Key.ToLowerInvariant()));
+                    cartWarnings.SetEnabled(true);
+                    cartCurrentWarnings = content.CurrentWarnings;
+                    cartPlannedWarnings = content.PlannedWarnings;
+                    cartWarningUnavailable = content.WarningUnavailable;
+                    SetWarningButton(cartWarnings, cartPlannedWarnings ?? cartCurrentWarnings);
+                    if (!string.IsNullOrEmpty(car.engineAssemblyId))
+                    {
+                        cartWarnings.Q<Label>().text = "Warnings · " + content.WarningSummary.Count;
+                        cartWarnings.tooltip = content.WarningSummary.Tooltip;
+                    }
                 }
                 if (content.StatGroups != null) cartStatGroups[car.instanceId] = content.StatGroups;
                 content.Published = true;
-                RegisterStagedPartSurfaces(content.Surfaces);
-                cartPageSurfaces.AddRange(content.Surfaces);
-                foreach (var element in content.Elements) cartPreview.Add(element);
+                using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewSurfaces))
+                {
+                    RegisterStagedPartSurfaces(content.Surfaces);
+                    cartPageSurfaces.AddRange(content.Surfaces);
+                }
+                using (FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewAttach))
+                    foreach (var element in content.Elements) cartPreview.Add(element);
                 content.Surfaces.Clear();
                 content.Elements.Clear();
             }
@@ -639,6 +648,7 @@ namespace DragLab.Runtime
             CartQueryPhysicalResult plan, CartQueryPhysicalResult actual)
         {
             using var timing = FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewUi);
+            using var buildTiming=FramePacingProbe.MeasureCartPhase(FramePacingProbe.CartPhase.PreviewBuild);
             var content = new CartInspectionContent();
             string carId = car.instanceId;
             if (string.IsNullOrEmpty(car.engineAssemblyId))
@@ -654,6 +664,7 @@ namespace DragLab.Runtime
             var proposed = plan?.Proposed?.SingleOrDefault()?.Inspection;
             content.CurrentWarnings = CartWarnings(current) ?? Array.Empty<SetupWarning>();
             content.PlannedWarnings = CartWarnings(proposed);
+            content.WarningSummary=NativeWarningOverview.Summarize(content.CurrentWarnings,content.PlannedWarnings);
             var problem = request.Quote.TotalError ?? plan?.ErrorMessage ?? actual.ErrorMessage;
             content.WarningUnavailable = proposed == null ? "Planned inspection unavailable · " + (problem ?? "Check the installation plan.") : null;
             if (current == null || proposed == null)
