@@ -1,0 +1,46 @@
+# Unity and IDE outputs. Keep Assets, Packages and ProjectSettings searchable.
+/Game/Library/
+/Game/[Tt]emp/
+/Game/[Oo]bj/
+/Game/[Ll]ogs/
+/Game/UserSettings/
+/Game/Builds/
+/Game/build/
+/Game/.utmp/
+/Game/MemoryCaptures/
+/Game/Recordings/
+/Game/*.csproj
+/Game/*.sln
+/Game/*.slnx
+.vs/
+.idea/
+__pycache__/
+/tools/.test-bin/
+
+# Local metadata, attachments and duplicate art exports.
+/.git/
+/.codex-remote-attachments/
+/art/packages/
+/art/revisions/
+/art/roster-cel-v1/review/
+
+# Generated test runs. Keep the tracked plans, fixtures and evidence searchable.
+/Game/reports/
+/reports/player-fixtures/
+/reports/scene-fixtures/
+/reports/interface-screenshots/
+/reports/screenshot-tool-fixture/
+/reports/validation-batches/
+/reports/visual-validator-temp/
+/reports/save-refactor/**/diagnostic-*/
+/reports/**/*.log
+/reports/**/*.sqlite3*
+/reports/**/*.traceevents
+/reports/**/*.png
+/reports/**/*.wav
+/reports/**/*.zip
+/reports/**/frame-pacing.csv
+/reports/**/*-frame-detail.csv
+/reports/**/parts-frame-work.csv
+/reports/**/cart-query-work.csv
+/reports/**/capture-inputs.jsonl
