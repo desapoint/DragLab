@@ -38,8 +38,15 @@ namespace DragLab.Runtime
         Task ownedRatings;
         ConcurrentQueue<KeyValuePair<string,OwnedRatingResult>> ownedRatingUpdates;
         readonly Dictionary<string,long> ownedPendingContexts=new Dictionary<string,long>();
+        const int OwnedRatingResultsPerFrame=2;
+        int ownedRatingPublicationFrame=-1;
+        int ownedRatingResultsThisFrame;
         int ownedScopedRatingWorkers;
-        internal bool HasPendingOwnedRating => (ownedRatings!=null&&!ownedRatings.IsCompleted)||Volatile.Read(ref ownedScopedRatingWorkers)>0;
+        internal bool HasPendingOwnedRating => (ownedRatings!=null&&!ownedRatings.IsCompleted)||
+            Volatile.Read(ref ownedScopedRatingWorkers)>0||
+            (game?.ScreenName=="Garage"&&!game.ResetRequired&&Visible&&
+                InterfaceComparison.IsReplacement("Garage")&&HasQueuedOwnedRating);
+        bool HasQueuedOwnedRating=>ownedRatingUpdates!=null&&!ownedRatingUpdates.IsEmpty;
         string ownedDetailId;
         Vector2 ownedReturnScroll;
         long ownedDetailRevision;
@@ -104,35 +111,44 @@ namespace DragLab.Runtime
             if (!scopedRefill && (!ReferenceEquals(ownedProfile,profile) || ownedRevision != profile.revision || ownedSelection != profile.selectedOwnedVehicleId || ownedTorque != units || ownedOwnerEpoch!=ProfileStore.OwnerEpoch))
                 BuildOwnedCars(profile,units);
             AdvanceOwnedPreview();
-            if(ownedRatingUpdates==null)return;
-            var ready=new List<KeyValuePair<string,OwnedRatingResult>>();while(ownedRatingUpdates.TryDequeue(out var update)){ready.Add(update);}
+            PublishOwnedRatings(profile);
+        }
+
+        void PublishOwnedRatings(PlayerProfile profile)
+        {
             bool finished=ownedRatings!=null&&ownedRatings.IsCompleted;
-            if(ready.Count==0&&!finished)return;
+            if(!finished&&!HasQueuedOwnedRating)return;
+            using var publicationTiming=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.RatingPublication);
             var completed=ownedRatings;
-            if(finished){ownedRatings=null;}
+            if(finished)ownedRatings=null;
             try {
                 if(finished)completed.GetAwaiter().GetResult();
-                foreach (var rating in ready) {
-                    if(!TakeCurrentOwnedRating(profile,rating.Key,rating.Value))continue;
+                bool changed=false,comparisonChanged=false;
+                while(TryReadOwnedRating(profile,true,out var rating,out var current)) {
+                    if(!current)continue;
                     var label = ownedGrid.Q<Label>("carClass:"+rating.Key);
                     var value=rating.Value?.Rating;
                     string text=value==null?"Class unavailable · PP —":"Class "+value.performanceClass+" · PP "+value.points;
                     if (label != null) label.text = text;
                     RememberOwnedRating(rating.Key,rating.Value);
                     if(ownedEntries.TryGetValue(rating.Key,out var entry)){entry.Rating=value;entry.RatingPending=false;}
+                    changed=true;
+                    comparisonChanged|=rating.Key==ownedDetailId||rating.Key==profile.selectedOwnedVehicleId;
                     if (ownedDetailId == rating.Key) {
                         var detail = ownedDetailContent.Q<Label>(className:"car-class");
                         if (detail != null) detail.text = text;
                     }
                 }
-                ApplyOwnedQuery();
-                if(ownedDetailId!=null&&comparingOwnedId==ownedDetailId) {
+                if(!changed)return;
+                RefreshOwnedQueryAfterRating();
+                if(comparisonChanged&&ownedDetailId!=null&&comparingOwnedId==ownedDetailId) {
                     var panel=ownedDetailContent.Q<NativeStatsPanel>("ownedCarStats");
                     if(panel?.Proposed!=null&&ownedEntries.TryGetValue(ownedDetailId,out var entry))ComparisonSummary(ownedDetailContent.Q(className:"car-summary"),panel.Current.Inspection,panel.Proposed.Inspection,entry);
                 }
             } catch (Exception) {
                 ownedGrid.Query<Label>(className:"car-class").ForEach(label => label.text = "Class unavailable · PP —");
-                foreach(var entry in ownedEntries.Values)entry.RatingPending=false;ApplyOwnedQuery();
+                foreach(var entry in ownedEntries.Values)entry.RatingPending=false;
+                RefreshOwnedQueryAfterRating();
             }
         }
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
@@ -255,7 +271,7 @@ namespace DragLab.Runtime
             ownedRatingNodes[id]=ownedRatingRecency.AddLast(id);
             ownedRatingCache[id]=value;
         }
-        bool TakeCurrentOwnedRating(PlayerProfile owner,string id,OwnedRatingResult result)
+        bool TakeCurrentOwnedRating(PlayerProfile owner,string id,OwnedRatingResult result,bool invalidateOnStale)
         {
             if(result==null||!ownedPendingContexts.TryGetValue(id,out var pending)||pending!=result.Context)return false;
             ownedPendingContexts.Remove(id);
@@ -269,15 +285,36 @@ namespace DragLab.Runtime
             }
             // A same-revision edit can happen while a worker is running. Retire
             // its result and let the roster queue the now-current inspection.
-            InvalidateOwnedGrid();
+            if(invalidateOnStale)InvalidateOwnedGrid();
             return false;
         }
 
         void HarvestOwnedRatingUpdates(PlayerProfile owner)
         {
-            while (ownedRatingUpdates != null && ownedRatingUpdates.TryDequeue(out var update)) {
-                if(TakeCurrentOwnedRating(owner,update.Key,update.Value))RememberOwnedRating(update.Key,update.Value);
+            if(!HasQueuedOwnedRating)return;
+            using var timing=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.RatingPublication);
+            // Both harvests already run inside a roster rebuild that inspects current inputs.
+            while(TryReadOwnedRating(owner,false,out var update,out var current)) {
+                if(current)RememberOwnedRating(update.Key,update.Value);
             }
+        }
+
+        bool TryReadOwnedRating(PlayerProfile owner,bool invalidateOnStale,
+            out KeyValuePair<string,OwnedRatingResult> update,out bool current)
+        {
+            update=default;
+            current=false;
+            int frame=Time.frameCount;
+            if(ownedRatingPublicationFrame!=frame) {
+                ownedRatingPublicationFrame=frame;
+                ownedRatingResultsThisFrame=0;
+            }
+            if(ownedRatingResultsThisFrame>=OwnedRatingResultsPerFrame||ownedRatingUpdates==null||
+                !ownedRatingUpdates.TryDequeue(out update))return false;
+            ownedRatingResultsThisFrame++;
+            current=TakeCurrentOwnedRating(owner,update.Key,update.Value,invalidateOnStale);
+            FramePacingProbe.ObserveOwnedRatingResult(current);
+            return true;
         }
 
         void BuildOwnedCars(PlayerProfile profile,TorqueUnit units)
@@ -379,13 +416,14 @@ namespace DragLab.Runtime
             ApplyOwnedQuery();ownedScroll.scrollOffset = scroll; RefreshOwnedDetails(); ExcludeTabTraversal();
             // Rebuilding for unit/selection/cosmetic changes must not cancel an
             // identical in-flight physics batch and immediately schedule it again.
-            if(previousRatings!=null&&!previousRatings.IsCompleted
-                &&ownedCancellation!=null&&!ownedCancellation.IsCancellationRequested
+            bool hasUnpublishedWork=(previousRatings!=null&&!previousRatings.IsCompleted)||
+                Volatile.Read(ref ownedScopedRatingWorkers)>0||HasQueuedOwnedRating;
+            if(hasUnpublishedWork&&(ownedCancellation==null||!ownedCancellation.IsCancellationRequested)
                 &&probes.Count==ownedPendingContexts.Count
                 &&probes.All(p=>ownedPendingContexts.TryGetValue(p.Item1,out var prior)&&prior==p.Item2))
                 return;
             ownedCancellation?.Cancel();ownedCancellation?.Dispose();
-            ownedCancellation=null;ownedRatings=null;ownedPendingContexts.Clear();
+            ownedCancellation=null;ownedRatings=null;ownedRatingUpdates=null;ownedPendingContexts.Clear();
             if(probes.Count>0) {
                 // Main-thread preparation is required only for genuinely new
                 // work. An identical in-flight batch can skip this entire cost.

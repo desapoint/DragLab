@@ -1486,3 +1486,21 @@ The final three scaled Windows replays passed 246 checks with zero runtime error
 Paired samples use the same scaled fixtures as `12d45b4`. The new caption probe is available only in the current traces. The largest save also recorded a separate 75.510 ms Garage frame before selection and a 59.238 ms inventory transition. The cold detail click still exceeds the 50 ms S06 budget at every scale. S06 and Android validation remain open.
 
 Independent high review approved the scoped checkpoint after verifying the final build, raw interaction traces, and durable save pairs with typed refill receipt links. Wet-clutch service and component repairs were reviewed in source. Their full real-input interactions were outside these focused runs.
+
+### Bound owned-car rating publication per frame
+
+The Garage consumes up to two queued rating results per frame, including results checked during a roster rebuild and results rejected as stale. A same-input rebuild keeps the pending work when its contexts still match, including results queued at worker completion. The existing exact installed-state and authored-definition checks still run before a result can publish. When a stale result arrives during a rebuild, that rebuild already reads the latest inputs.
+
+Ordinary publication updates the finished car's rating and label. It reapplies the active grid query for Rank and PP sorting or filtering, and updates the comparison for a changed comparand. Default-order updates preserve the cards and their order. Owned rating completion while the dealership is visible leaves its active query alone. Explicit roster rebuilds retain their existing shared query refresh.
+
+The final Windows build `diagnostic-owned-rating-publication-verified-win-20261128-030226926` passed with 2,245 source inputs and zero drift. The focused publication and stale-cache suites each passed 14 real-input checks with zero runtime errors. They cover matching-input rebuilds, default order, applied PP sort, dealership isolation, no save writes, and a rejected old fluid rating followed by a valid replacement. An earlier prototype failed the default-order assertion because a stale harvest re-invalidated the roster during its rebuild. The final source suppresses that redundant invalidation inside the rebuild. The exact build's raw runs are `reports/player-fixtures/owned-rating-publication-verified-*-20261128-030322106`.
+
+The three scaled Windows runs passed 246 real-input checks with zero runtime errors. All 51 interaction spans include their readiness tails and terminal frames. All six primary and backup save comparisons passed SQLite integrity and foreign-key checks and matched stable ownership, component condition, fluids, linked refill receipts, and driving settings. Independent high review approved the scoped checkpoint after checking source hashes, the packaged DLL, traces, and durable pairs.
+
+| Owned cars / spares | Largest Garage frame before the first detail click, excluding startup | First detail click frame | Rating publication median / max |
+| --- | ---: | ---: | ---: |
+| 1 / 0 | 52.165 → 57.927 ms | 84.902 → 98.522 ms | 0.444 / 6.760 ms |
+| 5 / 24 | 53.311 → 57.730 ms | 85.402 → 90.369 ms | 0.367 / 8.954 ms |
+| 20 / 96 | 75.510 → 62.810 ms | 94.931 → 94.172 ms | 0.384 / 6.511 ms |
+
+Paired samples use the same workload as `c081690`. Publication medians cover 4, 8, and 19 frames with dequeues, respectively. The 20-car run accepted all 23 dequeued results, with four frames reaching two results. Its separate 62.810 ms frame included 6.511 ms of publication and 9.346 ms of preview work. Its 94.172 ms detail click and 917.445 ms initial sampled startup frame had zero rating publication. Cold detail and initial roster preparation remain the largest measured Garage costs. The 50 ms S06 gate and Android and visual validation remain open.

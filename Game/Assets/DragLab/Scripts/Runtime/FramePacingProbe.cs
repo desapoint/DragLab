@@ -27,13 +27,14 @@ namespace DragLab.Runtime
             BrowserCurrent, BrowserPlanTotal, BrowserPlanProjection, Count
         }
         internal enum CartPhase { SourceFreshness, SourceCapture, Total, FeeAndRowPrices, RowAndFooterUi, PhysicalQuery, PreviewUi }
-        internal enum OwnedPhase { GridBuild, BuildResolve, CardInspection, Preview, DetailBuild, DetailStatsAndDyno, RatingPreparation, RefillRecovery, Maintenance, MaintenanceRebuildPreview, MaintenancePrices, Count }
+        internal enum OwnedPhase { GridBuild, BuildResolve, CardInspection, Preview, DetailBuild, DetailStatsAndDyno, RatingPreparation, RefillRecovery, Maintenance, MaintenanceRebuildPreview, MaintenancePrices, RatingPublication, Count }
         internal enum LegacyGaragePhase { Garage, Fluids, Rebuild, RebuildQuote, Inspection, InspectionCapture, InspectionCalculate, Count }
         static readonly string[] CartPhaseNames={"sourceFreshness","sourceCapture","total","feeAndRowPrices","rowAndFooterUi","physicalQuery","previewUi"};
         static readonly int NativeSettingsApplySlot = Names.Length+(int)OwnedPhase.Count;
         static readonly int LegacyGarageStartSlot = NativeSettingsApplySlot+1;
         readonly double[] costs = new double[LegacyGarageStartSlot+(int)LegacyGaragePhase.Count];
         int legacyGarageCalls, legacyRebuildQuoteCalls, legacyInspectionCalculateCalls;
+        int ownedRatingsDequeued, ownedRatingsAccepted;
         struct Row { public int frame,gc; public string phase; public double ms,a,b,c,d,e,f,g,h,i,j,k,l,m,n,settingsApply; public long bytes,unityBytes; }
         struct CartDetailRow { public int frame;public string phase;public double sourceFreshness,sourceCapture,total,feeAndRowPrices,rowAndFooterUi,physicalQuery,previewUi;public long listingProofHits,listingValidationRuns; }
         struct OwnedDetailRow
@@ -41,7 +42,8 @@ namespace DragLab.Runtime
             public int frame;
             public string phase;
             public double gridBuild,buildResolve,cardInspection,preview,detailBuild,detailStatsAndDyno,ratingPreparation,refillRecovery;
-            public double maintenance,maintenanceRebuildPreview,maintenancePrices;
+            public double maintenance,maintenanceRebuildPreview,maintenancePrices,ratingPublication;
+            public int ratingsDequeued,ratingsAccepted;
         }
         struct LegacyGarageRow
         {
@@ -154,6 +156,13 @@ namespace DragLab.Runtime
         }
         public static Scope Measure(int slot) { return new Scope(slot); }
         internal static Scope MeasureOwnedPhase(OwnedPhase phase) => new Scope(Names.Length+(int)phase);
+        internal static void ObserveOwnedRatingResult(bool accepted)
+        {
+            var owner=instance;
+            if(owner==null)return;
+            owner.ownedRatingsDequeued++;
+            if(accepted)owner.ownedRatingsAccepted++;
+        }
         internal readonly struct SettingsApplyScope : IDisposable
         {
             readonly Scope frameScope;
@@ -233,6 +242,7 @@ namespace DragLab.Runtime
             Array.Clear(preferenceWorkTicks, 0, preferenceWorkTicks.Length);
             cartListingProofHits=cartListingValidationRuns=0;
             legacyGarageCalls=legacyRebuildQuoteCalls=legacyInspectionCalculateCalls=0;
+            ownedRatingsDequeued=ownedRatingsAccepted=0;
             Array.Clear(cartPhaseCosts,0,cartPhaseCosts.Length);
             Array.Clear(costs,0,costs.Length); last=now; allocated=GC.GetAllocatedBytesForCurrentThread(); collections=gc;
         }
@@ -243,14 +253,16 @@ namespace DragLab.Runtime
             double detailBuild=OwnedCost(OwnedPhase.DetailBuild);
             double refillRecovery=OwnedCost(OwnedPhase.RefillRecovery);
             double preview=OwnedCost(OwnedPhase.Preview);
-            if(gridBuild==0&&detailBuild==0&&refillRecovery==0&&preview==0) return;
+            double ratingPublication=OwnedCost(OwnedPhase.RatingPublication);
+            if(gridBuild==0&&detailBuild==0&&refillRecovery==0&&preview==0&&ratingPublication==0&&ownedRatingsDequeued==0) return;
             ownedDetailRows.Add(new OwnedDetailRow {
                 frame=frame,phase=phase,gridBuild=gridBuild,buildResolve=OwnedCost(OwnedPhase.BuildResolve),
                 cardInspection=OwnedCost(OwnedPhase.CardInspection),preview=preview,
                 detailBuild=detailBuild,detailStatsAndDyno=OwnedCost(OwnedPhase.DetailStatsAndDyno),
                 ratingPreparation=OwnedCost(OwnedPhase.RatingPreparation),refillRecovery=refillRecovery,
                 maintenance=OwnedCost(OwnedPhase.Maintenance),maintenanceRebuildPreview=OwnedCost(OwnedPhase.MaintenanceRebuildPreview),
-                maintenancePrices=OwnedCost(OwnedPhase.MaintenancePrices)
+                maintenancePrices=OwnedCost(OwnedPhase.MaintenancePrices),ratingPublication=ratingPublication,
+                ratingsDequeued=ownedRatingsDequeued,ratingsAccepted=ownedRatingsAccepted
             });
         }
         double OwnedCost(OwnedPhase phase) => costs[Names.Length+(int)phase];
@@ -305,10 +317,10 @@ namespace DragLab.Runtime
                 foreach(var row in cartDetailRows)writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9},{10}",row.frame,row.phase,row.sourceFreshness,row.sourceCapture,row.total,row.feeAndRowPrices,row.rowAndFooterUi,row.physicalQuery,row.previewUi,row.listingProofHits,row.listingValidationRuns));
             }
             if(ownedDetailRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"owned-frame-detail.csv"),false,new UTF8Encoding(false))) {
-                writer.WriteLine("frame,phase,gridBuildMs,buildResolveMs,cardInspectionMs,previewMs,detailBuildMs,detailStatsAndDynoMs,ratingPreparationMs,refillRecoveryMs,maintenanceMs,maintenanceRebuildPreviewMs,maintenancePricesMs");
+                writer.WriteLine("frame,phase,gridBuildMs,buildResolveMs,cardInspectionMs,previewMs,detailBuildMs,detailStatsAndDynoMs,ratingPreparationMs,refillRecoveryMs,maintenanceMs,maintenanceRebuildPreviewMs,maintenancePricesMs,ratingPublicationMs,ratingsDequeued,ratingsAccepted");
                 foreach(var row in ownedDetailRows)
-                    writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9:F3},{10:F3},{11:F3},{12:F3}",
-                        row.frame,row.phase,row.gridBuild,row.buildResolve,row.cardInspection,row.preview,row.detailBuild,row.detailStatsAndDyno,row.ratingPreparation,row.refillRecovery,row.maintenance,row.maintenanceRebuildPreview,row.maintenancePrices));
+                    writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9:F3},{10:F3},{11:F3},{12:F3},{13:F3},{14},{15}",
+                        row.frame,row.phase,row.gridBuild,row.buildResolve,row.cardInspection,row.preview,row.detailBuild,row.detailStatsAndDyno,row.ratingPreparation,row.refillRecovery,row.maintenance,row.maintenanceRebuildPreview,row.maintenancePrices,row.ratingPublication,row.ratingsDequeued,row.ratingsAccepted));
             }
             if(legacyGarageRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"legacy-garage-frame-detail.csv"),false,new UTF8Encoding(false))) {
                 writer.WriteLine("frame,phase,garageCalls,rebuildQuoteCalls,inspectionCalculateCalls,garageMs,fluidsMs,rebuildMs,rebuildQuoteMs,inspectionMs,inspectionCaptureMs,inspectionCalculateMs");

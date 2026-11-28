@@ -27,6 +27,7 @@ namespace DragLab.Runtime
         internal double?[] Minimum=new double?[5],Maximum=new double?[5]; // PP, HP, Nm, kg, %.
         internal OwnedCarSort Sort;
         internal bool Descending;
+        internal bool HasRatingFilter=>Rank!="All"||Minimum[0].HasValue||Maximum[0].HasValue;
         internal OwnedCarQuery Copy()=>new OwnedCarQuery {Search=Search,Rank=Rank,Drive=Drive,Type=Type,Gearbox=Gearbox,Induction=Induction,Status=Status,Affordability=Affordability,StockCondition=StockCondition,Minimum=(double?[])Minimum.Clone(),Maximum=(double?[])Maximum.Clone(),Sort=Sort,Descending=Descending};
         internal int FilterCount=>new[] {Rank,Drive,Type,Gearbox,Induction,Status,Affordability,StockCondition}.Count(s=>s!="All")+Enumerable.Range(0,5).Count(i=>Minimum[i].HasValue||Maximum[i].HasValue);
         static bool Choice(string filter,string value)=>filter=="All"||filter==value;

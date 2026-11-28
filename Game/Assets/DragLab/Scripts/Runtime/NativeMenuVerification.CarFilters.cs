@@ -16,6 +16,77 @@ namespace DragLab.Runtime
         {
             shell.Root.Q<ScrollView>("modalContent").ScrollTo(shell.Root.Q(id));yield return new WaitForSecondsRealtime(.1f);yield return Click(input,id);
         }
+        IEnumerator WaitForOwnedRatings()
+        {
+            float deadline=Time.realtimeSinceStartup+40;
+            while((shell.HasPendingOwnedRating||shell.OwnedEntries.Any(entry=>entry.RatingPending))&&Time.realtimeSinceStartup<deadline)
+                yield return null;
+            Check(!shell.HasPendingOwnedRating&&shell.OwnedEntries.All(entry=>!entry.RatingPending),
+                "Every owned rating completes publication");
+        }
+        IEnumerator OwnedRatingPublicationChecks(WindowsKeyboardProbe input)
+        {
+            var profile=game.Profile;
+            var cars=profile.cars.Select(car=>(Car:car,Oil:car.fluids.oilLitres)).ToArray();
+            var disk=System.IO.File.ReadAllBytes(ProfileStore.FilePath);
+            long revision=profile.revision;
+            string oldPhase=FramePacingProbe.OverridePhase;
+            Check(cars.Length>=5,"Rating publication fixture has multiple cars in the same roster");
+            try {
+                FramePacingProbe.OverridePhase="owned-ratings/default-order";
+                foreach(var item in cars)item.Car.fluids.oilLitres=item.Oil*.9;
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                int ratingRuns=shell.OwnedRatingRunCount;
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                Check(shell.OwnedRatingRunCount==ratingRuns,
+                    "A same-input rebuild preserves the pending ratings");
+                int queries=shell.OwnedQueryRefreshCount, builds=shell.OwnedGridBuildCount;
+                var cards=VisibleOwnedCards();
+                Check(shell.OwnedQuery.Sort==OwnedCarSort.OwnedOrder&&shell.OwnedEntries.Any(entry=>entry.RatingPending),
+                    "Default roster shows which cards are waiting for a rating");
+                yield return WaitForOwnedRatings();
+                Check(shell.OwnedQueryRefreshCount==queries&&shell.OwnedGridBuildCount==builds&&cards.SequenceEqual(VisibleOwnedCards()),
+                    "Default-order rating publication preserves card order without reapplying the grid query");
+                Check(shell.OwnedEntries.Any(entry=>entry.Rating!=null)&&shell.OwnedEntries.All(entry=>
+                    shell.Root.Q<Label>("carClass:"+entry.Id).text==(entry.Rating==null?"Class unavailable · PP —":
+                        "Class "+entry.Rating.performanceClass+" · PP "+entry.Rating.points)),
+                    "Class and PP labels report the corresponding completed rating");
+
+                FramePacingProbe.OverridePhase="owned-ratings/pp-sort";
+                yield return Click(input,"ownedCarSort");yield return CarFilterClick(input,"ownedSortBy:PP");
+                yield return CarFilterClick(input,"ownedSortDirection:Descending");yield return Click(input,"dialogApply");
+                foreach(var item in cars)item.Car.fluids.oilLitres=item.Oil*.8;
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                queries=shell.OwnedQueryRefreshCount; builds=shell.OwnedGridBuildCount;
+                yield return WaitForOwnedRatings();
+                var expected=shell.OwnedEntries.ToList();expected.Sort(shell.OwnedQuery.Compare);
+                Check(shell.OwnedQuery.Sort==OwnedCarSort.PP&&shell.OwnedQuery.Descending&&
+                    shell.OwnedQueryRefreshCount>queries&&shell.OwnedGridBuildCount==builds&&
+                    VisibleOwnedCards().Select(card=>card.name).SequenceEqual(expected.Select(entry=>"ownedCar:"+entry.Id)),
+                    "Rating publication reapplies a real PP sort and keeps unavailable values in stable order");
+
+                FramePacingProbe.OverridePhase="owned-ratings/dealer-isolation";
+                yield return Click(input,"garageDealer");
+                float dealerDeadline=Time.realtimeSinceStartup+40;
+                while(shell.CaptureTasksPending&&Time.realtimeSinceStartup<dealerDeadline)yield return null;
+                yield return null;
+                Check(!shell.CaptureTasksPending&&shell.Root.Q("dealerCarGrid").childCount>0,"Dealership ratings finish before the isolation check");
+                foreach(var item in cars)item.Car.fluids.oilLitres=item.Oil*.7;
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                queries=shell.OwnedQueryRefreshCount;
+                var dealerCards=shell.Root.Q("dealerCarGrid").Children().ToArray();
+                yield return WaitForOwnedRatings();
+                Check(shell.OwnedQueryRefreshCount==queries&&dealerCards.SequenceEqual(shell.Root.Q("dealerCarGrid").Children()),
+                    "Owned rating publication preserves the open dealership query and cards");
+                yield return Click(input,"garageOwned");
+                Check(profile.revision==revision&&disk.SequenceEqual(System.IO.File.ReadAllBytes(ProfileStore.FilePath)),
+                    "Rating publication and sorting do not persist the fixture's temporary fluid edits");
+            } finally {
+                FramePacingProbe.OverridePhase=oldPhase;
+                foreach(var item in cars)item.Car.fluids.oilLitres=item.Oil;
+                shell.ResetOwnedQuery();shell.InvalidateOwnedGrid();shell.Refresh();
+            }
+        }
         IEnumerator CarFilterChecks(WindowsKeyboardProbe input)
         {
             var profile=game.Profile;string baseline=JsonUtility.ToJson(profile),disk=System.IO.File.ReadAllText(ProfileStore.FilePath);

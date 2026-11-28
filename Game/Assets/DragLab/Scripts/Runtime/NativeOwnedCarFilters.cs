@@ -74,15 +74,28 @@ namespace DragLab.Runtime
             }
             noMatches.EnableInClassList("hidden",visible>0||BrowsingEntries.Count==0);
             ownedCount.text=visible+" / "+BrowsingEntries.Count;
-            bool waiting=BrowsingEntries.Values.Any(e=>e.RatingPending);
-            bool ratingFiltered=ownedQuery.Rank!="All"||ownedQuery.Minimum[0].HasValue||ownedQuery.Maximum[0].HasValue;
-            noMatches.text=waiting&&ratingFiltered?"Calculating ratings…":"No matching cars";
-            ownedCount.tooltip=waiting?"Class and PP estimates are calculating on copied builds. Unknown values remain unavailable; filtered results update when ready.":dealerMode?"Matching / dealership models":"Matching / owned cars";
+            RefreshCarQueryRatingStatus(noMatches);
             ownedFilter.Q<Label>().text="Filters"+(ownedQuery.FilterCount>0?" · "+ownedQuery.FilterCount:"");ownedFilter.EnableInClassList("selected",ownedQuery.FilterCount>0);
             ownedSort.Q<Label>().text=QuerySortName(ownedQuery.Sort)+(ownedQuery.Sort==OwnedCarSort.OwnedOrder&&!ownedQuery.Descending?"":ownedQuery.Descending?" ↓":" ↑");
             ownedSort.EnableInClassList("selected",ownedQuery.Sort!=OwnedCarSort.OwnedOrder||ownedQuery.Descending);
             ownedClear.SetEnabled(!string.IsNullOrWhiteSpace(ownedQuery.Search)||ownedQuery.FilterCount>0||ownedQuery.Sort!=OwnedCarSort.OwnedOrder||ownedQuery.Descending);
             if(resetScroll)(dealerMode?dealerScroll:ownedScroll).scrollOffset=Vector2.zero;
+        }
+
+        void RefreshOwnedQueryAfterRating()
+        {
+            if(dealerMode)return;
+            if(savedOwnedQuery.HasRatingFilter||savedOwnedQuery.Sort==OwnedCarSort.Rank||savedOwnedQuery.Sort==OwnedCarSort.PP)
+                ApplyOwnedQuery();
+            else
+                RefreshCarQueryRatingStatus(ownedNoMatches);
+        }
+
+        void RefreshCarQueryRatingStatus(Label noMatches)
+        {
+            bool waiting=BrowsingEntries.Values.Any(entry=>entry.RatingPending);
+            noMatches.text=waiting&&ownedQuery.HasRatingFilter?"Calculating ratings…":"No matching cars";
+            ownedCount.tooltip=waiting?"Class and PP estimates are calculating on copied builds. Unknown values remain unavailable; filtered results update when ready.":dealerMode?"Matching / dealership models":"Matching / owned cars";
         }
         void QueryChoices(VisualElement parent,string id,string label,string[] options,Func<string> get,Action<string> set,int perRow=5)
         {
