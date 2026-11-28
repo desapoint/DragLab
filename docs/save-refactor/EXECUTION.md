@@ -1504,3 +1504,21 @@ The three scaled Windows runs passed 246 real-input checks with zero runtime err
 | 20 / 96 | 75.510 → 62.810 ms | 94.931 → 94.172 ms | 0.384 / 6.511 ms |
 
 Paired samples use the same workload as `c081690`. Publication medians cover 4, 8, and 19 frames with dequeues, respectively. The 20-car run accepted all 23 dequeued results, with four frames reaching two results. Its separate 62.810 ms frame included 6.511 ms of publication and 9.346 ms of preview work. Its 94.172 ms detail click and 917.445 ms initial sampled startup frame had zero rating publication. Cold detail and initial roster preparation remain the largest measured Garage costs. The 50 ms S06 gate and Android and visual validation remain open.
+
+### Stage the first owned-car detail render
+
+Opening the native details shows the heading, summary, back control, Stats, Fitted parts and warnings on the first frame. The dyno and maintenance sections are filled on consecutive later frames on the Unity thread. Their placeholders preserve section order and are cancelled on Back or menu reset. Open dialogs pause the pending sections, and deterministic capture waits for the sections while the detail is visible and available. The regular refresh after a refill or comparison still builds the complete detail synchronously.
+
+Each pending stage checks the owner, revision, storage commit, target and the same exact fitted inspection used to build the opening view. A change discards the pending work through the roster refresh. The maintenance stage resolves the current build and reads live display prices. Existing service dialog and confirmation paths retain their own fresh quotes and durability checks.
+
+The final Windows package `diagnostic-garage-detail-sections-final-win-20261128-031802832` passed with 2,245 frozen source inputs and zero drift. An earlier build began before the freshness correction was final and failed the source hash comparison. The final native focused cache suite passed 20 checks with zero runtime errors. It covers immediate actions, Back cancellation, separate publication frames, and exact agreement between the dyno, Stats and maintenance after a same-revision fluid edit. The three scaled replays passed 246 checks with zero runtime errors across 51 complete interaction spans. All six primary and backup pairs matched stable save contents and linked refill outcomes, passed SQLite integrity and foreign-key checks, and retained byte-identical driving settings. Independent high review approved the exact source, package, native phase evidence and save comparisons. Raw results are under `reports/player-fixtures/garage-detail-sections-final-*-20261128-031823763`.
+
+The focused maintenance and rebuild suites passed another 65 and 18 real-input checks with zero runtime errors, including exact price captions, express reservation and checkout, and rebuild completion after a save reload.
+
+| Owned cars / spares | Click frame before → after | Next dyno frame | Next maintenance frame | Click through tested readiness before → after |
+| --- | ---: | ---: | ---: | ---: |
+| 1 / 0 | 98.522 → 32.620 ms | 22.616 ms | 48.068 ms | 200.714 → 200.330 ms |
+| 5 / 24 | 90.369 → 32.178 ms | 29.184 ms | 43.057 ms | 219.088 → 202.960 ms |
+| 20 / 96 | 94.172 → 36.866 ms | 22.534 ms | 62.060 ms | 200.337 → 200.701 ms |
+
+Paired samples are against `80865cb`. Readiness includes the existing real-click harness delay. On the 20-car save, the owner-thread scopes total 60.904 ms across the three frames, compared with 53.182 ms in the previous synchronous build. The improvement comes from spreading preparation across frames. The large maintenance frame still contains 35.936 ms in maintenance, and remaining spikes include the pre-click Garage transition, Inventory and Cart open. The full 50 ms S06 gate, Android run and visual acceptance remain open.

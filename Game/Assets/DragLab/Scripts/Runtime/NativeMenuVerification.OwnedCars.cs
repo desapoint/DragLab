@@ -184,6 +184,7 @@ namespace DragLab.Runtime
             try
             {
                 yield return OwnedPreviewLoadingChecks(car);
+                yield return OwnedDetailSectionChecks(input,car);
                 yield return Click(input,"ownedCar:"+id);
                 var plot=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
                 var actual=plot.Series[0].Inspection;
@@ -253,6 +254,68 @@ namespace DragLab.Runtime
                 unrelated.price=unrelatedPrice;
                 authored.power=power;
                 car.fluids.oilLitres=oil;
+            }
+        }
+
+        IEnumerator OwnedDetailSectionChecks(WindowsKeyboardProbe input,OwnedCar car)
+        {
+            var open=typeof(NativeMenuShell).GetMethod("OpenOwnedCar",BindingFlags.Instance|BindingFlags.NonPublic);
+            var back=typeof(NativeMenuShell).GetMethod("BackToOwnedCars",BindingFlags.Instance|BindingFlags.NonPublic);
+            byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);
+            open.Invoke(shell,new object[]{car.instanceId});
+            var cancelledDyno=shell.Root.Q("ownedDynoPending");
+            var cancelledMaintenance=shell.Root.Q("ownedMaintenancePending");
+            Check(shell.OwnedDetailSectionsPending&&shell.Root.Q<Button>("ownedStatsToggle").enabledInHierarchy&&
+                shell.Root.Q<Button>("ownedFittedParts").enabledInHierarchy&&cancelledDyno!=null&&cancelledMaintenance!=null&&
+                shell.Root.Q("carMaintenance")==null,
+                "Opening a car builds Stats and Fitted parts before its dyno and maintenance");
+            back.Invoke(shell,null);
+            yield return null;
+            Check(!shell.OwnedDetailSectionsPending&&cancelledDyno.panel==null&&cancelledMaintenance.panel==null&&
+                shell.Root.Q("ownedDynoPlot")==null&&shell.Root.Q("carMaintenance")==null,
+                "Leaving an unfinished detail cancels both pending sections");
+            open.Invoke(shell,new object[]{car.instanceId});
+            int openedFrame=Time.frameCount,dynoFrame=-1;
+            float deadline=Time.realtimeSinceStartup+10;
+            while(shell.OwnedDetailSectionsPending&&Time.realtimeSinceStartup<deadline)
+            {
+                if(dynoFrame<0&&shell.Root.Q("ownedDynoPlot")!=null)dynoFrame=Time.frameCount;
+                yield return null;
+            }
+            var plot=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+            Check(!shell.OwnedDetailSectionsPending&&dynoFrame>openedFrame&&Time.frameCount>dynoFrame&&plot?.Series.Count==2&&
+                shell.Root.Q("maintenanceFuel")!=null&&shell.Root.Q("maintenanceOil")!=null&&shell.Root.Q("maintenanceCoolant")!=null,
+                "Dyno and maintenance finish on separate frames with the same fitted curves and service controls");
+            Check(disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Phased detail opening leaves the durable save intact");
+            back.Invoke(shell,null);
+
+            double oil=car.fluids.oilLitres;
+            long revision=game.Profile.revision;
+            try
+            {
+                open.Invoke(shell,new object[]{car.instanceId});
+                var staleDyno=shell.Root.Q("ownedDynoPending");
+                car.fluids.oilLitres=oil+.125;
+                deadline=Time.realtimeSinceStartup+10;
+                while(shell.OwnedDetailSectionsPending&&Time.realtimeSinceStartup<deadline)yield return null;
+                plot=shell.Root.Q<NativeDynoPlot>("ownedDynoPlot");
+                Check(!shell.OwnedDetailSectionsPending&&staleDyno?.panel==null&&plot?.Series.Count==2&&
+                    plot.Series.All(series=>series.Inspection.source.startingFluids.oilLitres==car.fluids.oilLitres)&&
+                    game.Profile.revision==revision&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),
+                    "A same-revision fluid edit discards the pending view and publishes both curves from current state");
+                yield return Click(input,"ownedStatsToggle");
+                var stats=shell.Root.Q<NativeStatsPanel>("ownedCarStats");
+                var level=shell.Root.Q<Label>("maintenanceLevel:oil");
+                Check(ReferenceEquals(stats?.Current.Inspection,plot.Series[0].Inspection)&&
+                    level!=null&&level.text.StartsWith(car.fluids.oilLitres.ToString("F2")+" / ",StringComparison.Ordinal),
+                    "Stats, dyno and maintenance agree after a pending detail is replaced");
+                yield return Click(input,"ownedStatsToggle");
+            }
+            finally
+            {
+                back.Invoke(shell,null);
+                car.fluids.oilLitres=oil;
+                shell.InvalidateOwnedGrid();shell.Refresh();
             }
         }
 

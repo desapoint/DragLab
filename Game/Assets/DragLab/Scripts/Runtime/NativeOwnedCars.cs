@@ -53,6 +53,18 @@ namespace DragLab.Runtime
         VisualElement ownedDetails, ownedDetailContent;
         Button ownedUse;
         internal bool OwnedDetailsOpen => !dealerMode && ownedDetailId != null && game.ScreenName == "Garage" && Visible;
+        sealed class OwnedDetailSections
+        {
+            internal PlayerProfile Profile;
+            internal OwnedCar Car;
+            internal OwnedInspection Inspection;
+            internal long Revision,StorageCommit,OwnerEpoch;
+            internal int AuthoringRevision,NextFrame;
+            internal VisualElement Dyno,Maintenance;
+        }
+        OwnedDetailSections ownedDetailSections;
+        internal bool OwnedDetailSectionsPending=>ownedDetailSections!=null&&OwnedDetailsOpen&&!ModalOpen&&disposalCarId==null&&
+            !game.ResetRequired&&InterfaceComparison.IsReplacement("Garage");
         readonly List<RacingSurface> ownedSurfaces = new List<RacingSurface>();
         sealed class OwnedPreviewWork
         {
@@ -110,6 +122,7 @@ namespace DragLab.Runtime
                 scopedRefill=TryRefreshPublishedRefill(publication,profile,units);
             if (!scopedRefill && (!ReferenceEquals(ownedProfile,profile) || ownedRevision != profile.revision || ownedSelection != profile.selectedOwnedVehicleId || ownedTorque != units || ownedOwnerEpoch!=ProfileStore.OwnerEpoch))
                 BuildOwnedCars(profile,units);
+            AdvanceOwnedDetailSections(profile);
             AdvanceOwnedPreview();
             PublishOwnedRatings(profile);
         }
@@ -459,7 +472,7 @@ namespace DragLab.Runtime
             if (!game.Profile.cars.Exists(car => car.instanceId == id)) return;
             ownedReturnScroll = ownedScroll.scrollOffset;
             ownedDetailId = id;
-            RefreshOwnedDetails(); Refresh();
+            BuildOwnedDetails(true); Refresh();
         }
         void OpenOwnedCarRename()
         {
@@ -498,7 +511,9 @@ namespace DragLab.Runtime
             Refresh();
             ownedScroll.schedule.Execute(() => ownedScroll.scrollOffset = ownedReturnScroll);
         }
-        void RefreshOwnedDetails()
+        void RefreshOwnedDetails() => BuildOwnedDetails(false);
+
+        void BuildOwnedDetails(bool deferSections)
         {
             if (ownedDetailId == null) return;
             using var detailBuildPhase = FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailBuild);
@@ -528,8 +543,13 @@ namespace DragLab.Runtime
             QueueOwnedPreview(body,visual,detailBuild,car.paintHex,true);
             body.Add(CopyCarSummary(card.Q("carSummary")));
             if(comparing)ComparisonSummary(body.Q(className:"car-summary"),selected,viewedInspection.Stats,ownedEntries[car.instanceId]);
+            VisualElement pendingDyno=null;
             using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailStatsAndDyno)) {
-                body.Add(OwnedCarDyno(car,ref viewedInspection,comparing?selected:null));
+                if(deferSections&&!comparing&&!string.IsNullOrEmpty(car.engineAssemblyId)) {
+                    pendingDyno=OwnedDetailLoading("ownedDynoPending","car-dyno","Calculating dyno…");
+                    body.Add(pendingDyno);
+                }
+                else body.Add(OwnedCarDyno(car,ref viewedInspection,comparing?selected:null));
                 BuildOwnedStats(body,car,(viewedInspection??=InspectOwned(car))?.Stats,comparing?selected:null);
             }
             var summary=body.Q(className:"car-summary");
@@ -538,10 +558,68 @@ namespace DragLab.Runtime
             fitted.AddToClassList("action-button");fitted.AddToClassList("car-stats-button");fitted.AddToClassList("fitted-parts-button");fitted.AddToClassList("car-detail-action-last");fitted.Add(new FilledMenuIcon("Build"));primaryActions.Add(fitted);DecorateOwnedStats(fitted,RacingSurface.Kind.SecondaryAction);
             var secondaryActions=new VisualElement{name="ownedSecondaryActions"};secondaryActions.AddToClassList("car-detail-actions");summary.Add(secondaryActions);
             WarningButton(secondaryActions,"ownedDetailWarnings",CurrentOwnedWarnings(car),()=>OpenOwnedWarnings(car.instanceId),DecorateOwnedStats);
-            BuildOwnedMaintenance(car,detailBuild);
+            if(deferSections&&!comparing) {
+                var pendingMaintenance=OwnedDetailLoading("ownedMaintenancePending","car-maintenance","Loading maintenance…");
+                ownedDetailContent.Add(pendingMaintenance);
+                ownedDetailSections=new OwnedDetailSections {
+                    Profile=profile,Car=car,Inspection=viewedInspection,Revision=profile.revision,StorageCommit=profile.storageCommit,
+                    OwnerEpoch=ProfileStore.OwnerEpoch,AuthoringRevision=profile.catalog.AuthoringRevision,
+                    NextFrame=Time.frameCount+1,Dyno=pendingDyno,Maintenance=pendingMaintenance
+                };
+            }
+            else BuildOwnedMaintenance(car,detailBuild);
             if(car.usedHistory.Count>0){var history=new Button(()=>OpenDialog("Previous history",string.Join("\n",car.usedHistory),new[]{new DialogAction("Close",CloseDialog)})){name="ownedHistory",text="History",tabIndex=-1,focusable=false};history.AddToClassList("action-button");history.AddToClassList("car-stats-button");history.AddToClassList("car-detail-action-last");history.Add(new FilledMenuIcon("Data"));secondaryActions.Add(history);DecorateOwnedStats(history,RacingSurface.Kind.SecondaryAction);}
             ownedUse.SetEnabled(!current); ownedUse.tooltip = current ? "Already the current car" : "Use this owned car";
-            ExcludeTabTraversal();
+            ExcludeTabTraversal(ownedDetailContent);
+        }
+
+        static VisualElement OwnedDetailLoading(string id,string style,string text)
+        {
+            var target=new VisualElement {name=id,pickingMode=PickingMode.Ignore};
+            target.AddToClassList(style);
+            target.Add(new Label(text) {pickingMode=PickingMode.Ignore});
+            return target;
+        }
+
+        void AdvanceOwnedDetailSections(PlayerProfile profile)
+        {
+            var work=ownedDetailSections;
+            if(!OwnedDetailSectionsPending||Time.frameCount<work.NextFrame)return;
+            using var phase=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailPublication);
+            if(!ReferenceEquals(work.Profile,profile)||work.Revision!=profile.revision||
+                work.StorageCommit!=profile.storageCommit||work.OwnerEpoch!=ProfileStore.OwnerEpoch||
+                work.AuthoringRevision!=profile.catalog.AuthoringRevision||
+                work.Car.instanceId!=ownedDetailId||
+                !ReferenceEquals(work.Car,profile.cars.Find(car=>car.instanceId==ownedDetailId))||
+                work.Maintenance.parent!=ownedDetailContent||(work.Dyno!=null&&work.Dyno.parent==null)) {
+                InvalidateOwnedGrid();
+                return;
+            }
+            var inspection=InspectOwned(work.Car);
+            if(!ReferenceEquals(work.Inspection,inspection)) {
+                // The heading and actions still describe the opening inspection.
+                // Let the roster rebuild publish a single fresh view.
+                InvalidateOwnedGrid();
+                return;
+            }
+            if(work.Dyno!=null) {
+                using var dynoTiming=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailStatsAndDyno);
+                var parent=work.Dyno.parent;
+                int index=parent.IndexOf(work.Dyno);
+                var dyno=OwnedCarDyno(work.Car,ref inspection);
+                work.Dyno.RemoveFromHierarchy();
+                parent.Insert(index,dyno);
+                ExcludeTabTraversal(dyno);
+                work.Dyno=null;
+                work.NextFrame=Time.frameCount+1;
+                return;
+            }
+            ownedDetailSections=null;
+            BuildResolution build;
+            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
+                build=MechanicsOwnership.Resolve(profile,work.Car,profile.catalog);
+            BuildOwnedMaintenance(work.Car,build,work.Maintenance);
+            ExcludeTabTraversal(work.Maintenance);
         }
         static VisualElement CopyCarSummary(VisualElement original)
         {

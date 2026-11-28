@@ -13,19 +13,27 @@ namespace DragLab.Runtime
         readonly List<RacingSurface> maintenanceSurfaces = new List<RacingSurface>();
         void ClearOwnedDetailContent()
         {
+            ownedDetailSections=null;
             CancelOwnedDetailPreviews();
             foreach (var surface in maintenanceSurfaces) surfaces.Remove(surface);
             maintenanceSurfaces.Clear();
             foreach(var surface in ownedStatsSurfaces)surfaces.Remove(surface);ownedStatsSurfaces.Clear();
             ownedDetailContent.Clear();
         }
-        void BuildOwnedMaintenance(OwnedCar car,BuildResolution build)
+        void BuildOwnedMaintenance(OwnedCar car,BuildResolution build,VisualElement section=null)
         {
             using var maintenanceTiming=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.Maintenance);
             var profile=game.Profile; var catalog=profile.catalog;
             int PreviewPrice(PaymentRequest request)=>PaidEconomy.PreviewMaintenanceDisplay(profile,game.Costs,game.PricingPolicy,request,
                 DragLab.Domain.RuntimeEntropy.UtcNow.Ticks,car,build).cost;
-            var section=new VisualElement {name="carMaintenance"}; section.AddToClassList("car-maintenance"); ownedDetailContent.Add(section);
+            if(section==null) {
+                section=new VisualElement();
+                section.AddToClassList("car-maintenance");
+                ownedDetailContent.Add(section);
+            }
+            else section.Clear();
+            section.name="carMaintenance";
+            section.pickingMode=PickingMode.Position;
             var installedIds=new HashSet<string>(car.installed.slots.Select(binding=>binding.partInstanceId),StringComparer.Ordinal);
             var installed=profile.parts.Where(part=>installedIds.Contains(part.instanceId))
                 .Select(part=>(Part:part,Definition:catalog.Find(part.definitionId))).ToArray();
