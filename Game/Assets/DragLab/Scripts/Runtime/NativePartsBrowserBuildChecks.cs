@@ -582,7 +582,20 @@ namespace DragLab.Runtime
                         throw new InvalidOperationException("Inventory capture did not finish: "+builder.FailureReason);
                 Check(check,builder.State==NativePartBrowserBuildState.Capturing && builder.Model==null &&
                     builder.CompletedReadSet==null && builder.CacheBinding==null,
-                    "A finished Inventory capture waits for fresh price facts before typed binding");
+                    "Finished Inventory capture exposes neither the model nor its bindings");
+
+                var sources=Inputs(profile,page,prices:Array.Empty<NativePartsPriceFact>());
+                while(builder.State!=NativePartBrowserBuildState.Publishing)
+                {
+                    Check(check,!builder.NeedsFreshDisplayPrices&&builder.Model==null&&
+                        builder.CompletedReadSet==null&&builder.CacheBinding==null,
+                        "Empty-cart Inventory keeps initial prices private through "+builder.State);
+                    builder.Advance(sources,8,2.0);
+                    if(builder.Failed||++chunks>10000)
+                        throw new InvalidOperationException("Inventory preparation did not finish: "+builder.FailureReason);
+                }
+                Check(check,builder.NeedsFreshDisplayPrices&&builder.Model==null&&builder.CacheBinding==null,
+                    "Publishing needs fresh prices before exposing the prepared Inventory model");
 
                 var prices = Prices(profile,page);
                 if (changedPrice)
@@ -593,10 +606,27 @@ namespace DragLab.Runtime
                 builder.Advance(Inputs(profile,page,prices:prices),8,2.0);
                 Check(check,changedPrice
                     ? builder.Failed && builder.InputsChanged && builder.Model==null && builder.FailureReason.Contains("price facts changed")
-                    : builder.State==NativePartBrowserBuildState.Binding && builder.Model==null,
-                    changedPrice ? "A changed external price rejects the captured Inventory before binding" :
-                        "Matching fresh Inventory prices admit the complete capture to binding");
+                    : builder.Complete&&builder.Model!=null&&builder.CompletedReadSet!=null&&builder.CacheBinding!=null,
+                    changedPrice ? "A changed external price rejects the Inventory before publication" :
+                        "Matching fresh prices publish the complete Inventory model and bindings");
             }
+
+            var held=HoldAtState(profile,NativePartBrowserBuildState.Preparing,check,page:"Inventory");
+            var fuel=profile.SelectedCar.fuel;
+            double litres=fuel.litres;
+            try
+            {
+                fuel.litres=litres+.25;
+                held.Advance(Inputs(profile,"Inventory",prices:Array.Empty<NativePartsPriceFact>()),8,2.0);
+                Check(check,held.InputsChanged&&held.Model==null&&held.CacheBinding==null,
+                    "Private Inventory preparation still rejects a same-revision source edit without publishing");
+            }
+            finally { fuel.litres=litres; }
+
+            var cart=new[]{new PartCartLine{action=CartAction.SellUnit,assetId=profile.looseEngineElements.First().element.id}};
+            var cartBacked=HoldAtState(profile,NativePartBrowserBuildState.Binding,check,cart,page:"Inventory");
+            Check(check,cartBacked.NeedsFreshDisplayPrices,"Cart-backed Inventory retains fresh prices at its private binding boundary");
+            cartBacked.Cancel();
         }
 
         static void ObservedMutationRejectsAndRetry(PlayerProfile profile,Action<bool,string> check,string label,

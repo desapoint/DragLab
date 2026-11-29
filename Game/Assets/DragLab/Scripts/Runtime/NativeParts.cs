@@ -517,7 +517,11 @@ namespace DragLab.Runtime
             if(partWindowAwaitingLayout!=null){if(!partStepHeld)AdvancePartWindowLayout();return;}
             if(partWindowBuild!=null){if(!partStepHeld)AdvancePartWindow();return;}
             if(partQueryBuild!=null){AdvancePartQuery();return;}
-            if(!partActionsEnabled&&partsBrowser!=null){if(!TryFreshPartFence(out _,out var reason)){InvalidateAcceptedPartData(reason);return;}BeginPartQuery();return;}
+            if(!partActionsEnabled&&partsBrowser!=null)
+            {
+                if(!TryFreshPartFence(out _,out var reason,includePrices:!CanDeferInventoryDisplayPrices)){InvalidateAcceptedPartData(reason);return;}
+                BeginPartQuery();return;
+            }
             if(partsBrowser!=null&&partLastWindowAccepted&&partPublishedPresentationGeneration==partPresentationGeneration)
             {
                 EnsurePartWindowTicket();
@@ -533,6 +537,8 @@ namespace DragLab.Runtime
             var prices = includePrices ? CapturePartPriceFacts(p, page) : null;
             return new NativePartsBaseReadInputs(p,page,planned,game.CartLines,SharedUnitSettings.Current,NativePartsOwnerContext.Capture(),prices);
         }
+
+        bool CanDeferInventoryDisplayPrices=>game.PartsPage=="Inventory"&&game.CartLines.Count==0;
 
         List<NativePartsPriceFact> CapturePartPriceFacts(PlayerProfile p, string page)
         {
@@ -779,16 +785,15 @@ namespace DragLab.Runtime
             {partWindowGeneration++;partLastWindowAccepted=false;partActionsEnabled=false;SetPartCardsEnabled(false);ReleasePartSurfaces(ticket.Cards.Select(card=>card.Surface));ticket.Cards.Clear();partWindowBuild=null;return;}
             if(Math.Abs(ticket.ScrollY-scrollY)>=.01f||Math.Abs(ticket.ViewportHeight-height)>=.01f||Math.Abs(ticket.ViewportWidth-width)>=.01f)
             {
-                if(!TryFreshPartFence(out _,out var changedReason)){InvalidateAcceptedPartData(changedReason);return;}
+                if(!TryFreshPartFence(out _,out var changedReason,includePrices:!CanDeferInventoryDisplayPrices)){InvalidateAcceptedPartData(changedReason);return;}
                 partWindowGeneration++;partLastWindowAccepted=false;partActionsEnabled=false;SetPartCardsEnabled(false);
                 ReleasePartSurfaces(ticket.Cards.Select(card=>card.Surface));ticket.Cards.Clear();partWindowBuild=null;
                 EnsurePartWindowTicket();return;
             }
-            NativePartsBaseReadInputs fresh;string reason;
             // The card is detached. Keep live source checks for mixed-corner
             // specs, then regenerate prices before attaching the finished grid.
-            if(!TryFreshPartFence(out fresh,out reason,includePrices:ticket.CardsComplete)){InvalidateAcceptedPartData(reason);return;}
-            if(ticket.CardsComplete){PublishPartWindow(ticket,fresh);return;}
+            if(!TryFreshPartFence(out _,out var reason,includePrices:ticket.CardsComplete)){InvalidateAcceptedPartData(reason);return;}
+            if(ticket.CardsComplete){PublishPartWindow(ticket);return;}
             int index=ticket.First+ticket.Cards.Count;var entry=partMatches[index];long start=Stopwatch.GetTimestamp();var card=CreateStagedPartCard(entry,ticket.DataGeneration,ticket.PresentationGeneration);double elapsed=ElapsedPartMs(start);
             ticket.Add(card,elapsed);PartWindowCreateMilliseconds+=elapsed;
             if(partStepHoldRequested&&ticket.LastStepItems>0){partStepHoldRequested=false;partStepHeld=true;}
@@ -804,11 +809,10 @@ namespace DragLab.Runtime
             UpdatePartCardLabels(entry,labels);
             return new NativePartWindowBuild.Card{Entry=entry,Button=button,Labels=labels,Surface=surface,Click=click};
         }
-        void PublishPartWindow(NativePartWindowBuild ticket,NativePartsBaseReadInputs fresh)
+        void PublishPartWindow(NativePartWindowBuild ticket)
         {
             // Only AdvancePartWindow calls this immediately after its fresh
             // price/owner fence, without yielding or invoking application code.
-            if(!ValidatePartFence(fresh,out var reason)){InvalidateAcceptedPartData(reason);return;}
             if(ticket.DataGeneration!=partDataGeneration||ticket.PresentationGeneration!=partPresentationGeneration){InvalidatePartPresentation();return;}
             long start=Stopwatch.GetTimestamp();var oldGrid=partsGrid;
             if(partWindowLayoutFallback!=null)
@@ -875,23 +879,26 @@ namespace DragLab.Runtime
                 Visible&&InterfaceComparison.IsReplacement("Parts")&&!cartPageOpen&&!enginePageOpen&&
                 partsPage!=null&&!partsPage.ClassListContains("hidden")&&partsScroll!=null&&!partsScroll.ClassListContains("hidden");
             if(!contextCurrent){CancelPartQueryAndWindow();return;}
-            NativePartsBaseReadInputs fresh;string reason;
-            if(!TryFreshPartFence(out fresh,out reason)){InvalidateAcceptedPartData(reason);return;}
+            float scrollY=partsScroll.scrollOffset.y;
+            float viewportWidth=partsScroll.contentViewport.layout.width,viewportHeight=partsScroll.contentViewport.layout.height;
+            float contentHeight=partsScroll.contentContainer.layout.height;
+            bool geometryReady=AttachedPartWindowHasFiniteGeometry(ticket,viewportWidth,viewportHeight,scrollY,contentHeight);
+            var expected=geometryReady?NativeCardWindow.Calculate(partMatches.Count,scrollY,viewportHeight,partRowHeight):default;
+            bool rangeCurrent=geometryReady&&Math.Abs(ticket.ScrollY-scrollY)<.01f&&expected.First==ticket.First&&expected.Last==ticket.Last;
+            // A waiting or superseded Inventory window is disabled. Only an
+            // enabling window consumes sale prices; all attempts check live sources.
+            if(!TryFreshPartFence(out _,out var reason,includePrices:rangeCurrent||!CanDeferInventoryDisplayPrices)){InvalidateAcceptedPartData(reason);return;}
             if(ticket.DataGeneration!=partDataGeneration||ticket.PresentationGeneration!=partPresentationGeneration||
                 ticket.WindowGeneration!=partWindowGeneration||!ReferenceEquals(partsGrid,ticket.StagedGrid))
             {CancelPartQueryAndWindow();return;}
 
-            float scrollY=partsScroll.scrollOffset.y;
-            float viewportWidth=partsScroll.contentViewport.layout.width,viewportHeight=partsScroll.contentViewport.layout.height;
-            float contentHeight=partsScroll.contentContainer.layout.height;
-            if(!AttachedPartWindowHasFiniteGeometry(ticket,viewportWidth,viewportHeight,scrollY,contentHeight))
+            if(!geometryReady)
             {
                 if(++partWindowLayoutValidationAttempts>=MaxPartWindowLayoutValidationAttempts)
                     FailPartBrowserBuild("Parts card layout did not settle after "+MaxPartWindowLayoutValidationAttempts+" rendered checks.");
                 return;
             }
-            var expected=NativeCardWindow.Calculate(partMatches.Count,scrollY,viewportHeight,partRowHeight);
-            if(Math.Abs(ticket.ScrollY-scrollY)>=.01f||expected.First!=ticket.First||expected.Last!=ticket.Last)
+            if(!rangeCurrent)
             {
                 // Scroll or range intent superseded this ticket. Keep the
                 // disabled attached tree visible as a geometry fallback while

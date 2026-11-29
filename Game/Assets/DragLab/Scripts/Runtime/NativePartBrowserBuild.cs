@@ -18,6 +18,7 @@ namespace DragLab.Runtime
         readonly NativePartsBaseReadInputs initialInputs;
         readonly NativePartPreviewCache cache;
         readonly NativePartsBaseReadSet.CaptureSession capture;
+        readonly bool deferInventoryPrices;
         NativePartsBaseReadSet readSet;
         NativePartPreviewCache.TypedBinding cacheBinding;
         NativePartBrowser privateModel;
@@ -25,8 +26,9 @@ namespace DragLab.Runtime
         CartQueryInput previewCart;
         NativePartBrowserBuildState state=NativePartBrowserBuildState.Capturing;
         internal NativePartBrowserBuildState State=>state;
-        internal bool NeedsFreshDisplayPrices=>state!=NativePartBrowserBuildState.PricingPlan&&
-            state!=NativePartBrowserBuildState.ProjectingPlan&&state!=NativePartBrowserBuildState.ConstructingModel;
+        internal bool NeedsFreshDisplayPrices=>deferInventoryPrices?state==NativePartBrowserBuildState.Publishing:
+            state!=NativePartBrowserBuildState.PricingPlan&&state!=NativePartBrowserBuildState.ProjectingPlan&&
+            state!=NativePartBrowserBuildState.ConstructingModel;
         internal bool Complete=>state==NativePartBrowserBuildState.Complete;
         internal bool Failed=>state==NativePartBrowserBuildState.Failed||state==NativePartBrowserBuildState.Cancelled;
         internal bool InputsChanged{get;private set;}
@@ -48,7 +50,10 @@ namespace DragLab.Runtime
         internal NativePartPreviewCache.TypedBinding CacheBinding=>Complete?cacheBinding:null;
 
         NativePartBrowserBuild(NativePartsBaseReadInputs inputs,NativePartPreviewCache previewCache)
-        {initialInputs=inputs;cache=previewCache;capture=NativePartsBaseReadSet.BeginCapture(inputs);}
+        {
+            initialInputs=inputs;cache=previewCache;capture=NativePartsBaseReadSet.BeginCapture(inputs);
+            deferInventoryPrices=inputs.Page=="Inventory"&&inputs.Lines.Length==0;
+        }
 
         internal static NativePartBrowserBuild Begin(NativePartsBaseReadInputs inputs,NativePartPreviewCache cache=null)
         {
@@ -59,7 +64,7 @@ namespace DragLab.Runtime
         }
 
         // Partial capture uses the initial price facts and independently guards
-        // owner and source shape. Only a complete capture needs live price facts.
+        // owner and source shape. No outputs escape the private builder.
         internal bool AdvanceCapture(int itemCap,double softMilliseconds)
         {
             NativePartsOwnerContext.AssertMainThread();
@@ -89,7 +94,7 @@ namespace DragLab.Runtime
             if(state==NativePartBrowserBuildState.Capturing)
             {
                 if (!AdvanceCapture(itemCap,softMilliseconds)) return false;
-                long validateStart=Stopwatch.GetTimestamp();bool finished=capture.TryFinish(freshInputs,out readSet,out reason);
+                long validateStart=Stopwatch.GetTimestamp();bool finished=capture.TryFinish(freshInputs,out readSet,out reason,NeedsFreshDisplayPrices);
                 if(!finished){Fail(reason,true);return false;}
                 RecordValidation(validateStart,true);
                 state=NativePartBrowserBuildState.Binding;
@@ -98,8 +103,8 @@ namespace DragLab.Runtime
             if(state==NativePartBrowserBuildState.Binding)
             {
                 long bindStart=Stopwatch.GetTimestamp();
-                if(cache!=null){try{cacheBinding=cache.BindTyped(readSet,freshInputs);}catch(NativePartsStaleInputsException){RecordValidation(bindStart);throw;}}
-                else if(!readSet.MatchesCurrent(freshInputs,out var bindReason)){RecordValidation(bindStart);Fail(bindReason,true);return false;}
+                if(cache!=null){try{cacheBinding=cache.BindTyped(readSet,freshInputs,NeedsFreshDisplayPrices);}catch(NativePartsStaleInputsException){RecordValidation(bindStart);throw;}}
+                else if(!readSet.MatchesCurrent(freshInputs,out var bindReason,NeedsFreshDisplayPrices)){RecordValidation(bindStart);Fail(bindReason,true);return false;}
                 RecordValidation(bindStart);
                 state=NativePartBrowserBuildState.SettingUp;
                 return false;
@@ -107,11 +112,10 @@ namespace DragLab.Runtime
             if(state==NativePartBrowserBuildState.SettingUp||state==NativePartBrowserBuildState.PricingPlan||
                 state==NativePartBrowserBuildState.ProjectingPlan||state==NativePartBrowserBuildState.ConstructingModel)
             {
-                // Recheck source facts for each private step. Display prices are
-                // checked again before preparation, after the detached work.
+                // Recheck source facts for each private step. Empty-cart Inventory
+                // checks the initially captured display prices again at publication.
                 long setupFenceStart=Stopwatch.GetTimestamp();
-                bool setupCurrent=NeedsFreshDisplayPrices?readSet.MatchesCurrent(freshInputs,out reason)
-                    :readSet.MatchesCurrentSources(freshInputs,out reason);
+                bool setupCurrent=readSet.MatchesCurrent(freshInputs,out reason,NeedsFreshDisplayPrices);
                 RecordValidation(setupFenceStart,setupCurrent);
                 if(!setupCurrent){Fail(reason,true);return false;}
                 AdvanceSetup(freshInputs.Profile);
@@ -119,16 +123,15 @@ namespace DragLab.Runtime
             }
             if(state==NativePartBrowserBuildState.ValidatingSetup)
             {
-                long afterSetup=Stopwatch.GetTimestamp();bool stillCurrent=readSet.MatchesCurrent(freshInputs,out reason);RecordValidation(afterSetup,stillCurrent);
+                long afterSetup=Stopwatch.GetTimestamp();bool stillCurrent=readSet.MatchesCurrent(freshInputs,out reason,NeedsFreshDisplayPrices);RecordValidation(afterSetup,stillCurrent);
                 if(!stillCurrent){Fail(reason,true);return false;}
                 state=NativePartBrowserBuildState.Preparing;
                 return false;
             }
             if(state==NativePartBrowserBuildState.Preparing)
             {
-                // One full current comparison directly precedes each synchronous
-                // preparation chunk. The chunk does not yield or dispatch callbacks.
-                long validateStart=Stopwatch.GetTimestamp();bool current=readSet.MatchesCurrent(freshInputs,out reason);RecordValidation(validateStart,current);
+                // The private preparation chunk does not yield or dispatch callbacks.
+                long validateStart=Stopwatch.GetTimestamp();bool current=readSet.MatchesCurrent(freshInputs,out reason,NeedsFreshDisplayPrices);RecordValidation(validateStart,current);
                 if(!current){Fail(reason,true);return false;}
                 long prepareStart=Stopwatch.GetTimestamp();bool built=privateModel.AdvanceBuild(itemCap,softMilliseconds);double prep=ElapsedMs(prepareStart);
                 PreparationMilliseconds+=prep;LargestPreparationStepMilliseconds=Math.Max(LargestPreparationStepMilliseconds,prep);ItemsPrepared=privateModel.Entries.Count;

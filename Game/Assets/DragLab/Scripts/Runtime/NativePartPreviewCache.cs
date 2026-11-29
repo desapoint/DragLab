@@ -120,11 +120,11 @@ namespace DragLab.Runtime
         }
         internal CarInspection Inspection(string key,Func<CarInspection> calculate)
         {if(inspections.TryGetValue(key,out var value)){Hits++;return value;}Misses++;value=calculate();if(inspections.Count>=128)inspections.Clear();inspections[key]=value;return value;}
-        internal TypedBinding BindTyped(NativePartsBaseReadSet facts,NativePartsBaseReadInputs freshInputs)
+        internal TypedBinding BindTyped(NativePartsBaseReadSet facts,NativePartsBaseReadInputs freshInputs,bool comparePrices=true)
         {
             NativePartsOwnerContext.AssertMainThread();if(facts==null||freshInputs==null)throw new ArgumentNullException(facts==null?nameof(facts):nameof(freshInputs));
-            if(!facts.MatchesCurrent(freshInputs,out var reason))throw new NativePartsStaleInputsException(reason??"Typed cache binding requires a full current read-set fence.");
-            bool sameWide=typedFacts!=null&&typedFacts.SameWideCacheContext(facts)&&typedFacts.MatchesCurrent(freshInputs,out _);
+            if(!facts.MatchesCurrent(freshInputs,out var reason,comparePrices))throw new NativePartsStaleInputsException(reason??"Typed cache binding requires a current read-set fence.");
+            bool sameWide=typedFacts!=null&&typedFacts.SameWideCacheContext(facts)&&typedFacts.MatchesCurrent(freshInputs,out _,comparePrices);
             bool samePhysical=typedFacts!=null&&typedFacts.SamePhysicalInspectionInputs(facts);
             if(!sameWide){typedGeneration=checked(typedGeneration+1);typedComparisons.Clear();typedNodes.Clear();typedNodeKeys.Clear();plans.Clear();comparisons.Clear();recent.Clear();nodes.Clear();}
             CarInspection current=null,healthy=null;

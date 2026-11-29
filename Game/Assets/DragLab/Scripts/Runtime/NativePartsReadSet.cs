@@ -253,13 +253,13 @@ namespace DragLab.Runtime
                 double ms=ElapsedMs(start);facts.CaptureMilliseconds+=ms;
                 facts.LargestCaptureStepMilliseconds=Math.Max(facts.LargestCaptureStepMilliseconds,ms);return Complete;
             }
-            internal bool TryFinish(NativePartsBaseReadInputs currentInputs,out NativePartsBaseReadSet readSet,out string reason)
+            internal bool TryFinish(NativePartsBaseReadInputs currentInputs,out NativePartsBaseReadSet readSet,out string reason,bool comparePrices=true)
             {
                 AssertMainThread();long start=Stopwatch.GetTimestamp();readSet=null;reason=null;
                 if(staleOwner){reason="Selected owner changed during bounded capture.";FinalCompareMilliseconds=ElapsedMs(start);return false;}
                 if(facts.sourceShapeChanged){reason="Profile asset collections changed during bounded capture.";FinalCompareMilliseconds=ElapsedMs(start);return false;}
                 if(!Complete){reason="Base facts are not fully captured.";FinalCompareMilliseconds=ElapsedMs(start);facts.FinalCompareMilliseconds=FinalCompareMilliseconds;return false;}
-                bool matches=facts.MatchesCurrent(currentInputs,out reason);FinalCompareMilliseconds=ElapsedMs(start);facts.FinalCompareMilliseconds=FinalCompareMilliseconds;
+                bool matches=facts.MatchesCurrent(currentInputs,out reason,comparePrices);FinalCompareMilliseconds=ElapsedMs(start);facts.FinalCompareMilliseconds=FinalCompareMilliseconds;
                 if(!matches)return false;readSet=facts;return true;
             }
         }
@@ -298,7 +298,7 @@ namespace DragLab.Runtime
         internal bool MatchesCurrentSources(NativePartsBaseReadInputs currentInputs,out string reason)
             => MatchesCurrent(currentInputs,out reason,false);
 
-        bool MatchesCurrent(NativePartsBaseReadInputs currentInputs,out string reason,bool comparePrices)
+        internal bool MatchesCurrent(NativePartsBaseReadInputs currentInputs,out string reason,bool comparePrices)
         {
             AssertMainThread();long start=Stopwatch.GetTimestamp();try{return MatchesCurrentCore(currentInputs,out reason,comparePrices);}finally{FinalCompareMilliseconds=ElapsedMs(start);}
         }
