@@ -1618,3 +1618,13 @@ On the revised package, the `owned-roster-worker-{rating,cache,fitted,warnings}-
 The revised 1- and 5-car workloads in `s06-scaled-20261129-021608355` each passed 82 checks and all 17 intervals, including tails and terminal samples, with zero runtime errors. Each recorded interaction frame stayed below 50 ms. Garage-selection peaks were 43.429 and 47.870 ms. The earlier startup samples remain in the traces at 731.520 and 766.712 ms. Both primary and backup databases passed integrity and foreign-key checks and match the first worker candidate's stable projection. Driving settings match the pinned seed byte for byte. Broader UI coverage, Android and visual acceptance remain open.
 
 Independent high review approved the revised Windows checkpoint after reviewing source, frozen build evidence, and the terminal focused and scaled reports.
+
+### Direct Garage artwork projection experiment
+
+A Windows diagnostic projected the existing sprite layers directly into the native menu. The frozen Editor build passed 404 checks, and the frozen Windows build passed 49 preview and cache checks plus 93 fitted-part checks. Both builds used 2,245 inputs with zero source drift. The case with 20 cars and 96 spares passed all 82 native interactions on both the existing renderer and the experiment. Primary and backup database checks found equal stable records, fittings, fluid state, economy and refill outcomes. Driving settings matched byte for byte.
+
+The paired Garage selection peak rose from 50.595 ms to 51.480 ms. Each of the nine candidate workloads passed 82 interaction checks with zero runtime errors. Four exceeded the 50 ms limit on frame 5. The 5-car case with zero spares peaked at 51.501 ms. The 20-car cases with 0, 24 and 96 spares peaked at 53.671, 60.941 and 52.096 ms. The 5-car overrun had no rating publication on that frame.
+
+The deterministic 1,280 × 720 Garage captures changed 6,633 pixels, with 4,212 differing by more than 2 in at least one RGB channel. All differences fell within the displayed car artwork at x 101–274 and y 297–366. The capture metadata agreed, and the renderer geometry checks passed their numeric tolerances. The measured frame time and artwork differences ruled out this change. Independent high review confirmed the disposition. Production source and the published Windows player use the verified `23b17f5` renderer.
+
+The local `diagnostic-owned-direct-preview-win-20261129-022336641` directory under `reports/save-refactor/S06D2B1LIVE` holds the experimental patch and managed assembly, `timings-baseline.txt`, `timings-candidate.txt`, `timings-all-nine.txt`, `pair-state-and-timing.txt` and `screenshot-difference.txt`. The S06 timing gate and visual acceptance remain open.
