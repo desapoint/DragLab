@@ -28,8 +28,8 @@ These instructions apply to this repository and all its subdirectories.
 
 ## Tracked files and local artifacts
 
-- Respect the root `.rgignore` for repository searches. Scope ripgrep to relevant source directories and keep ignore rules enabled for broad searches. Update `.rgignore` when introducing generated output directories, and keep tracked source, docs, tools and fixtures searchable.
-- When checking generated test output, read the exact log or report for that run. Avoid broad scans of build, cache and report trees during performance tests, since the extra disk activity can affect measurements.
+- Respect the root `.rgignore` for recursive text and file searches, including `rg --files` and searches run by scripts or subagents. Pass the relevant source directories explicitly. Keep ignore rules enabled and avoid `rg -u`, `--no-ignore` and recursive fallback scans for repository-wide discovery. Update `.rgignore` when creating generated output directories. Keep tracked source, docs, tools and required fixtures searchable.
+- Read generated test output by its exact run path using the path printed by the runner or its manifest. While performance tests are collecting timings, keep unrelated searches, builds and other disk-heavy work idle, including work delegated to subagents. Read the active run's named status or result files when needed.
 - Track `Game/Assets` with its metadata, `Game/Packages`, `Game/ProjectSettings`, current source art, development/test tools, design documents and concise review reports/matrices.
 - Unity already uses Force Text serialization and Visible Meta Files. Preserve those settings and stable GUIDs; include the matching metadata when adding, renaming or deleting an asset.
 - Keep Unity caches, IDE-generated files, `Game/Builds`, raw screenshots/audio/logs, generated save fixtures and checkpoint ZIPs out of Git. Leave these local files intact.

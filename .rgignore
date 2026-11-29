@@ -12,10 +12,15 @@
 /Game/*.csproj
 /Game/*.sln
 /Game/*.slnx
+/Game/*.pidb
+/Game/*.booproj
+/Game/*.opendb
+/Game/*.VC.db
 .vs/
 .idea/
 __pycache__/
 /tools/.test-bin/
+/tools/backfire-v8-preview/
 
 # Local metadata, attachments and duplicate art exports.
 /.git/
@@ -32,6 +37,12 @@ __pycache__/
 /reports/screenshot-tool-fixture/
 /reports/validation-batches/
 /reports/visual-validator-temp/
+/reports/race-exit-regression/fixtures/
+/reports/part-statistics-audit-20261021/isolated-existing-checks/
+/reports/part-statistics-fixes-20261021/isolated-existing-checks/
+/reports/save-refactor/S06D2B1LIVE/
+/reports/save-refactor/S06G1/
+/reports/save-refactor/S06H1/
 /reports/save-refactor/**/diagnostic-*/
 /reports/**/*.log
 /reports/**/*.sqlite3*
