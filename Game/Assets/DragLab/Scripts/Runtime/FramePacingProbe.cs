@@ -8,6 +8,7 @@ using DragLab.Domain.Mechanics;
 using DragLab.Infrastructure;
 using UnityEngine;
 using Unity.Profiling;
+using EngineRecorder = UnityEngine.Profiling.Recorder;
 
 namespace DragLab.Runtime
 {
@@ -55,6 +56,25 @@ namespace DragLab.Runtime
         readonly List<CartDetailRow> cartDetailRows = new List<CartDetailRow>(4096);
         readonly List<OwnedDetailRow> ownedDetailRows = new List<OwnedDetailRow>(128);
         readonly List<LegacyGarageRow> legacyGarageRows = new List<LegacyGarageRow>(4096);
+        // Captures a deliberately small set of engine markers. Setup resolves support once;
+        // Update only copies fixed-size samples and never writes files.
+        const int EngineMarkerCapacity = 4096;
+        static readonly string[] EngineMarkerNames = {
+            "Main Thread", "UIElementsUpdatePanels", "UIElementsRepaintPanels",
+            "UIElements.UpdateLayout", "LayoutUpdater.ComputeLayout", "UIR.AdvanceFrame",
+            "UIR.GenerateEntries", "FinishFrameRendering",
+            "TimeUpdate.WaitForLastPresentationAndUpdateTime", "WaitForTargetFPS",
+            "DXGI.WaitOnSwapChain", "Update.ScriptRunDelayedDynamicFrameRate", "DelayedCallManager"
+        };
+        struct EngineMarkerRow
+        {
+            public int frame, completedEngineFrame, sampleMask;
+        }
+        List<EngineMarkerRow> engineMarkerRows;
+        long[] engineMarkerNanoseconds;
+        EngineRecorder[] engineMarkerRecorders;
+        string[] engineMarkerResolvedNames;
+        bool engineMarkerTruncated;
         readonly List<(int Frame,long[] Ticks)> cartQueryRows = new List<(int,long[])>();
         readonly List<(int Frame, string Phase, long[] Ticks)> preferenceWorkRows = new List<(int, string, long[])>();
         readonly double[] cartPhaseCosts=new double[CartPhaseNames.Length];
@@ -205,7 +225,37 @@ namespace DragLab.Runtime
                 instance.partsSamplePhases = new string[PartsWorkCapacity];
             }
             instance.gcAllocated = ProfilerRecorder.StartNew(ProfilerCategory.Memory,"GC Allocated In Frame");
+            if (Array.IndexOf(args, "--draglab-engine-marker-probe") >= 0)
+                instance.StartEngineMarkerProbe();
             DontDestroyOnLoad(instance.gameObject);
+        }
+        void StartEngineMarkerProbe()
+        {
+            engineMarkerRows = new List<EngineMarkerRow>(EngineMarkerCapacity);
+            engineMarkerRecorders = new EngineRecorder[EngineMarkerNames.Length];
+            engineMarkerResolvedNames = new string[EngineMarkerNames.Length];
+            engineMarkerNanoseconds = new long[EngineMarkerCapacity * EngineMarkerNames.Length];
+            for (int i = 0; i < EngineMarkerNames.Length; i++)
+            {
+                string markerName = i switch
+                {
+                    1 => "PreLateUpdate.UIElementsUpdatePanels",
+                    2 => "PostLateUpdate.UIElementsRepaintPanels",
+                    7 => "PostLateUpdate.FinishFrameRendering",
+                    _ => EngineMarkerNames[i]
+                };
+                var recorder = EngineRecorder.Get(markerName);
+                if (!recorder.isValid && markerName != EngineMarkerNames[i])
+                {
+                    markerName = EngineMarkerNames[i];
+                    recorder = EngineRecorder.Get(markerName);
+                }
+                if (!recorder.isValid) continue;
+                recorder.FilterToCurrentThread();
+                recorder.enabled = true;
+                engineMarkerRecorders[i] = recorder;
+                engineMarkerResolvedNames[i] = markerName;
+            }
         }
         void Update()
         {
@@ -213,6 +263,7 @@ namespace DragLab.Runtime
             int gc = GC.CollectionCount(0);
             if (last != 0 && rows.Count < 100000) {
                 int frame=Time.frameCount;string phase=OverridePhase??Phase;
+                CaptureEngineMarkerRow(frame);
                 rows.Add(new Row{frame=frame,phase=phase,ms=(now-last)*1000.0/Stopwatch.Frequency,a=costs[0],b=costs[1],c=costs[2],d=costs[3],e=costs[4],f=costs[5],g=costs[6],h=costs[7],i=costs[8],j=costs[9],k=costs[10],l=costs[11],m=costs[12],n=costs[13],settingsApply=costs[NativeSettingsApplySlot],bytes=bytes-allocated,gc=gc-collections,unityBytes=gcAllocated.Valid?gcAllocated.LastValue:-1});
                 if(cartPhaseCosts[0]+cartPhaseCosts[1]+cartPhaseCosts[2]+cartPhaseCosts[3]+cartPhaseCosts[4]+cartPhaseCosts[5]+cartPhaseCosts[6]>0&&cartDetailRows.Count<100000)
                     cartDetailRows.Add(new CartDetailRow{frame=frame,phase=phase,sourceFreshness=cartPhaseCosts[0],sourceCapture=cartPhaseCosts[1],total=cartPhaseCosts[2],feeAndRowPrices=cartPhaseCosts[3],rowAndFooterUi=cartPhaseCosts[4],physicalQuery=cartPhaseCosts[5],previewUi=cartPhaseCosts[6],previewBuild=cartPhaseCosts[7],previewAttach=cartPhaseCosts[8],previewReveal=cartPhaseCosts[9],previewWarnings=cartPhaseCosts[10],previewSurfaces=cartPhaseCosts[11],listingProofHits=cartListingProofHits,listingValidationRuns=cartListingValidationRuns});
@@ -245,6 +296,27 @@ namespace DragLab.Runtime
             ownedRatingsDequeued=ownedRatingsAccepted=0;
             Array.Clear(cartPhaseCosts,0,cartPhaseCosts.Length);
             Array.Clear(costs,0,costs.Length); last=now; allocated=GC.GetAllocatedBytesForCurrentThread(); collections=gc;
+        }
+        void CaptureEngineMarkerRow(int endingFrame)
+        {
+            if (engineMarkerRecorders == null || engineMarkerTruncated) return;
+            if (engineMarkerRows.Count == EngineMarkerCapacity)
+            {
+                engineMarkerTruncated = true;
+                StopEngineMarkerRecorders();
+                return;
+            }
+            int rowIndex = engineMarkerRows.Count;
+            int valueOffset = rowIndex * engineMarkerRecorders.Length;
+            int sampleMask = 0;
+            for (int i = 0; i < engineMarkerRecorders.Length; i++)
+            {
+                var recorder = engineMarkerRecorders[i];
+                if (recorder == null || recorder.sampleBlockCount == 0) continue;
+                engineMarkerNanoseconds[valueOffset + i] = recorder.elapsedNanoseconds;
+                sampleMask |= 1 << i;
+            }
+            engineMarkerRows.Add(new EngineMarkerRow { frame = endingFrame, completedEngineFrame = endingFrame - 1, sampleMask = sampleMask });
         }
         void CaptureOwnedDetailRow(int frame,string phase)
         {
@@ -343,7 +415,48 @@ namespace DragLab.Runtime
             }
             WritePartsWork();
             gcAllocated.Dispose();
+            WriteEngineMarkerRows();
         }
+        void WriteEngineMarkerRows()
+        {
+            if (engineMarkerRecorders == null) return;
+            using var writer = new StreamWriter(Path.Combine(folder, "engine-marker-frame-detail.csv"), false, new UTF8Encoding(false));
+            writer.WriteLine("# frame joins frame-pacing.csv; completedEngineFrame is the preceding Unity frame; markers are inclusive main-thread nanoseconds; blank means marker unavailable or absent this frame");
+            writer.WriteLine("# cap=" + EngineMarkerCapacity + ";truncated=" + engineMarkerTruncated + ";resolvedNames=" +
+                string.Join("|", Array.ConvertAll(engineMarkerResolvedNames, name => name ?? "unsupported")));
+            writer.WriteLine("frame,completedEngineFrame,sampleMask," + string.Join("Ns,", EngineMarkerNames) + "Ns");
+            for (int rowIndex = 0; rowIndex < engineMarkerRows.Count; rowIndex++)
+            {
+                var row = engineMarkerRows[rowIndex];
+                int valueOffset = rowIndex * EngineMarkerNames.Length;
+                writer.Write(row.frame.ToString(CultureInfo.InvariantCulture));
+                writer.Write(',');
+                writer.Write(row.completedEngineFrame.ToString(CultureInfo.InvariantCulture));
+                writer.Write(',');
+                writer.Write(row.sampleMask.ToString(CultureInfo.InvariantCulture));
+                for (int i = 0; i < EngineMarkerNames.Length; i++)
+                {
+                    writer.Write(',');
+                    if ((row.sampleMask & (1 << i)) != 0)
+                        writer.Write(engineMarkerNanoseconds[valueOffset + i].ToString(CultureInfo.InvariantCulture));
+                }
+                writer.WriteLine();
+            }
+        }
+        void StopEngineMarkerRecorders()
+        {
+            if (engineMarkerRecorders == null) return;
+            for (int i = 0; i < engineMarkerRecorders.Length; i++)
+            {
+                var recorder = engineMarkerRecorders[i];
+                if (recorder == null) continue;
+                recorder.enabled = false;
+                // The thread filter is shared by recorders sampling this marker.
+                recorder.CollectFromAllThreads();
+                engineMarkerRecorders[i] = null;
+            }
+        }
+        void OnDestroy() => StopEngineMarkerRecorders();
 
         void WritePartsWork()
         {
