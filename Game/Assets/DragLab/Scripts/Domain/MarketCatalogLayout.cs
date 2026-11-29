@@ -54,9 +54,11 @@ namespace DragLab.Domain.Mechanics
             internal PartDefinition[] definitions;
             internal PartDefinition[] semanticSnapshots;
             internal string[] ids;
+            internal string[] orderedKeys;
             internal Dictionary<string,string> keys;
             internal IReadOnlyList<ReadyProductGroup> shopGroups;
             internal IReadOnlyDictionary<string,ReadyProductGroup> shopGroupById;
+            internal bool HasShopGroups=>shopGroups!=null&&shopGroupById!=null&&shopGroupById.Count==definitions.Length;
         }
         // Main-thread opaque borrow of a completed canonical-key snapshot. It
         // retains no player stock and validation never recomputes Key/JSON.
@@ -75,24 +77,14 @@ namespace DragLab.Domain.Mechanics
             {
                 if(catalog==null||!readyKeys.TryGetValue(catalog,out var entry)||
                     entry.revision!=catalog.AuthoringRevision||entry.definitions.Length!=catalog.parts.Count||
-                    entry.shopGroups==null||entry.shopGroupById==null||entry.shopGroupById.Count!=entry.definitions.Length||
-                    entry.semanticSnapshots==null||entry.semanticSnapshots.Length!=entry.definitions.Length||entry.ids==null||entry.ids.Length!=entry.definitions.Length)return null;
+                    !entry.HasShopGroups)return null;
                 return new ReadyContentToken(catalog,entry);
             }
             internal bool MatchesCurrent(MechanicalCatalog current)
             {
-                if(!ReferenceEquals(current,catalog)||!readyKeys.TryGetValue(catalog,out var live)||
-                    !ReferenceEquals(live,snapshot)||!ReferenceEquals(snapshot.shopGroups,groups)||!ReferenceEquals(snapshot.shopGroupById,groupById)||snapshot.shopGroups==null||snapshot.shopGroupById==null||snapshot.revision!=catalog.AuthoringRevision||
-                    snapshot.definitions.Length!=catalog.parts.Count||snapshot.ids==null||snapshot.ids.Length!=snapshot.definitions.Length)return false;
-                for(int i=0;i<snapshot.definitions.Length;i++)
-                {
-                    var definition=catalog.parts[i];
-                    if(!ReferenceEquals(snapshot.definitions[i],definition)||
-                        definition.id!=snapshot.ids[i]||!snapshot.keys.ContainsKey(definition.id)||snapshot.semanticSnapshots==null||
-                        snapshot.semanticSnapshots.Length!=snapshot.definitions.Length||
-                        snapshot.semanticSnapshots[i]==null||!Same(definition,snapshot.semanticSnapshots[i]))return false;
-                }
-                return true;
+                return ReferenceEquals(current,catalog)&&readyKeys.TryGetValue(catalog,out var live)&&
+                    ReferenceEquals(live,snapshot)&&ReferenceEquals(snapshot.shopGroups,groups)&&
+                    ReferenceEquals(snapshot.shopGroupById,groupById)&&ProductKeysMatchCurrent(catalog,snapshot);
             }
             internal bool SameContent(ReadyContentToken other)
                 =>other!=null&&ReferenceEquals(catalog,other.catalog)&&ReferenceEquals(snapshot,other.snapshot);
@@ -136,16 +128,32 @@ namespace DragLab.Domain.Mechanics
                 }
             keys=entry.keys;return true;
         }
-        static bool ValidateReadyProductKeys(MechanicalCatalog catalog,KeySnapshot entry)
+
+        static bool TryReadyProductSnapshot(MechanicalCatalog catalog,out KeySnapshot entry,bool requireShopGroups=false)
         {
+            entry=null;
+            if(catalog==null||!readyKeys.TryGetValue(catalog,out var cached))return false;
+            if(requireShopGroups&&!cached.HasShopGroups)return false;
+            if(!ProductKeysMatchCurrent(catalog,cached))
+            {
+                readyKeys.Remove(catalog);
+                layouts.Remove(catalog);
+                return false;
+            }
+            entry=cached;
+            return true;
+        }
+
+        static bool ProductKeysMatchCurrent(MechanicalCatalog catalog,KeySnapshot entry)
+        {
+            if(entry.revision!=catalog.AuthoringRevision||entry.definitions.Length!=catalog.parts.Count||
+                entry.keys.Count!=entry.definitions.Length)return false;
             for(int i=0;i<entry.definitions.Length;i++)
             {
                 var definition=catalog.parts[i];
-                if(entry.definitions[i].id!=definition.id||
-                    !entry.keys.TryGetValue(definition.id,out var expected)||Key(definition)!=expected)
-                {
-                    readyKeys.Remove(catalog);layouts.Remove(catalog);return false;
-                }
+                if(!ReferenceEquals(entry.definitions[i],definition)||definition.id!=entry.ids[i]||
+                    !entry.keys.TryGetValue(entry.ids[i],out var key)||key!=entry.orderedKeys[i]||
+                    !Same(definition,entry.semanticSnapshots[i]))return false;
             }
             return true;
         }
@@ -160,11 +168,7 @@ namespace DragLab.Domain.Mechanics
             out IReadOnlyDictionary<string,ReadyProductGroup> groupById)
         {
             groups=null;groupById=null;
-            if(!TryReadyProductKeys(catalog,out _)||
-                !readyKeys.TryGetValue(catalog,out var entry)||entry.shopGroups==null||
-                entry.shopGroupById==null||entry.shopGroupById.Count!=catalog.parts.Count||
-                !ValidateReadyProductKeys(catalog,entry))
-                return false;
+            if(!TryReadyProductSnapshot(catalog,out var entry,requireShopGroups:true))return false;
             groups=entry.shopGroups;groupById=entry.shopGroupById;
             return true;
         }
@@ -175,28 +179,34 @@ namespace DragLab.Domain.Mechanics
                 revision!=catalog.AuthoringRevision||
                 definitions.Length!=catalog.parts.Count||definitions.Length!=keys.Count)
                 return false;
-            for(int i=0;i<definitions.Length;i++)
-                if(!ReferenceEquals(definitions[i],catalog.parts[i])||
-                    !keys.ContainsKey(definitions[i].id))return false;
-            var complete=new KeySnapshot{
-                revision=revision,definitions=definitions,ids=definitions.Select(d=>d.id).ToArray(),keys=keys,
-                semanticSnapshots=definitions.Select(d=>products.TryGetValue(d,out var cached)&&cached.snapshot!=null?cached.snapshot:null).ToArray()
+            var complete=new KeySnapshot {
+                revision=revision,definitions=definitions,keys=keys,
+                ids=new string[definitions.Length],orderedKeys=new string[definitions.Length],
+                semanticSnapshots=new PartDefinition[definitions.Length]
             };
-            if(complete.semanticSnapshots.Any(d=>d==null))return false;
+            for(int i=0;i<definitions.Length;i++)
+            {
+                var definition=definitions[i];
+                if(definition==null||!ReferenceEquals(definition,catalog.parts[i])||
+                    !keys.TryGetValue(definition.id,out var key)||!products.TryGetValue(definition,out var cached)||
+                    cached.snapshot==null||cached.key!=key||!Same(definition,cached.snapshot))return false;
+                complete.ids[i]=definition.id;
+                complete.orderedKeys[i]=key;
+                complete.semanticSnapshots[i]=cached.snapshot;
+            }
             readyKeys.Remove(catalog);
             readyKeys.Add(catalog,complete);
             return true;
         }
         static bool PublishShopProductGroups(MechanicalCatalog catalog,KeySnapshot expected,
             IReadOnlyList<ReadyProductGroup> groups,
-            IReadOnlyDictionary<string,ReadyProductGroup> groupById,
-            int revision,PartDefinition[] definitions)
+            IReadOnlyDictionary<string,ReadyProductGroup> groupById)
         {
-            if(catalog==null||groups==null||groupById==null||definitions==null||groupById.Count!=definitions.Length||
-                !readyKeys.TryGetValue(catalog,out var entry)||!ReferenceEquals(entry,expected)||entry.revision!=revision||
-                revision!=catalog.AuthoringRevision||definitions.Length!=catalog.parts.Count||
-                !definitions.SequenceEqual(catalog.parts)||!ValidateReadyProductKeys(catalog,entry))return false;
-            entry.shopGroups=groups;entry.shopGroupById=groupById;
+            if(!readyKeys.TryGetValue(catalog,out var entry)||!ReferenceEquals(entry,expected)||
+                !TryReadyProductSnapshot(catalog,out entry))return false;
+            if(entry.HasShopGroups)return true;
+            entry.shopGroups=groups;
+            entry.shopGroupById=groupById;
             return true;
         }
         static bool Same(PartDefinition a,PartDefinition b)
@@ -453,18 +463,11 @@ namespace DragLab.Domain.Mechanics
         internal static IEnumerable<object> WarmSteps(MechanicalCatalog catalog)
         {
             if(catalog==null)yield break;
-            bool groupsReady=TryReadyShopProductGroups(catalog,out _);
-            if(groupsReady&&TryReadyProductKeys(catalog,out var readyLayoutKeys)&&
-                layouts.TryGetValue(catalog,out var readyLayout)&&Matches(readyLayout,catalog,readyLayoutKeys))yield break;
-            var definitions=catalog.parts.ToArray();
-            int revision=catalog.AuthoringRevision;
-            Dictionary<string,string> keys;
-            bool haveKeys=TryReadyProductKeys(catalog,out keys);
-            if(haveKeys&&!groupsReady)
-                haveKeys=readyKeys.TryGetValue(catalog,out var cached)&&ValidateReadyProductKeys(catalog,cached);
-            if(!haveKeys)
+            if(!TryReadyProductSnapshot(catalog,out var snapshot))
             {
-                keys=new Dictionary<string,string>(StringComparer.Ordinal);
+                var definitions=catalog.parts.ToArray();
+                int revision=catalog.AuthoringRevision;
+                var keys=new Dictionary<string,string>(definitions.Length,StringComparer.Ordinal);
                 long start=System.Diagnostics.Stopwatch.GetTimestamp();
                 foreach(var definition in definitions)
                 {
@@ -478,23 +481,24 @@ namespace DragLab.Domain.Mechanics
                 }
                 // A replaced authored catalog or override change cannot publish
                 // keys derived from an earlier definition/revision.
-                if(!PublishProductKeys(catalog,definitions,revision,keys))
+                if(!PublishProductKeys(catalog,definitions,revision,keys)||
+                    !readyKeys.TryGetValue(catalog,out snapshot))
                     yield break;
             }
-            if(revision!=catalog.AuthoringRevision||
-                !definitions.SequenceEqual(catalog.parts))yield break;
-            if(!groupsReady)
+            if(snapshot.HasShopGroups&&layouts.TryGetValue(catalog,out var layout)&&
+                Matches(layout,catalog,snapshot.keys))yield break;
+            if(!snapshot.HasShopGroups)
             {
-                if(!readyKeys.TryGetValue(catalog,out var groupingSnapshot)||
-                    !ValidateReadyProductKeys(catalog,groupingSnapshot))yield break;
                 var byKey=new Dictionary<string,List<string>>(StringComparer.Ordinal);
                 var groupOrder=new List<string>();
                 long groupStart=System.Diagnostics.Stopwatch.GetTimestamp();int groupedCount=0;
-                foreach(var definition in definitions)
+                // Capture the grouping order and IDs before yielding. Authoring edits
+                // invalidate this draft at publication without changing its inputs.
+                for(int i=0;i<snapshot.ids.Length;i++)
                 {
-                    string key=keys[definition.id];
+                    string key=snapshot.orderedKeys[i];
                     if(!byKey.TryGetValue(key,out var ids)){ids=new List<string>();byKey.Add(key,ids);groupOrder.Add(key);}
-                    ids.Add(definition.id);
+                    ids.Add(snapshot.ids[i]);
                     if(++groupedCount>=512||(System.Diagnostics.Stopwatch.GetTimestamp()-groupStart)*1000.0/System.Diagnostics.Stopwatch.Frequency>=2.0)
                     {yield return "parts/shop grouping";groupedCount=0;groupStart=System.Diagnostics.Stopwatch.GetTimestamp();}
                 }
@@ -511,15 +515,18 @@ namespace DragLab.Domain.Mechanics
                         {yield return "parts/shop group publish";publishedCount=0;groupStart=System.Diagnostics.Stopwatch.GetTimestamp();}
                     }
                 }
-                if(!ValidateReadyProductKeys(catalog,groupingSnapshot))yield break;
                 var immutableGroupById=new ReadOnlyDictionary<string,ReadyProductGroup>(groupById);
-                if(!PublishShopProductGroups(catalog,groupingSnapshot,Array.AsReadOnly(shopGroups.ToArray()),immutableGroupById,revision,definitions))yield break;
+                if(!PublishShopProductGroups(catalog,snapshot,Array.AsReadOnly(shopGroups.ToArray()),immutableGroupById))yield break;
                 yield return "parts/shop ready";
             }
+            if(!readyKeys.TryGetValue(catalog,out var live)||!ReferenceEquals(live,snapshot)||
+                !TryReadyProductKeys(catalog,out var layoutKeys))yield break;
+            for(int i=0;i<snapshot.ids.Length;i++)
+                if(catalog.parts[i].id!=snapshot.ids[i])yield break;
             var models=catalog.parts.Where(d=>d.category==PartCategory.CylinderBlock)
                 .Select(d=>d.id.Split('/')[0]).Distinct().OrderBy(s=>s,StringComparer.Ordinal).ToArray();
             var specs=models.Select(catalog.Spec).ToArray();
-            foreach(var unused in GetSteps(catalog,keys,specs,_=>{}))yield return unused;
+            foreach(var unused in GetSteps(catalog,layoutKeys,specs,_=>{}))yield return unused;
         }
     }
 }

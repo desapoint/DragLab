@@ -127,10 +127,68 @@ namespace DragLab.Runtime
         static NativePartEntry NewEntry(NativePartBrowser browser,string definitionId)
             =>browser.Entries.Single(entry=>entry.Source=="New"&&entry.Definition.id==definitionId);
 
+        static void CheckSuspendedPublication(Action<bool,string> check)
+        {
+            var catalog=new MechanicalCatalog(Array.Empty<VehicleSpec>(),applyOverrides:false);
+            for(int i=0;i<513;i++)catalog.parts.Add(new PartDefinition{
+                id="ready/Brakes/"+i.ToString(System.Globalization.CultureInfo.InvariantCulture),category=PartCategory.Brakes,price=10
+            });
+            catalog.RebuildIndexes();
+            var definitions=catalog.parts.ToArray();
+            int revision=catalog.AuthoringRevision;
+            var keys=definitions.ToDictionary(d=>d.id,MarketCatalogLayout.Key,StringComparer.Ordinal);
+            var edited=definitions[definitions.Length-1];
+            edited.price++;
+            Check(check,!MarketCatalogLayout.PublishProductKeys(catalog,definitions,revision,keys),
+                "Key publication rejects a same-revision edit before another caller regenerates the key");
+            string regenerated=MarketCatalogLayout.Key(edited);
+            Check(check,!MarketCatalogLayout.PublishProductKeys(catalog,definitions,revision,keys),
+                "Key publication cannot pair a newly regenerated definition snapshot with the older draft key");
+            keys[edited.id]=regenerated;
+            Check(check,MarketCatalogLayout.PublishProductKeys(catalog,definitions,revision,keys),
+                "Key publication accepts a captured definition and its matching regenerated key");
+
+            using(var draft=MarketCatalogLayout.WarmSteps(catalog).GetEnumerator())
+            {
+                Check(check,draft.MoveNext()&&Equals(draft.Current,"parts/shop grouping")&&
+                    !MarketCatalogLayout.TryCaptureReadyContentToken(catalog,out _),
+                    "A grouping draft yields before exposing any ready groups");
+                string originalId=edited.id;
+                edited.id+="-edited";
+                while(draft.MoveNext()){}
+                Check(check,!MarketCatalogLayout.TryCaptureReadyContentToken(catalog,out _)&&
+                    !MarketCatalogLayout.TryReadyShopProductGroups(catalog,out _),
+                    "A same-revision ID edit during grouping rejects the whole draft without rebinding its rows");
+                edited.id=originalId;
+            }
+
+            Check(check,MarketCatalogLayout.PublishProductKeys(catalog,definitions,revision,keys),
+                "The restored authoring state can start a new grouping draft");
+            using var obsolete=MarketCatalogLayout.WarmSteps(catalog).GetEnumerator();
+            Check(check,obsolete.MoveNext()&&Equals(obsolete.Current,"parts/shop grouping"),
+                "The first grouping draft is suspended while another caller publishes replacement keys");
+            var newerKeys=new Dictionary<string,string>(keys,StringComparer.Ordinal);
+            Check(check,MarketCatalogLayout.PublishProductKeys(catalog,definitions,revision,newerKeys),
+                "The newer key publication replaces the snapshot captured by the suspended draft");
+            long requests=MarketCatalogLayout.CanonicalKeyRequestCount;
+            using var winner=MarketCatalogLayout.WarmSteps(catalog).GetEnumerator();
+            while(winner.MoveNext()&&!Equals(winner.Current,"parts/shop ready")){}
+            Check(check,MarketCatalogLayout.TryCaptureReadyContentToken(catalog,out var ready)&&ready.MatchesCurrent(catalog),
+                "The replacement can publish complete groups from the current authored catalog");
+            while(obsolete.MoveNext()){}
+            Check(check,ready.MatchesCurrent(catalog)&&MarketCatalogLayout.TryReadyShopProductGroups(catalog,out var groups)&&
+                groups.Sum(group=>group.DefinitionIds.Count)==definitions.Length&&MarketCatalogLayout.CanonicalKeyRequestCount==requests,
+                "A superseded draft preserves the newer complete grouping and typed validation does not regenerate keys");
+            newerKeys[edited.id]+="-edited";
+            Check(check,!ready.MatchesCurrent(catalog)&&!MarketCatalogLayout.TryReadyShopProductGroups(catalog,out _),
+                "An altered borrowed key value invalidates the published grouping without recomputing canonical keys");
+        }
+
         public static void Run(Action<bool,string> check,string fixtureDirectory)
         {
             if(check==null)throw new ArgumentNullException(nameof(check));
             if(string.IsNullOrWhiteSpace(fixtureDirectory))throw new ArgumentException("An isolated fixture directory is required.",nameof(fixtureDirectory));
+            CheckSuspendedPublication(check);
             string fixtureLabel=Path.GetFileName(Path.GetFullPath(fixtureDirectory));
             var vehicles=Resources.LoadAll<VehicleDefinition>("Data/Vehicles");
             Check(check,vehicles!=null&&vehicles.Length>0,"authored vehicle definitions load for ready-group fixture: "+fixtureLabel);
