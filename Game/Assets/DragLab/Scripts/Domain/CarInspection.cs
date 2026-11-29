@@ -112,7 +112,7 @@ namespace DragLab.Domain
             return car;
         }
         public static CarInspection Calculate(InspectionBuild source) => CalculatePrepared(source,PrepareCar(source));
-        // Preparation loads authored catalog data on the main thread. This method is pure domain math.
+        // Capture resolves catalog data first. Preparation and calculation on a detached build use domain objects only.
         public static CarInspection CalculatePrepared(InspectionBuild source,CarSimulation car,bool runProbe=true,Func<double,InspectionSteadyPoint> steadyOutput=null)
         {
             var result = new CarInspection { source = source, probeComplete=runProbe }; var b = source.build; var spec = b.spec; var tune = b.tune; var wheels = car.wheels;

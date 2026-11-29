@@ -14,7 +14,7 @@ namespace DragLab.Runtime
         internal int Order;
         internal double? Hp, Torque, Weight, Condition;
         internal BenchmarkResult Rating;
-        internal bool RatingPending;
+        internal bool RatingPending, InspectionPending;
         internal bool LockedCenter;
         internal bool? Affordable;
         internal string DriveLabel=>LockedCenter?"4×4":Drive;
@@ -28,6 +28,7 @@ namespace DragLab.Runtime
         internal OwnedCarSort Sort;
         internal bool Descending;
         internal bool HasRatingFilter=>Rank!="All"||Minimum[0].HasValue||Maximum[0].HasValue;
+        internal bool HasInspectionFilter=>Enumerable.Range(1,4).Any(i=>Minimum[i].HasValue||Maximum[i].HasValue);
         internal OwnedCarQuery Copy()=>new OwnedCarQuery {Search=Search,Rank=Rank,Drive=Drive,Type=Type,Gearbox=Gearbox,Induction=Induction,Status=Status,Affordability=Affordability,StockCondition=StockCondition,Minimum=(double?[])Minimum.Clone(),Maximum=(double?[])Maximum.Clone(),Sort=Sort,Descending=Descending};
         internal int FilterCount=>new[] {Rank,Drive,Type,Gearbox,Induction,Status,Affordability,StockCondition}.Count(s=>s!="All")+Enumerable.Range(0,5).Count(i=>Minimum[i].HasValue||Maximum[i].HasValue);
         static bool Choice(string filter,string value)=>filter=="All"||filter==value;

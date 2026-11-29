@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -29,8 +30,17 @@ namespace DragLab.Runtime
         sealed class OwnedRatingResult
         {
             internal long Context;
+            internal bool IsInspection;
+            internal CarInspection Inspection;
             internal BenchmarkResult Rating;
             internal CarInspection Driving;
+        }
+        sealed class OwnedRatingWork
+        {
+            internal string CarId;
+            internal long Context;
+            internal InspectionBuild Source;
+            internal bool Inspect;
         }
         readonly Dictionary<string,OwnedRatingResult> ownedRatingCache=new Dictionary<string,OwnedRatingResult>();
         readonly LinkedList<string> ownedRatingRecency=new LinkedList<string>();
@@ -122,7 +132,11 @@ namespace DragLab.Runtime
             bool scopedRefill=false;
             if(game.TryTakeManualRefillPublication(out var publication))
                 scopedRefill=TryRefreshPublishedRefill(publication,profile,units);
-            if (!scopedRefill && (!ReferenceEquals(ownedProfile,profile) || ownedRevision != profile.revision || ownedSelection != profile.selectedOwnedVehicleId || ownedTorque != units || ownedOwnerEpoch!=ProfileStore.OwnerEpoch))
+            if (!scopedRefill && (!ReferenceEquals(ownedProfile,profile) || ownedRevision != profile.revision ||
+                ownedStorageCommit!=profile.storageCommit||!ReferenceEquals(ownedCatalog,profile.catalog)||
+                ownedAuthoringRevision!=(profile.catalog?.AuthoringRevision??-1)||
+                ownedSelection != profile.selectedOwnedVehicleId || ownedTorque != units || ownedOwnerEpoch!=ProfileStore.OwnerEpoch||
+                ownedSaveSlot!=ProfileStore.SelectedSlot))
                 BuildOwnedCars(profile,units);
             AdvanceOwnedDetailSections(profile);
             AdvanceOwnedPreview();
@@ -138,9 +152,13 @@ namespace DragLab.Runtime
             if(finished)ownedRatings=null;
             try {
                 if(finished)completed.GetAwaiter().GetResult();
-                bool changed=false,comparisonChanged=false;
+                bool changed=false,comparisonChanged=false,inspectionChanged=false;
                 while(TryReadOwnedRating(profile,true,out var rating,out var current)) {
                     if(!current)continue;
+                    if(rating.Value.IsInspection) {
+                        inspectionChanged|=PublishOwnedCardInspection(rating.Key);
+                        continue;
+                    }
                     var label = ownedGrid.Q<Label>("carClass:"+rating.Key);
                     var value=rating.Value?.Rating;
                     string text=value==null?"Class unavailable · PP —":"Class "+value.performanceClass+" · PP "+value.points;
@@ -154,17 +172,64 @@ namespace DragLab.Runtime
                         if (detail != null) detail.text = text;
                     }
                 }
-                if(!changed)return;
-                RefreshOwnedQueryAfterRating();
+                if(!changed&&!inspectionChanged)return;
+                if(inspectionChanged&&OwnedQueryNeedsInspection())ApplyOwnedQuery();
+                else if(changed)RefreshOwnedQueryAfterRating();
+                else if(!dealerMode)RefreshCarQueryRatingStatus(ownedNoMatches);
                 if(comparisonChanged&&ownedDetailId!=null&&comparingOwnedId==ownedDetailId) {
                     var panel=ownedDetailContent.Q<NativeStatsPanel>("ownedCarStats");
                     if(panel?.Proposed!=null&&ownedEntries.TryGetValue(ownedDetailId,out var entry))ComparisonSummary(ownedDetailContent.Q(className:"car-summary"),panel.Current.Inspection,panel.Proposed.Inspection,entry);
                 }
             } catch (Exception) {
                 ownedGrid.Query<Label>(className:"car-class").ForEach(label => label.text = "Class unavailable · PP —");
-                foreach(var entry in ownedEntries.Values)entry.RatingPending=false;
-                RefreshOwnedQueryAfterRating();
+                foreach(var entry in ownedEntries.Values){
+                    entry.RatingPending=false;
+                    PublishOwnedCardInspection(entry.Id);
+                }
+                if(OwnedQueryNeedsInspection())ApplyOwnedQuery();
+                else RefreshOwnedQueryAfterRating();
             }
+        }
+
+        bool OwnedQueryNeedsInspection()=>!dealerMode&&(savedOwnedQuery.HasInspectionFilter||savedOwnedQuery.Status!="All"||
+            savedOwnedQuery.Sort>=OwnedCarSort.HP&&savedOwnedQuery.Sort<=OwnedCarSort.Condition);
+
+        bool PublishOwnedCardInspection(string id)
+        {
+            if(!ownedEntries.TryGetValue(id,out var entry)||!entry.InspectionPending||
+                !carInspections.TryGetValue(id,out var inspection))return false;
+            var card=ownedGrid.Q("ownedCar:"+id);
+            if(card==null)return false;
+            entry.InspectionPending=false;
+            var stats=inspection.Stats;
+            var warning=card.Q<Button>("ownedWarnings:"+id);
+            if(stats==null) {
+                if(warning!=null)SetWarningButton(warning,UnavailableOwnedWarnings(),true);
+                entry.Status="Unavailable";
+                var condition=card.Q<Label>(className:"car-condition");
+                if(condition!=null){
+                    condition.text="Build data unavailable";
+                    condition.RemoveFromClassList("car-ready");
+                    condition.RemoveFromClassList("car-warning");
+                    condition.AddToClassList("car-critical");
+                }
+                return true;
+            }
+            SetOwnedCardNumbers(entry,stats);
+            card.Q<Label>("ownedCardHp").text=stats.peakHp.ToString("F0");
+            card.Q<Label>("ownedCardTorque").text=OwnedCardTorque(stats,ownedTorque);
+            card.Q<Label>("ownedCardWeight").text=OwnedCardWeight(stats);
+            ownedWarningSnapshots[id]=stats.warnings.ToArray();
+            if(warning!=null)SetWarningButton(warning,ownedWarningSnapshots[id],true);
+            return true;
+        }
+
+        static void SetOwnedCardNumbers(OwnedCarEntry entry,CarInspection stats)
+        {
+            entry.Hp=stats.peakHp;
+            entry.Torque=stats.peakTorque;
+            entry.Weight=stats.vehicleMassKg;
+            entry.Condition=stats.condition*100;
         }
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
         internal bool HasPublishedRefillRatingForChecks(string id, double oil, double coolant)
@@ -223,20 +288,15 @@ namespace DragLab.Runtime
             if (hp == null || torque == null || weight == null || rating == null || warning == null) return false;
 
             OwnedInspection inspection;
-            CarSimulation prepared;
             try {
                 using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.CardInspection))
                     inspection = InspectOwned(car);
                 if (inspection == null) return false;
-                using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.RatingPreparation))
-                    prepared = CarInspection.PrepareCar(inspection.Stats.source);
             } catch (Exception) { return false; }
 
             var stats = inspection.Stats;
-            entry.Hp = stats.peakHp;
-            entry.Torque = stats.peakTorque;
-            entry.Weight = stats.vehicleMassKg;
-            entry.Condition = stats.condition * 100;
+            SetOwnedCardNumbers(entry,stats);
+            entry.InspectionPending = false;
             hp.text = stats.peakHp.ToString("F0");
             torque.text = OwnedCardTorque(stats, units);
             weight.text = OwnedCardWeight(stats);
@@ -246,28 +306,28 @@ namespace DragLab.Runtime
             entry.RatingPending = true;
             rating.text = "Class …";
             ownedPendingContexts[id] = inspection.Generation;
-            QueueScopedOwnedRating(id, inspection.Generation, inspection.Stats.source, prepared);
+            QueueScopedOwnedRating(id, inspection.Generation, inspection.Stats.source);
             return true;
         }
 
-        void QueueScopedOwnedRating(string id, long generation, InspectionBuild source, CarSimulation prepared)
+        void QueueScopedOwnedRating(string id, long generation, InspectionBuild source)
         {
             var updates = ownedRatingUpdates ??= new ConcurrentQueue<KeyValuePair<string, OwnedRatingResult>>();
             Interlocked.Increment(ref ownedScopedRatingWorkers);
             Task.Run(() => {
                 try {
-                    updates.Enqueue(new KeyValuePair<string, OwnedRatingResult>(id, CalculateOwnedRating(generation, source, prepared)));
+                    updates.Enqueue(new KeyValuePair<string, OwnedRatingResult>(id, CalculateOwnedRating(generation, source)));
                 } finally {
                     Interlocked.Decrement(ref ownedScopedRatingWorkers);
                 }
             });
         }
 
-        static OwnedRatingResult CalculateOwnedRating(long generation, InspectionBuild source, CarSimulation prepared)
+        static OwnedRatingResult CalculateOwnedRating(long generation, InspectionBuild source)
         {
             var result = new OwnedRatingResult { Context = generation };
             try {
-                var stats = CarInspection.CalculatePrepared(source, prepared);
+                var stats = CarInspection.Calculate(source);
                 result.Driving = stats;
                 if (stats.completed) result.Rating = Benchmark.Rating(stats.elapsed, stats.trapMps * 3.6);
             } catch (Exception) { }
@@ -289,28 +349,39 @@ namespace DragLab.Runtime
         bool TakeCurrentOwnedRating(PlayerProfile owner,string id,OwnedRatingResult result,bool invalidateOnStale)
         {
             if(result==null||!ownedPendingContexts.TryGetValue(id,out var pending)||pending!=result.Context)return false;
-            ownedPendingContexts.Remove(id);
             var car=owner.cars.Find(item=>item.instanceId==id);
             if(car!=null&&inspectionOwnerEpoch==ProfileStore.OwnerEpoch&&
                 carInspections.TryGetValue(id,out var inspection)&&inspection.Generation==pending)
             {
                 try {
-                    if(inspection.Matches(owner.catalog,ConcreteInstalledBuildInput.Capture(owner,car)))return true;
+                    if(inspection.Matches(owner.catalog,ConcreteInstalledBuildInput.Capture(owner,car))){
+                        if(result.IsInspection) {
+                            if(inspection.Stats==null) {
+                                inspection.Stats=result.Inspection;
+                                inspection.StatsUnavailable=result.Inspection==null;
+                            }
+                        }
+                        else ownedPendingContexts.Remove(id);
+                        return true;
+                    }
                 } catch(Exception) { }
             }
             // A same-revision edit can happen while a worker is running. Retire
             // its result and let the roster queue the now-current inspection.
+            ownedPendingContexts.Remove(id);
             if(invalidateOnStale)InvalidateOwnedGrid();
             return false;
         }
 
-        void HarvestOwnedRatingUpdates(PlayerProfile owner)
+        void HarvestOwnedRatingUpdates(PlayerProfile owner,bool publishInspections=false)
         {
             if(!HasQueuedOwnedRating)return;
             using var timing=FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.RatingPublication);
             // Both harvests already run inside a roster rebuild that inspects current inputs.
             while(TryReadOwnedRating(owner,false,out var update,out var current)) {
-                if(current)RememberOwnedRating(update.Key,update.Value);
+                if(!current)continue;
+                if(update.Value.IsInspection){if(publishInspections)PublishOwnedCardInspection(update.Key);}
+                else RememberOwnedRating(update.Key,update.Value);
             }
         }
 
@@ -356,7 +427,7 @@ namespace DragLab.Runtime
             ownedOwnerEpoch = ProfileStore.OwnerEpoch;
             ownedSaveSlot = ProfileStore.SelectedSlot;
             OwnedGridBuildCount++;ownedWarningSnapshots.Clear();warningProfile=profile;warningRevision=profile.revision;
-            var probes = new List<Tuple<string,long,InspectionBuild>>();
+            var probes = new List<OwnedRatingWork>();
             foreach (var car in profile.cars) {
                 string id = car.instanceId;
                 var entry=new OwnedCarEntry {Id=id,Order=ownedEntries.Count,Name=VehicleCollection.DisplayName(profile.catalog,car),Model=profile.catalog.Spec(car.vehicleId).displayName,Drive=profile.catalog.Spec(car.vehicleId).drive.ToString(),Type=BodyName(profile.catalog.Spec(car.vehicleId).bodyType),Status="Unavailable",RatingPending=true};ownedEntries.Add(id,entry);
@@ -383,19 +454,22 @@ namespace DragLab.Runtime
                         using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
                             build=MechanicsOwnership.Resolve(car,profile.catalog,lookup);
                         using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.CardInspection))
-                            inspected=InspectOwned(car,includeChassis:true,installed:lookup);
+                            inspected=InspectOwned(car,includeChassis:true,installed:lookup,deferStats:id!=ownedSelection);
                         if(inspected!=null)
                             CountOwnedServiceParts(profile.catalog,lookup,out failed,out worn);
                     }
                     QueueOwnedPreview(card,visual,build,car.paintHex,false);
-                    if(inspected==null)throw new InvalidOperationException("Inspection unavailable.");
+                    if(inspected==null||inspected.StatsUnavailable)throw new InvalidOperationException("Inspection unavailable.");
                     var stats=inspected.Stats;
-                    ownedWarningSnapshots[car.instanceId]=stats.warnings.ToArray();
-                    entry.Hp=stats.peakHp;entry.Torque=stats.peakTorque;entry.Weight=stats.vehicleMassKg;entry.Condition=stats.condition*100;entry.Drive=build.spec.drive.ToString();entry.Type=BodyName(build.spec.bodyType);entry.Gearbox=OwnedCarEntry.GearboxName(TransmissionDynamics.Configuration(build.spec,build.tune));entry.Induction=InductionName(new InductionProfile(build.spec,build.tune).type);entry.LockedCenter=build.spec.drive==DriveType.AWD&&AxleDriveDynamics.Configuration(build.spec,build.tune).mode==AwdMode.LockedCenter;
+                    if(stats!=null) {
+                        ownedWarningSnapshots[id]=stats.warnings.ToArray();
+                        SetOwnedCardNumbers(entry,stats);
+                    } else entry.InspectionPending=true;
+                    entry.Drive=build.spec.drive.ToString();entry.Type=BodyName(build.spec.bodyType);entry.Gearbox=OwnedCarEntry.GearboxName(TransmissionDynamics.Configuration(build.spec,build.tune));entry.Induction=InductionName(new InductionProfile(build.spec,build.tune).type);entry.LockedCenter=build.spec.drive==DriveType.AWD&&AxleDriveDynamics.Configuration(build.spec,build.tune).mode==AwdMode.LockedCenter;
                     var values = new VisualElement(); values.AddToClassList("car-card-stats"); info.Add(values);
-                    CarFact(values,"HP",stats.peakHp.ToString("F0")).name = "ownedCardHp";
-                    CarFact(values,"Torque",OwnedCardTorque(stats,units)).name = "ownedCardTorque";
-                    CarFact(values,"Weight",OwnedCardWeight(stats)).name = "ownedCardWeight";
+                    CarFact(values,"HP",stats==null?"—":stats.peakHp.ToString("F0")).name = "ownedCardHp";
+                    CarFact(values,"Torque",stats==null?"—":OwnedCardTorque(stats,units)).name = "ownedCardTorque";
+                    CarFact(values,"Weight",stats==null?"—":OwnedCardWeight(stats)).name = "ownedCardWeight";
                     long generation=inspected.Generation;
                     bool reusedRating=TryGetOwnedRating(car.instanceId,out var prior)&&prior.Context==generation;
                     if(reusedRating){entry.Rating=prior.Rating;entry.RatingPending=false;}
@@ -410,26 +484,36 @@ namespace DragLab.Runtime
                     if (!build.Drivable || build.warnings.Count > 0) {
                         var reason = new Label(string.IsNullOrEmpty(car.engineAssemblyId)?"No engine attached":build.errors.Concat(build.warnings).FirstOrDefault()); reason.AddToClassList("car-reason"); info.Add(reason);
                     }
-                    if(!reusedRating)probes.Add(Tuple.Create(car.instanceId,generation,stats.source));
+                    if(!reusedRating||stats==null)probes.Add(new OwnedRatingWork{
+                        CarId=id,Context=generation,Source=inspected.CurrentSource(),Inspect=stats==null
+                    });
                 } catch (Exception) {
                     entry.RatingPending=false;
+                    entry.InspectionPending=false;
                     var unavailable = new Label("Build data unavailable"); unavailable.AddToClassList("car-critical"); info.Add(unavailable);
                 }
-                var warningButton=WarningButton(heading,"ownedWarnings:"+id,CurrentOwnedWarnings(car),()=>OpenOwnedWarnings(id),(element,kind)=>{AddSurface(element,kind);ownedSurfaces.Add(element.Q<RacingSurface>());},true);
+                var warnings=entry.InspectionPending?Array.Empty<SetupWarning>():CurrentOwnedWarnings(car);
+                var warningButton=WarningButton(heading,"ownedWarnings:"+id,warnings,()=>OpenOwnedWarnings(id),(element,kind)=>{AddSurface(element,kind);ownedSurfaces.Add(element.Q<RacingSurface>());},true);
+                if(entry.InspectionPending){
+                    warningButton.RemoveFromClassList("warning-clear");
+                    warningButton.AddToClassList("warning-pending");
+                    warningButton.tooltip="Checking warnings…";
+                }
                 card.Query<VisualElement>().ForEach(element => { if (element != card) element.pickingMode = PickingMode.Ignore; });
                 warningButton.pickingMode=PickingMode.Position;
             }
             if (profile.cars.Count == 0) { var empty = new Label("No owned cars"); empty.AddToClassList("car-empty"); ownedGrid.Add(empty); }
             if(profile.cars.Count==0){var recovery=new Button(()=>game.OpenRecovery()){name="emptyGarageRecovery",text="Recovery work"};recovery.AddToClassList("action-button");ownedGrid.Add(recovery);AddSurface(recovery,RacingSurface.Kind.SecondaryAction);ownedSurfaces.Add(recovery.Q<RacingSurface>());}
             // Rating work can finish while cards are being constructed.
-            HarvestOwnedRatingUpdates(profile);
+            HarvestOwnedRatingUpdates(profile,publishInspections:true);
             for(int i=probes.Count-1;i>=0;i--){
                 var probe=probes[i];
-                if(!TryGetOwnedRating(probe.Item1,out var result)||result.Context!=probe.Item2)continue;
-                if(ownedEntries.TryGetValue(probe.Item1,out var entry)){
+                if(!TryGetOwnedRating(probe.CarId,out var result)||result.Context!=probe.Context)continue;
+                if(ownedEntries.TryGetValue(probe.CarId,out var entry)){
+                    if(entry.InspectionPending)continue;
                     entry.Rating=result.Rating;entry.RatingPending=false;
                 }
-                var label=ownedGrid.Q<Label>("carClass:"+probe.Item1);
+                var label=ownedGrid.Q<Label>("carClass:"+probe.CarId);
                 if(label!=null)label.text=result.Rating==null?"Class unavailable · PP —":
                     "Class "+result.Rating.performanceClass+" · PP "+result.Rating.points;
                 probes.RemoveAt(i);
@@ -441,38 +525,37 @@ namespace DragLab.Runtime
                 Volatile.Read(ref ownedScopedRatingWorkers)>0||HasQueuedOwnedRating;
             if(hasUnpublishedWork&&(ownedCancellation==null||!ownedCancellation.IsCancellationRequested)
                 &&probes.Count==ownedPendingContexts.Count
-                &&probes.All(p=>ownedPendingContexts.TryGetValue(p.Item1,out var prior)&&prior==p.Item2))
+                &&probes.All(p=>ownedPendingContexts.TryGetValue(p.CarId,out var prior)&&prior==p.Context))
                 return;
             ownedCancellation?.Cancel();ownedCancellation?.Dispose();
             ownedCancellation=null;ownedRatings=null;ownedRatingUpdates=null;ownedPendingContexts.Clear();
-            if(probes.Count>0) {
-                // Main-thread preparation is required only for genuinely new
-                // work. An identical in-flight batch can skip this entire cost.
-                List<Tuple<string,long,InspectionBuild,CarSimulation>> prepared;
-                using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.RatingPreparation)) {
-                    prepared=new List<Tuple<string,long,InspectionBuild,CarSimulation>>(probes.Count);
-                    foreach(var probe in probes){
-                        try{prepared.Add(Tuple.Create(probe.Item1,probe.Item2,probe.Item3,CarInspection.PrepareCar(probe.Item3)));}
-                        catch(Exception){
-                            var label=ownedGrid.Q<Label>("carClass:"+probe.Item1);
-                            if(label!=null)label.text="Class unavailable · PP —";
-                            if(ownedEntries.TryGetValue(probe.Item1,out var entry))entry.RatingPending=false;
-                        }
-                    }
+            if(probes.Count==0)return;
+            ownedCancellation=new CancellationTokenSource();var token=ownedCancellation.Token;
+            var updates=new ConcurrentQueue<KeyValuePair<string,OwnedRatingResult>>();ownedRatingUpdates=updates;
+            foreach(var probe in probes)ownedPendingContexts[probe.CarId]=probe.Context;
+            var culture=CultureInfo.ReadOnly((CultureInfo)CultureInfo.CurrentCulture.Clone());
+            OwnedRatingRunCount++;
+            ownedRatings=Task.Run(()=> {
+                CultureInfo.CurrentCulture=culture;
+                // Publish the quick, exact summaries before starting the longer
+                // quarter-mile probes. The worker owns no live save or UI objects.
+                var steady=new NativeSteadyOutputCache();
+                foreach(var probe in probes) {
+                    if(token.IsCancellationRequested)return;
+                    if(!probe.Inspect)continue;
+                    var result=new OwnedRatingResult{Context=probe.Context,IsInspection=true};
+                    try {
+                        var prepared=CarInspection.PrepareCar(probe.Source);
+                        result.Inspection=CarInspection.CalculatePrepared(probe.Source,prepared,false,steady.For(prepared.induction));
+                    } catch(Exception) { }
+                    updates.Enqueue(new KeyValuePair<string,OwnedRatingResult>(probe.CarId,result));
                 }
-                if(prepared.Count==0)return;
-                ownedCancellation=new CancellationTokenSource();var token=ownedCancellation.Token;
-                var updates=new ConcurrentQueue<KeyValuePair<string,OwnedRatingResult>>();ownedRatingUpdates=updates;
-                foreach(var probe in prepared)ownedPendingContexts[probe.Item1]=probe.Item2;
-                OwnedRatingRunCount++;
-                ownedRatings = Task.Run(() => {
-                    foreach (var probe in prepared) {
-                        if (token.IsCancellationRequested) break;
-                        var result = CalculateOwnedRating(probe.Item2, probe.Item3, probe.Item4);
-                        updates.Enqueue(new KeyValuePair<string,OwnedRatingResult>(probe.Item1,result));
-                    }
-                });
-            }
+                foreach(var probe in probes) {
+                    if(token.IsCancellationRequested)return;
+                    var result=CalculateOwnedRating(probe.Context,probe.Source);
+                    updates.Enqueue(new KeyValuePair<string,OwnedRatingResult>(probe.CarId,result));
+                }
+            });
         }
 
         static void CountOwnedServiceParts(MechanicalCatalog catalog,InstalledPartLookup installed,out int failed,out int worn)
@@ -571,6 +654,13 @@ namespace DragLab.Runtime
             using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
                 detailBuild = MechanicsOwnership.Resolve(profile,car,profile.catalog);
             QueueOwnedPreview(body,visual,detailBuild,car.paintHex,true);
+            // An actionable card may have been opened before its worker result.
+            // Build the requested car's exact summary before copying the detail header.
+            if(ownedEntries.TryGetValue(car.instanceId,out var rosterEntry)&&rosterEntry.InspectionPending&&
+                InspectOwned(car,includeChassis:true)!=null&&PublishOwnedCardInspection(car.instanceId)) {
+                if(OwnedQueryNeedsInspection())ApplyOwnedQuery();
+                else RefreshCarQueryRatingStatus(ownedNoMatches);
+            }
             body.Add(CopyCarSummary(card.Q("carSummary")));
             if(comparing)ComparisonSummary(body.Q(className:"car-summary"),selected,viewedInspection.Stats,ownedEntries[car.instanceId]);
             VisualElement pendingDyno=null;

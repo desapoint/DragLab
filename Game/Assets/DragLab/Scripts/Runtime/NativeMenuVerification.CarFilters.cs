@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Linq;
+using System.Reflection;
 using UnityEngine;
 using UnityEngine.UIElements;
 using DragLab.Domain;
@@ -19,10 +20,10 @@ namespace DragLab.Runtime
         IEnumerator WaitForOwnedRatings()
         {
             float deadline=Time.realtimeSinceStartup+40;
-            while((shell.HasPendingOwnedRating||shell.OwnedEntries.Any(entry=>entry.RatingPending))&&Time.realtimeSinceStartup<deadline)
+            while((shell.HasPendingOwnedRating||shell.OwnedEntries.Any(entry=>entry.RatingPending||entry.InspectionPending))&&Time.realtimeSinceStartup<deadline)
                 yield return null;
-            Check(!shell.HasPendingOwnedRating&&shell.OwnedEntries.All(entry=>!entry.RatingPending),
-                "Every owned rating completes publication");
+            Check(!shell.HasPendingOwnedRating&&shell.OwnedEntries.All(entry=>!entry.RatingPending&&!entry.InspectionPending),
+                "Every owned inspection and rating completes publication");
         }
         IEnumerator OwnedRatingPublicationChecks(WindowsKeyboardProbe input)
         {
@@ -36,10 +37,29 @@ namespace DragLab.Runtime
                 FramePacingProbe.OverridePhase="owned-ratings/default-order";
                 foreach(var item in cars)item.Car.fluids.oilLitres=item.Oil*.9;
                 shell.InvalidateOwnedGrid();shell.Refresh();
+                string selected=profile.SelectedCar.instanceId;
+                Check(VisibleOwnedCards().Length==cars.Length&&
+                    shell.OwnedEntries.Any(entry=>entry.InspectionPending&&entry.Id!=selected)&&
+                    shell.OwnedEntries.Any(entry=>entry.Id==selected&&!entry.InspectionPending&&entry.Hp.HasValue),
+                    "Cold roster exposes every card and the current car's exact facts before copied inspections finish");
+                Check(shell.OwnedEntries.Where(entry=>entry.InspectionPending).All(entry=>
+                    !entry.Hp.HasValue&&!entry.Torque.HasValue&&!entry.Weight.HasValue&&!entry.Condition.HasValue&&
+                    shell.Root.Q<Button>("ownedCar:"+entry.Id).enabledInHierarchy&&
+                    shell.Root.Q<Button>("ownedWarnings:"+entry.Id).ClassListContains("warning-pending")&&
+                    shell.Root.Q("ownedCar:"+entry.Id).Q<Label>("ownedCardHp").text=="—"),
+                    "Pending facts stay unknown and a cold card remains actionable");
                 int ratingRuns=shell.OwnedRatingRunCount;
                 shell.InvalidateOwnedGrid();shell.Refresh();
                 Check(shell.OwnedRatingRunCount==ratingRuns,
                     "A same-input rebuild preserves the pending ratings");
+                var opened=shell.OwnedEntries.Last(entry=>entry.InspectionPending);
+                var open=typeof(NativeMenuShell).GetMethod("OpenOwnedCar",BindingFlags.Instance|BindingFlags.NonPublic);
+                var back=typeof(NativeMenuShell).GetMethod("BackToOwnedCars",BindingFlags.Instance|BindingFlags.NonPublic);
+                open.Invoke(shell,new object[]{opened.Id});
+                Check(shell.OwnedDetailsOpen&&shell.Root.Q("ownedCarDetails").tooltip==opened.Id&&
+                    !opened.InspectionPending&&opened.Hp.HasValue&&shell.Root.Q<Button>("ownedFittedParts")!=null,
+                    "Opening a pending car shows its exact summary and fitted-parts action immediately");
+                back.Invoke(shell,null);
                 int queries=shell.OwnedQueryRefreshCount, builds=shell.OwnedGridBuildCount;
                 var cards=VisibleOwnedCards();
                 Check(shell.OwnedQuery.Sort==OwnedCarSort.OwnedOrder&&shell.OwnedEntries.Any(entry=>entry.RatingPending),
@@ -51,6 +71,42 @@ namespace DragLab.Runtime
                     shell.Root.Q<Label>("carClass:"+entry.Id).text==(entry.Rating==null?"Class unavailable · PP —":
                         "Class "+entry.Rating.performanceClass+" · PP "+entry.Rating.points)),
                     "Class and PP labels report the corresponding completed rating");
+
+                FramePacingProbe.OverridePhase="owned-ratings/inspection-freshness";
+                shell.OwnedQuery.Minimum[1]=0;
+                foreach(var item in cars)item.Car.fluids.oilLitres=item.Oil*.85;
+                shell.InvalidateOwnedGrid();shell.Refresh();
+                Check(shell.OwnedEntries.Any(entry=>entry.InspectionPending)&&VisibleOwnedCards().Length<cars.Length,
+                    "An HP range excludes pending measurements while inspection is running");
+                var changed=cars.Last(item=>item.Oil>.1&&shell.OwnedEntries.Any(entry=>entry.Id==item.Car.instanceId&&entry.InspectionPending));
+                var filter=typeof(NativeMenuShell).GetMethod("OpenOwnedCarFilters",BindingFlags.Instance|BindingFlags.NonPublic);
+                filter.Invoke(shell,new object[]{null});
+                var preview=shell.Root.Q<Label>("ownedFilterPreview");
+                Check(preview.text=="Calculating car stats…","The open filter marks its count pending while car facts are unknown");
+                var beforeSource=InspectionBuild.Capture(profile,changed.Car);
+                var before=CarInspection.CalculatePrepared(beforeSource,CarInspection.PrepareCar(beforeSource),false);
+                changed.Car.fluids.oilLitres=changed.Oil*.75;
+                var source=InspectionBuild.Capture(profile,changed.Car);
+                var expectedInspection=CarInspection.CalculatePrepared(source,CarInspection.PrepareCar(source),false);
+                bool showedOld=false;
+                float inspectionDeadline=Time.realtimeSinceStartup+40;
+                while(shell.HasPendingOwnedRating&&Time.realtimeSinceStartup<inspectionDeadline) {
+                    showedOld|=shell.OwnedEntries.Any(entry=>entry.Id==changed.Car.instanceId&&entry.Weight==before.vehicleMassKg);
+                    yield return null;
+                }
+                yield return WaitForOwnedRatings();
+                var refreshed=shell.OwnedEntries.Single(entry=>entry.Id==changed.Car.instanceId);
+                Check(!showedOld&&before.vehicleMassKg!=expectedInspection.vehicleMassKg&&
+                    refreshed.Hp==expectedInspection.peakHp&&refreshed.Torque==expectedInspection.peakTorque&&
+                    refreshed.Weight==expectedInspection.vehicleMassKg&&VisibleOwnedCards().Length==cars.Length&&
+                    !shell.Root.Q<Button>("ownedWarnings:"+refreshed.Id).ClassListContains("warning-pending"),
+                    "Same-revision edits reject stale worker facts and the HP range includes the exact updated card");
+                Check(ReferenceEquals(preview,shell.Root.Q<Label>("ownedFilterPreview"))&&
+                    preview.text==cars.Length+" / "+cars.Length+" cars",
+                    "The same open filter shows the exact later count without editing its draft");
+                yield return Click(input,"dialogCancel");
+                shell.OwnedQuery.Minimum[1]=null;
+                shell.ApplyOwnedQuery();
 
                 FramePacingProbe.OverridePhase="owned-ratings/pp-sort";
                 yield return Click(input,"ownedCarSort");yield return CarFilterClick(input,"ownedSortBy:PP");

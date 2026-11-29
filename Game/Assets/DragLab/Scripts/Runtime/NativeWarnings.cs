@@ -102,14 +102,16 @@ namespace DragLab.Runtime
         SetupWarning[] CurrentOwnedWarnings(OwnedCar car)
         {
             if(warningProfile==game.Profile&&warningRevision==game.Profile.revision&&ownedWarningSnapshots.TryGetValue(car.instanceId,out var captured))return captured;
-            var cached=InspectOwned(car);if(cached?.Stats!=null)return cached.Stats.warnings.ToArray();
+            var cached=InspectOwned(car,includeChassis:true);if(cached?.Stats!=null)return cached.Stats.warnings.ToArray();
             try{var build=MechanicsOwnership.Resolve(game.Profile,car,game.Profile.catalog);var issues=new List<SetupWarning>();
                 if(build.errors.Count>0)issues.Add(new SetupWarning("Build cannot race",string.Join("; ",build.errors),"Fit missing compatible parts, release reserved components or replace the failed hardware.",true));
                 foreach(string warning in build.warnings)issues.Add(new SetupWarning("Component needs attention",warning,"Inspect the fitted components and applicable service options."));
                 if(issues.Count>0)return issues.ToArray();
             }catch(Exception){}
-            return new[]{new SetupWarning("Inspection unavailable","Current build data could not be inspected.","Check the fitted engine and component information.")};
+            return UnavailableOwnedWarnings();
         }
+        static SetupWarning[] UnavailableOwnedWarnings() =>
+            new[]{new SetupWarning("Inspection unavailable","Current build data could not be inspected.","Check the fitted engine and component information.")};
         void OpenOwnedWarnings(string id)
         {
             var car=game.Profile.cars.Find(c=>c.instanceId==id);if(car==null)return;
@@ -124,6 +126,7 @@ namespace DragLab.Runtime
         }
         void SetWarningButton(Button button,SetupWarning[] warnings,bool iconOnly=false)
         {
+            button.RemoveFromClassList("warning-pending");
             button.EnableInClassList("car-critical",warnings.Any(w=>w.critical));button.EnableInClassList("car-warning",warnings.Length>0&&!warnings.Any(w=>w.critical));button.EnableInClassList("warning-clear",warnings.Length==0);
             if(!iconOnly)button.Q<Label>().text="Warnings · "+warnings.Length;
             button.tooltip=warnings.Length==0?"No warnings reported":"Warnings · "+warnings.Length+(warnings.Any(w=>w.critical)?" · Critical":"");button.Q<FilledMenuIcon>()?.MarkDirtyRepaint();

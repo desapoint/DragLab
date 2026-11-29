@@ -1594,3 +1594,27 @@ The four 20-car and 96-spare replays used the pinned save seed and the same Unit
 The source traces are `reports/player-fixtures/s06-scaled-20261129-015432258`, `s06-scaled-20261129-015507656`, `s06-scaled-20261129-015550198` and `s06-scaled-20261129-015617481` in table order. Card inspection fell by 22–25%. Each candidate run retained one interaction frame above 50 ms, before selection, with 5.6 ms attributed to Garage. The first baseline also had a 67.049 ms Inventory frame. The full S06 timing, broader UI coverage, Android and visual acceptance remain open.
 
 Independent high review approved this scope after verifying both frozen builds, all four raw replay timelines, and the paired primary and backup comparisons.
+
+### Calculate detached Garage card inspections and ratings in the background
+
+The Garage renders every card with its identity, status, artwork slot and actions. It calculates the current car's facts immediately. A single worker produces the remaining static inspections before starting the quarter-mile ratings. The owner thread captures exact fitted inputs and authored definitions. Each calculation uses a detached build, its own mutable simulation and the captured display culture.
+
+The owner thread takes at most two results per frame and checks the car, owner epoch, inspection generation, fitted values and observed definitions before publishing. The current car's scoped refill still refreshes only its own card, and its rating preparation runs in the background. A pending car can be opened immediately and the detail header uses its exact facts. Unknown measurements stay unavailable to numeric filters. An open filter draft shows that facts are pending and updates its count as the results arrive. Warning buttons distinguish pending, unavailable and completed inspections. An early warning request uses the full chassis inspection, including when the engine is detached.
+
+The first Windows candidate `diagnostic-owned-roster-worker-win-20261129-020547723` passed the scoped rating, cache and fitted suites and completed all three scaled workloads. It retained the initial filter-count and neutral warning-state limitations found during source review. The revised Windows package `diagnostic-owned-roster-worker-feedback-win-20261129-021151268` built with 2,245 frozen inputs and zero drift. Its assembly SHA-256 is `08B63EFD5F946E6A8FDC27D9A262BC2A16B5509D95258CB638E9BA041FE12F98`.
+
+| 20-car/96-spare measurement | Initial baseline | Initial candidate | Revised baseline | Revised candidate |
+| --- | ---: | ---: | ---: | ---: |
+| Cold roster work | 126.748 ms | 86.352 ms | 130.638 ms | 55.326 ms |
+| Main-thread card inspection and capture | 74.006 ms | 24.215 ms | 76.400 ms | 24.572 ms |
+| Main-thread rating preparation | 30.327 ms | 0 ms | 30.790 ms | 0 ms |
+| Whole startup frame | 869.838 ms | 822.229 ms | 861.192 ms | 783.583 ms |
+| Peak Garage selection interval | 53.621 ms | 51.177 ms | 52.889 ms | 52.077 ms |
+
+The table pairs `s06-scaled-20261129-020722775` with `s06-scaled-20261129-020750136` and `s06-scaled-20261129-021244894` with `s06-scaled-20261129-021311616` under `reports/player-fixtures`. Each pair used the pinned seed and a common Windows executable and data, with the `ac3d48e` managed assembly in the isolated baseline package. All four replays passed 82 checks with zero runtime errors, all 17 interaction intervals and their tails, and two terminal frames. Stable primary and backup records, ownership, bindings, fluids, balances, linked refill effects and driving settings match each paired baseline. Both candidates still exceed 50 ms on the early Garage-selection frame. The revised cold roster measurement fell 58% and the full S06 timing gate remains open.
+
+On the revised package, the `owned-roster-worker-{rating,cache,fitted,warnings}-20261129-021337797` suites passed 22, 22, 93 and 911 native checks with zero runtime errors. They cover pending card actions, same-revision source changes, draft and applied filter updates, dealership isolation, exact fitted corners, detached chassis warnings, severity display and durable repair navigation.
+
+The revised 1- and 5-car workloads in `s06-scaled-20261129-021608355` each passed 82 checks and all 17 intervals, including tails and terminal samples, with zero runtime errors. Each recorded interaction frame stayed below 50 ms. Garage-selection peaks were 43.429 and 47.870 ms. The earlier startup samples remain in the traces at 731.520 and 766.712 ms. Both primary and backup databases passed integrity and foreign-key checks and match the first worker candidate's stable projection. Driving settings match the pinned seed byte for byte. Broader UI coverage, Android and visual acceptance remain open.
+
+Independent high review approved the revised Windows checkpoint after reviewing source, frozen build evidence, and the terminal focused and scaled reports.

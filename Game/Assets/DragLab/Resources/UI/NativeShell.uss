@@ -429,7 +429,7 @@
 .warning-icon-button .filled-icon { width: 18px; height: 18px; margin: 0; }
 .warning-button.car-critical .filled-icon { color: var(--racing-accent); }
 .warning-button.car-warning .filled-icon { color: #e6bf80; }
-.warning-button.warning-clear .filled-icon { color: var(--racing-muted); }
+.warning-button.warning-clear .filled-icon, .warning-button.warning-pending .filled-icon { color: var(--racing-muted); }
 .cart-page .warning-header-button { margin: 0 0 0 16px; align-self: center; }
 .warning-clear { color: var(--racing-muted); }
 .warning-group { margin: 4px 0 16px 0; }

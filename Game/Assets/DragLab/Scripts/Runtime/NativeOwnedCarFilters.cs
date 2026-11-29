@@ -19,6 +19,7 @@ namespace DragLab.Runtime
         VisualElement ownedToolbar;
         TextField ownedSearch;
         Label ownedCount,ownedNoMatches;
+        Action refreshCarFilterPreview;
         Button ownedFilter,ownedSort,ownedClear;
         internal IReadOnlyList<OwnedCarEntry> OwnedEntries=>ownedEntries.Values.OrderBy(e=>e.Order).ToArray();
         internal OwnedCarQuery OwnedQuery=>ownedQuery;
@@ -94,8 +95,12 @@ namespace DragLab.Runtime
         void RefreshCarQueryRatingStatus(Label noMatches)
         {
             bool waiting=BrowsingEntries.Values.Any(entry=>entry.RatingPending);
-            noMatches.text=waiting&&ownedQuery.HasRatingFilter?"Calculating ratings…":"No matching cars";
-            ownedCount.tooltip=waiting?"Class and PP estimates are calculating on copied builds. Unknown values remain unavailable; filtered results update when ready.":dealerMode?"Matching / dealership models":"Matching / owned cars";
+            bool inspecting=!dealerMode&&ownedEntries.Values.Any(entry=>entry.InspectionPending);
+            noMatches.text=inspecting&&ownedQuery.HasInspectionFilter?"Calculating car stats…":
+                waiting&&ownedQuery.HasRatingFilter?"Calculating ratings…":"No matching cars";
+            ownedCount.tooltip=inspecting?"Car stats and warnings are calculating. Filtered results update when ready.":
+                waiting?"Class and PP estimates are calculating on copied builds. Unknown values remain unavailable; filtered results update when ready.":dealerMode?"Matching / dealership models":"Matching / owned cars";
+            refreshCarFilterPreview?.Invoke();
         }
         void QueryChoices(VisualElement parent,string id,string label,string[] options,Func<string> get,Action<string> set,int perRow=5)
         {
@@ -128,7 +133,17 @@ namespace DragLab.Runtime
             var draft=(initial??ownedQuery).Copy();var minimum=new TextField[5];var maximum=new TextField[5];
             var preview=new Label {name="ownedFilterPreview"};var error=new Label {name="ownedFilterError"};error.AddToClassList("car-critical");
             double torqueScale=DisplayUnits.Torque(1,SharedUnitSettings.Current.torque);
+            bool valid=false,wasDealer=dealerMode;
+            void UpdatePreview() {
+                if(!valid||!ModalOpen||wasDealer!=dealerMode||preview.parent==null)return;
+                var entries=BrowsingEntries.Values;
+                bool inspecting=(draft.HasInspectionFilter||draft.Status!="All")&&entries.Any(entry=>entry.InspectionPending);
+                bool rating=draft.HasRatingFilter&&entries.Any(entry=>entry.RatingPending);
+                preview.text=inspecting?"Calculating car stats…":rating?"Calculating ratings…":
+                    entries.Count(draft.Matches)+" / "+BrowsingEntries.Count+" cars";
+            }
             bool Validate() {
+                valid=false;
                 for(int i=0;i<5;i++) {
                     bool Parse(TextField field,out double? value) {
                         value=null;if(string.IsNullOrWhiteSpace(field.value))return true;
@@ -136,10 +151,10 @@ namespace DragLab.Runtime
                         value=i==2?number/torqueScale:number;return true;
                     }
                     if(!Parse(minimum[i],out draft.Minimum[i])||!Parse(maximum[i],out draft.Maximum[i])||draft.Minimum[i].HasValue&&draft.Maximum[i].HasValue&&draft.Minimum[i]>draft.Maximum[i]) {
-                        error.text="Enter valid ranges: minimum ≤ maximum.";root.Q<Button>("dialogApply").SetEnabled(false);return false;
+                        preview.text="";error.text="Enter valid ranges: minimum ≤ maximum.";root.Q<Button>("dialogApply").SetEnabled(false);return false;
                     }
                 }
-                error.text="";preview.text=BrowsingEntries.Values.Count(draft.Matches)+" / "+BrowsingEntries.Count+" cars";root.Q<Button>("dialogApply").SetEnabled(true);return true;
+                valid=true;error.text="";UpdatePreview();root.Q<Button>("dialogApply").SetEnabled(true);return true;
             }
             OpenDialog("Filter cars",null,new[] {
                 new DialogAction("Reset",()=>{CloseDialog();OpenOwnedCarFilters(new OwnedCarQuery {Search=ownedQuery.Search,Sort=ownedQuery.Sort,Descending=ownedQuery.Descending});}),
@@ -148,7 +163,7 @@ namespace DragLab.Runtime
                     ownedQuery.Affordability=draft.Affordability;ownedQuery.StockCondition=draft.StockCondition;
                     ownedQuery.Minimum=draft.Minimum;ownedQuery.Maximum=draft.Maximum;CloseDialog();ApplyOwnedQuery(true);
                 },true)
-            },populate:content=> {
+            },dismiss:()=>refreshCarFilterPreview=null,populate:content=> {
                 if(dealerMode)QueryChoices(content,"dealerCondition","Condition",new[]{"All","New","Used"},()=>draft.StockCondition,value=>{draft.StockCondition=value;Validate();});
                 QueryChoices(content,"ownedFilterRank","Rank",new[] {"All","F","E","D","C","B","A","S"},()=>draft.Rank,value=>{draft.Rank=value;Validate();},8);
                 QueryChoices(content,"ownedFilterDrive","Drivetrain",new[] {"All","FWD","RWD","AWD","4×4"},()=>draft.Drive,value=>{draft.Drive=value;Validate();});
@@ -168,6 +183,7 @@ namespace DragLab.Runtime
                 }
                 content.Add(preview);content.Add(error);
             });
+            refreshCarFilterPreview=UpdatePreview;
             Validate();
             foreach(var button in root.Q("modalContent").Query<Button>().ToList())if(button.name=="ownedFilterDrive:4×4")button.tooltip="AWD with an effective locked center coupling. AWD includes all modeled AWD setups.";
         }
