@@ -95,6 +95,7 @@ namespace DragLab.Runtime
             internal OrderedCartQueryProjection.BrowserOfferStats PendingStats;
             internal Task<InspectionStatPresentation> StatsWorker;
             internal bool CacheOfferStats;
+            internal bool PrivateInventoryEvaluation;
             internal readonly List<RacingSurface> Surfaces=new List<RacingSurface>();
             internal readonly Dictionary<string,Action> ActionCallbacks=new Dictionary<string,Action>();
         }
@@ -1227,8 +1228,13 @@ namespace DragLab.Runtime
         {
             var work=partDetailWork;if(work==null)return;
             if(partStepHeld)return;
-            if(!TryFreshPartFence(out _,out var reason)){CancelPartDetailWork();InvalidateAcceptedPartData(reason);return;}
+            bool deferDisplayPrices=CanDeferInventoryDisplayPrices&&work.Page=="Inventory"&&
+                work.Source=="Owned"&&work.Phase<5;
+            if(!TryFreshPartFence(out _,out var reason,includePrices:!deferDisplayPrices)){CancelPartDetailWork();InvalidateAcceptedPartData(reason);return;}
             if(!PartDetailTicketCurrent(work)){CancelPartDetailWork();return;}
+            // Empty-cart Inventory detail may prepare from captured prices only
+            // on its private presentation copy; attachment and publication retain
+            // the full fence before that copy is accepted into the model.
             long start=Stopwatch.GetTimestamp();
             var phase = work.Phase < 6
                 ? (FramePacingProbe.PartsPhase)((int)FramePacingProbe.PartsPhase.DetailEvaluate + work.Phase)
@@ -1237,9 +1243,11 @@ namespace DragLab.Runtime
             try{switch(work.Phase)
             {
                 case 0:
+                    work.PrivateInventoryEvaluation=deferDisplayPrices;
+                    if(work.PrivateInventoryEvaluation)work.DisplayEntry=work.Entry.CopyForPresentation();
                     using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.BrowserOffer))
-                        work.PendingStats=partsBrowser.PrepareDetail(game.Profile,work.Entry);
-                    work.DisplayEntry=work.Entry;
+                        work.PendingStats=partsBrowser.PrepareDetail(game.Profile,work.DisplayEntry??work.Entry);
+                    if(work.DisplayEntry==null)work.DisplayEntry=work.Entry;
                     if(work.Entry.Source=="New")
                     {
                         using var draftTiming = CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.BrowserPurchaseDraft);
@@ -1276,6 +1284,26 @@ namespace DragLab.Runtime
                         work.Entry.Reason=work.DisplayEntry.Reason;
                         work.Entry.TypedDetailEvaluated=true;
                     }
+                    if(work.PrivateInventoryEvaluation)
+                    {
+                        // The first five phases only touched this detached copy.
+                        // Commit its evaluated presentation fields after the
+                        // phase-6 full live source and price fence above.
+                        work.Entry.Compatibility=work.DisplayEntry.Compatibility;
+                        work.Entry.Reason=work.DisplayEntry.Reason;
+                        work.Entry.Position=work.DisplayEntry.Position;
+                        work.Entry.RequiresMatchingSet=work.DisplayEntry.RequiresMatchingSet;
+                        work.Entry.Ready=work.DisplayEntry.Ready;
+                        work.Entry.Proposed=work.DisplayEntry.Proposed;
+                        work.Entry.TypedProposed=work.DisplayEntry.TypedProposed;
+                        work.Entry.TypedStats=work.DisplayEntry.TypedStats;
+                        work.Entry.TypedSecondaryFailure=work.DisplayEntry.TypedSecondaryFailure;
+                        if(work.DisplayEntry.Change==null)work.Entry.Change=null;
+                        else if(work.Entry.Change!=null&&work.Entry.Change.Length==work.DisplayEntry.Change.Length)
+                            Array.Copy(work.DisplayEntry.Change,work.Entry.Change,work.DisplayEntry.Change.Length);
+                        else work.Entry.Change=(double?[])work.DisplayEntry.Change.Clone();
+                        work.Entry.TypedDetailEvaluated=work.DisplayEntry.TypedDetailEvaluated;
+                    }
                     Vector2 publishOffset=work.PreserveExisting&&partsDetailScroll!=null?partsDetailScroll.scrollOffset:work.Offset;
                     if(partsDetail!=null){foreach(var surface in partDetailSurfaces)if(surface!=null)surfaces.Remove(surface);partDetailSurfaces.Clear();partsDetail.RemoveFromHierarchy();}
                     partsDetail=work.Root;partsDetail.name="partsDetail";partsDetail.style.position=Position.Relative;partsDetail.style.left=StyleKeyword.Null;partsDetail.style.right=StyleKeyword.Null;partsDetail.style.top=StyleKeyword.Null;partsDetail.style.bottom=StyleKeyword.Null;partsDetailScroll=work.Scroll;RegisterStagedPartSurfaces(work.Surfaces);partDetailSurfaces.AddRange(work.Surfaces);work.Surfaces.Clear();
@@ -1307,12 +1335,14 @@ namespace DragLab.Runtime
             if(worker.Status==TaskStatus.RanToCompletion)
             {
                 work.DisplayEntry.TypedStats=worker.Result;
+                work.DisplayEntry.TypedDetailEvaluated=true;
                 return true;
             }
             var error=worker.Exception?.GetBaseException()??new InvalidOperationException("Part comparison could not be calculated.");
-            if(!work.CacheOfferStats)throw error;
+            if(!work.CacheOfferStats&&!work.PrivateInventoryEvaluation)throw error;
             work.DisplayEntry.TypedProposed=null;
             work.DisplayEntry.Reason="Performance estimate unavailable: "+error.Message;
+            work.DisplayEntry.TypedDetailEvaluated=true;
             return true;
         }
         void AddPartDetailSurface(VisualElement owner,RacingSurface.Kind kind)
@@ -1347,7 +1377,7 @@ namespace DragLab.Runtime
             var specifications=new VisualElement{name="partKeySpecs"};specifications.AddToClassList("part-key-specs");work.Scroll.Add(specifications);work.Specifications=specifications;
             foreach(var stat in PartSpecs(e))PartDetailFact(specifications,stat.label,PartStatText(stat).Substring(stat.label.Length+2));
             if(!string.IsNullOrWhiteSpace(e.Reason)){var reasons=e.Reason.Split('\n').Where(r=>!string.IsNullOrWhiteSpace(r)).Distinct().ToArray();if(e.Proposed==null&&e.TypedProposed==null){var availabilityLabel=new Label(SharedUnitSettings.TorqueText(e.Reason)){name="partAvailability",enableRichText=false};availabilityLabel.AddToClassList("part-description");availabilityLabel.AddToClassList("car-warning");facts.Add(availabilityLabel);}else{var warning=PartButton(facts,"partWarnings","Warnings · "+reasons.Length,Guarded(()=>OpenDialog("Warnings",SharedUnitSettings.TorqueText(e.Reason),new[]{new DialogAction("Close",CloseDialog)})),detail:true);warning.AddToClassList("part-warning-button");warning.AddToClassList(e.TypedProposed?.Warnings.Any(w=>w.Critical)==true||e.Proposed?.warnings.Any(w=>w.critical)==true?"car-critical":"car-warning");}}
-            if(e.Source=="Owned"&&e.Unit!=null&&e.Position!=null){PartDetailFact(facts,"Position",partsBrowser.PositionLabel(game.Profile,e,e.Position));PartButton(facts,"partPosition","Change position",Guarded(()=>ChoosePartPosition(e,work.Origin)),detail:true);if(!InventoryUnits.Positions(game.Profile,game.Profile.SelectedCar,e.Definition.id,e.Unit.element.role).Contains(e.Position)){var notice=new Label("Apply the matching complete set before replacing this unit.");notice.AddToClassList("part-description");facts.Add(notice);}}
+            if(e.Source=="Owned"&&e.Unit!=null&&e.Position!=null){PartDetailFact(facts,"Position",partsBrowser.PositionLabel(game.Profile,e,e.Position));PartButton(facts,"partPosition","Change position",Guarded(()=>ChoosePartPosition(work.Offer,work.Origin)),detail:true);if(!InventoryUnits.Positions(game.Profile,game.Profile.SelectedCar,e.Definition.id,e.Unit.element.role).Contains(e.Position)){var notice=new Label("Apply the matching complete set before replacing this unit.");notice.AddToClassList("part-description");facts.Add(notice);}}
             if(e.Source=="New"&&e.Unit!=null&&e.Position!=null)PartDetailFact(facts,"Preview",string.Join(" · ",PurchaseDraft(work.Offer).Positions.Count>0?PurchaseDraft(work.Offer).Positions.Select(p=>InventoryUnits.PositionLabel(game.Profile,game.Profile.SelectedCar,e.Definition.id,p)):new[]{partsBrowser.PositionLabel(game.Profile,e,e.Position)}));
         }
         void BuildPartDetailActions(PartDetailWork work)
