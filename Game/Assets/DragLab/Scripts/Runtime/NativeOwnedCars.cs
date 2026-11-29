@@ -799,15 +799,22 @@ namespace DragLab.Runtime
             (detail || !work.Host.ClassListContains("hidden") && viewport.width>0 && viewport.height>0 &&
                 viewport.Overlaps(work.Host.worldBound));
 
+        // Keep speculative market work out of frames with pending foreground Garage content.
+        internal bool OwnedPresentationBusy => OwnedDetailSectionsPending || HasPendingVisibleOwnedPreview;
+
         bool HasPendingVisibleOwnedPreview
         {
             get
             {
-                if(!Visible || game.ScreenName!="Garage" || dealerMode || disposalCarId!=null)return false;
+                if(!Visible || game.ScreenName!="Garage" || !InterfaceComparison.IsReplacement("Garage") ||
+                    dealerMode || disposalCarId!=null)return false;
+                if(ownedPreviewActive==null&&ownedPreviewQueue.Count==0)return false;
                 bool detail=OwnedDetailsOpen;
                 var viewport=ownedScroll.contentViewport.worldBound;
-                return ownedPreviewActive!=null&&OwnedPreviewVisible(ownedPreviewActive,detail,viewport) ||
-                    ownedPreviewQueue.Any(work=>OwnedPreviewVisible(work,detail,viewport));
+                if(ownedPreviewActive!=null&&OwnedPreviewVisible(ownedPreviewActive,detail,viewport))return true;
+                foreach(var work in ownedPreviewQueue)
+                    if(OwnedPreviewVisible(work,detail,viewport))return true;
+                return false;
             }
         }
 
