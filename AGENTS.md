@@ -28,8 +28,9 @@ These instructions apply to this repository and all its subdirectories.
 
 ## Tracked files and local artifacts
 
-- Respect the root `.rgignore` for recursive text and file searches, including `rg --files` and searches run by scripts or subagents. Pass the relevant source directories explicitly. Keep ignore rules enabled and avoid `rg -u`, `--no-ignore` and recursive fallback scans for repository-wide discovery. Update `.rgignore` when creating generated output directories. Keep tracked source, docs, tools and required fixtures searchable.
-- Read generated test output by its exact run path using the path printed by the runner or its manifest. While performance tests are collecting timings, keep unrelated searches, builds and other disk-heavy work idle, including work delegated to subagents. Read the active run's named status or result files when needed.
+- Use the root `.rgignore` for recursive file and text discovery by agents, scripts and tests. Run searches from the repository root and pass only the relevant source directories. Keep ignore rules enabled and avoid `rg -u`, `--no-ignore` and recursive fallback scans that bypass them.
+- Add new generated output roots to `.rgignore` before running the associated tests. After changing the rules, verify that `rg --files` still finds tracked source, tools, review evidence and required fixtures, and skips the generated trees.
+- Test runners, validators and agents should read generated artifacts by the exact run path printed by the runner, its manifest or the named status file. Keep any enumeration a test requires within that specific run. Pause unrelated searches, builds and other disk-heavy work, including work delegated to subagents, while performance tests collect timings.
 - Track `Game/Assets` with its metadata, `Game/Packages`, `Game/ProjectSettings`, current source art, development/test tools, design documents and concise review reports/matrices.
 - Unity already uses Force Text serialization and Visible Meta Files. Preserve those settings and stable GUIDs; include the matching metadata when adding, renaming or deleting an asset.
 - Keep Unity caches, IDE-generated files, `Game/Builds`, raw screenshots/audio/logs, generated save fixtures and checkpoint ZIPs out of Git. Leave these local files intact.
