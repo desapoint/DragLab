@@ -1554,3 +1554,23 @@ The revised Windows package `diagnostic-cart-warning-summary-win-20261128-035147
 | 20 / 96 | 55.191 → 25.617 ms | 30.152 → 0.350 ms | 402.760 → 402.757 ms |
 
 The table pairs `fea8293` with `reports/player-fixtures/cart-warning-summary-*-20261128-035247113` and the paired large repeat `cart-warning-summary-repeat-20cars-96spares-20261128-035549851`. The first large run peaked at 25.423 ms. In the repeat, off-tree construction took 4.158 ms and the reveal recorded 0.257 ms of attachment, 0.057 ms of warning UI and 0.022 ms of surface registration. The whole 1-car peak increased despite the shorter Cart scope. Every revised scaled run had a pre-selection Garage frame above 50 ms. The large repeat peaked there at 65.725 ms with 0.002 ms in Cart. The inclusive S06 gate, Android and visual validation remain open.
+
+### Reuse the fitted bindings for each Garage card
+
+The roster now captures the ordered fitted bindings once per car. Build resolution, the typed inspection snapshot, and the failed and worn counts use that capture. Condition counting visits the fitted parts directly and uses each actual tire's remaining life. The borrowed lookup ends before the card adds artwork and status. Rating workers continue to receive detached data.
+
+Unity built `diagnostic-garage-binding-scan-win-20261128-040620567` with 2,245 frozen inputs and zero drift. The assembly SHA-256 is `E076A1A5752EEA2A646AA88EF6339D2E94FC716D13710B190536703382096D25`. The two scaled runners are `reports/player-fixtures/s06-scaled-20261128-041611579` and `s06-scaled-20261129-012318320`. One run at each of the 1-, 5- and 20-car scales completed all 17 real-input spans and their tails. Together they passed 246 checks with zero runtime errors. The compared primary and backup saves preserve stable rows, physical ownership, condition, fluids, linked refill effects and byte-identical settings. All six candidate databases passed SQLite integrity and foreign-key checks. Replay-specific IDs and timestamps remain distinct.
+
+The dedicated cache and rating runs passed 22 and 14 checks. The fitted-parts retry `garage-binding-clean-fitted-20261129-012551007` passed 93, including individual tire and wheel identity, corner condition, and fitted parts on a car with a detached engine. All three suites reported zero runtime errors. The first 1-car run timed out before interacting. The first fitted and broad native runs could not focus their player windows. The second 20-car run missed the first Garage click, so its trace supplies only startup and first-selection measurements.
+
+The broader `garage-binding-clean-broad-20261129-012630687` run stopped at check 2,499 with zero runtime errors. The navigation button screenshot reported equal brightness before and during mouse-down. The run stopped before the broad owned-card assertions, so the cause of the screenshot failure and broader coverage remain unresolved.
+
+| Cars / spares | Cold roster before | Cold roster candidate | Peak Garage-selection frame before → candidate |
+| --- | ---: | ---: | ---: |
+| 1 / 0 | 28.975 ms | 30.466 ms | 54.856 → 49.218 ms |
+| 5 / 24 | 78.173 ms | 55.076 ms | 53.358 → 2,213.543 ms |
+| 20 / 96 | 150.784 ms | 148.690 ms | 65.725 → 68.435 ms |
+
+The table compares completed runs at each size against `1247da2`. The missed-click 20-car run measured 143.979 ms of roster work and a 50.147 ms early frame. The 5-car selection peak had zero recorded grid rebuild work. The 1-car replay also recorded a 600.812 ms coolant interval frame with 0.003 ms in Garage. The traces establish that the timing target remains open. The reduction in fitted-part scans does not establish a repeatable improvement in overall frame time.
+
+Independent high review approved the fitted-binding change after verifying the build, 375 targeted checks, and the paired primary and backup state. S06 timing, broader UI coverage, Android and visual acceptance remain open.

@@ -37,18 +37,19 @@ namespace DragLab.Domain
 
         internal static ConcreteInstalledBuildInput Capture(PlayerProfile profile,OwnedCar car)
         {
-            Dictionary<PartCategory,string> definitions;
-            InstalledBuildComponent[] components;
-            using(var installed=InstalledPartLookup.Capture(profile.parts,car.installed.slots))
+            using var installed=InstalledPartLookup.Capture(profile.parts,car.installed.slots);
+            return Capture(car,installed);
+        }
+
+        internal static ConcreteInstalledBuildInput Capture(OwnedCar car,InstalledPartLookup installed)
+        {
+            var definitions=installed.CopyDefinitions();
+            var components=new InstalledBuildComponent[installed.Count];
+            for(int i=0;i<installed.Count;i++)
             {
-                definitions=installed.CopyDefinitions();
-                components=new InstalledBuildComponent[installed.Count];
-                for(int i=0;i<installed.Count;i++)
-                {
-                    var entry=installed.EntryAt(i);
-                    string bindingId=car.installed.slots[i].partInstanceId;
-                    components[i]=new InstalledBuildComponent(entry.Slot,entry.Part?.Copy(),bindingId);
-                }
+                var entry=installed.EntryAt(i);
+                string bindingId=car.installed.slots[i].partInstanceId;
+                components[i]=new InstalledBuildComponent(entry.Slot,entry.Part?.Copy(),bindingId);
             }
             return new ConcreteInstalledBuildInput(car.instanceId,car.vehicleId,car.engineAssemblyId,car.garageJobId,
                 car.engineRebuild!=null,car.tune?.Copy(),definitions,components,car.fuel!=null,

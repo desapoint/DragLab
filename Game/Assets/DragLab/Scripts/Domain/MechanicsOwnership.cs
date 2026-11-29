@@ -194,16 +194,19 @@ namespace DragLab.Domain.Mechanics
         }
         public static BuildResolution Resolve(PlayerProfile profile, OwnedCar car, MechanicalCatalog catalog)
         {
-            using (var installed = InstalledPartLookup.Capture(profile.parts, car.installed.slots))
-            {
-                var components=Enumerable.Range(0,installed.Count).Select(i=>
-                {var entry=installed.EntryAt(i);return new InstalledBuildComponent(entry.Slot,entry.Part);});
-                return InstalledBuildResolution.Resolve(catalog,car.vehicleId,installed.CopyDefinitions(),car.tune,components,
-                    !string.IsNullOrEmpty(car.engineAssemblyId),car.engineRebuild!=null,!string.IsNullOrEmpty(car.garageJobId),
-                    "No engine attached. Attach a stored engine in Assemblies.",
-                    "Engine is reserved at the rebuild shop. Collect it after the quoted time.",
-                    "Car and installed components are reserved by a garage job. Claim or cancel to release.",false);
-            }
+            using var installed = InstalledPartLookup.Capture(profile.parts, car.installed.slots);
+            return Resolve(car,catalog,installed);
+        }
+
+        internal static BuildResolution Resolve(OwnedCar car,MechanicalCatalog catalog,InstalledPartLookup installed)
+        {
+            var components=Enumerable.Range(0,installed.Count).Select(i=>
+            {var entry=installed.EntryAt(i);return new InstalledBuildComponent(entry.Slot,entry.Part);});
+            return InstalledBuildResolution.Resolve(catalog,car.vehicleId,installed.CopyDefinitions(),car.tune,components,
+                !string.IsNullOrEmpty(car.engineAssemblyId),car.engineRebuild!=null,!string.IsNullOrEmpty(car.garageJobId),
+                "No engine attached. Attach a stored engine in Assemblies.",
+                "Engine is reserved at the rebuild shop. Collect it after the quoted time.",
+                "Car and installed components are reserved by a garage job. Claim or cancel to release.",false);
         }
         public static void Replace(PlayerProfile profile, OwnedCar car, PartInstance item, MechanicalCatalog catalog)
         {

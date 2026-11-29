@@ -52,13 +52,13 @@ namespace DragLab.Runtime
             inspectionOwnerEpoch=ownerEpoch;
             carInspections.Clear();ownedRatingCache.Clear();ownedRatingRecency.Clear();ownedRatingNodes.Clear();
         }
-        OwnedInspection InspectOwned(OwnedCar car,bool includeChassis=false)
+        OwnedInspection InspectOwned(OwnedCar car,bool includeChassis=false,InstalledPartLookup installed=null)
         {
             SynchronizeOwnedInspectionEpoch();
             if(car==null||!includeChassis&&string.IsNullOrEmpty(car.engineAssemblyId))return null;
             var profile=game.Profile;
             try {
-                var input=ConcreteInstalledBuildInput.Capture(profile,car);
+                var input=installed==null?ConcreteInstalledBuildInput.Capture(profile,car):ConcreteInstalledBuildInput.Capture(car,installed);
                 if(carInspections.TryGetValue(car.instanceId,out var cached)&&cached.Matches(profile.catalog,input))return cached;
                 var inspection=new OwnedInspection(profile.catalog,input,checked(++inspectionGeneration));
                 inspection.Stats=NativePartBrowser.Inspect(inspection.CaptureSource(false),partPreviewCache);

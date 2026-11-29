@@ -372,13 +372,22 @@ namespace DragLab.Runtime
                 var info = new VisualElement { name = "carSummary" }; info.AddToClassList("car-summary"); body.Add(info);
                 try {
                     BuildResolution build;
-                    using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
-                        build = MechanicsOwnership.Resolve(profile,car,profile.catalog);
-                    QueueOwnedPreview(card,visual,build,car.paintHex,false);
                     OwnedInspection inspected;
-                    using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.CardInspection)) {
-                        inspected=InspectOwned(car,includeChassis:true);
+                    int failed=0,worn=0;
+                    // Resolve, snapshot, and count from the same ordered fitted bindings.
+                    // The borrowed part handles never leave this synchronous scope.
+                    InstalledPartLookup lookup;
+                    using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
+                        lookup=InstalledPartLookup.Capture(profile.parts,car.installed.slots);
+                    using (lookup) {
+                        using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
+                            build=MechanicsOwnership.Resolve(car,profile.catalog,lookup);
+                        using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.CardInspection))
+                            inspected=InspectOwned(car,includeChassis:true,installed:lookup);
+                        if(inspected!=null)
+                            CountOwnedServiceParts(profile.catalog,lookup,out failed,out worn);
                     }
+                    QueueOwnedPreview(card,visual,build,car.paintHex,false);
                     if(inspected==null)throw new InvalidOperationException("Inspection unavailable.");
                     var stats=inspected.Stats;
                     ownedWarningSnapshots[car.instanceId]=stats.warnings.ToArray();
@@ -392,9 +401,6 @@ namespace DragLab.Runtime
                     if(reusedRating){entry.Rating=prior.Rating;entry.RatingPending=false;}
                     string ratingText=reusedRating?(prior.Rating==null?"Class unavailable · PP —":"Class "+prior.Rating.performanceClass+" · PP "+prior.Rating.points):"Class …";
                     var rating = new Label(ratingText) { name = "carClass:"+car.instanceId }; rating.AddToClassList("car-class"); info.Add(rating);
-                    var installed = car.installed.slots.Select(slot => profile.parts.Find(part => part.instanceId == slot.partInstanceId)).Where(part => part != null).ToArray();
-                    int failed = installed.Sum(part => profile.catalog.Find(part.definitionId).category==PartCategory.Tires?part.condition.tires.Count(t=>t.failed||t.health<=0||t.consumedLife>=1):(part.condition.failed||part.condition.health<=0?1:0));
-                    int worn = installed.Sum(part => profile.catalog.Find(part.definitionId).category==PartCategory.Tires?part.condition.tires.Count(t=>!t.failed&&t.health>0&&t.consumedLife<1&&(t.health<=.5f||t.consumedLife>=.5)):(PartSemantics.Wears(profile.catalog.Find(part.definitionId).category)&&!part.condition.failed&&part.condition.health>0&&(part.condition.health<=.5f||part.condition.deposits>=.05||part.condition.leakSeverity>=.01||part.condition.adjustmentError>=.05||EngineElements.NeedsService(part.condition))?1:0));
                     bool reserved = !string.IsNullOrEmpty(car.garageJobId) || car.engineRebuild != null;
                     string status = reserved ? "Reserved" : !build.Drivable ? "Unavailable" : car.fuel.litres <= 0 ? "No fuel" : failed > 0 || worn > 0 || build.warnings.Count > 0 ? "Needs service" : "Ready";
                     entry.Status=status;
@@ -468,6 +474,28 @@ namespace DragLab.Runtime
                 });
             }
         }
+
+        static void CountOwnedServiceParts(MechanicalCatalog catalog,InstalledPartLookup installed,out int failed,out int worn)
+        {
+            failed=0;
+            worn=0;
+            for(int i=0;i<installed.Count;i++) {
+                var part=installed.EntryAt(i).Part;
+                if(part==null)continue;
+                var category=catalog.Find(part.definitionId).category;
+                var condition=part.condition;
+                if(category==PartCategory.Tires) {
+                    failed+=condition.tires.Count(t=>t.failed||t.health<=0||t.consumedLife>=1);
+                    worn+=condition.tires.Count(t=>!t.failed&&t.health>0&&t.consumedLife<1&&(t.health<=.5f||t.consumedLife>=.5));
+                    continue;
+                }
+                if(condition.failed||condition.health<=0)failed++;
+                if(PartSemantics.Wears(category)&&!condition.failed&&condition.health>0&&
+                    (condition.health<=.5f||condition.deposits>=.05||condition.leakSeverity>=.01||
+                     condition.adjustmentError>=.05||EngineElements.NeedsService(condition)))worn++;
+            }
+        }
+
         void OpenOwnedCar(string id)
         {
             if (ModalOpen || dealerMode || game.ScreenName != "Garage") return;
