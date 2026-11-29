@@ -69,17 +69,19 @@ namespace DragLab.Domain.Mechanics
         {
             get
             {
-                if(elements==null||elements.Length==0)return Array.Empty<TireCondition>();
-                if(!(elements[0] is TireCondition))return Array.Empty<TireCondition>();
-                if(elements.Length!=4||elements.Any(e=>!(e is TireCondition)))
+                var members=elements;
+                if(members==null||members.Length==0)return Array.Empty<TireCondition>();
+                if(!(members[0] is TireCondition frontLeft))return Array.Empty<TireCondition>();
+                if(members.Length!=4||!(members[1] is TireCondition frontRight)||
+                    !(members[2] is TireCondition rearLeft)||!(members[3] is TireCondition rearRight))
                     throw new InvalidOperationException("Invalid mixed tire element collection.");
-                if(elements is TireCondition[] typed)return typed;
+                if(members is TireCondition[] typed)return typed;
                 if(tireView==null||tireView.Length!=4
-                    ||!ReferenceEquals(tireView[0],elements[0])
-                    ||!ReferenceEquals(tireView[1],elements[1])
-                    ||!ReferenceEquals(tireView[2],elements[2])
-                    ||!ReferenceEquals(tireView[3],elements[3]))
-                    tireView=elements.Cast<TireCondition>().ToArray();
+                    ||!ReferenceEquals(tireView[0],frontLeft)
+                    ||!ReferenceEquals(tireView[1],frontRight)
+                    ||!ReferenceEquals(tireView[2],rearLeft)
+                    ||!ReferenceEquals(tireView[3],rearRight))
+                    tireView=new[]{frontLeft,frontRight,rearLeft,rearRight};
                 return tireView;
             }
             set

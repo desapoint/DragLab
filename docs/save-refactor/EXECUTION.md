@@ -1574,3 +1574,23 @@ The broader `garage-binding-clean-broad-20261129-012630687` run stopped at check
 The table compares completed runs at each size against `1247da2`. The missed-click 20-car run measured 143.979 ms of roster work and a 50.147 ms early frame. The 5-car selection peak had zero recorded grid rebuild work. The 1-car replay also recorded a 600.812 ms coolant interval frame with 0.003 ms in Garage. The traces establish that the timing target remains open. The reduction in fitted-part scans does not establish a repeatable improvement in overall frame time.
 
 Independent high review approved the fitted-binding change after verifying the build, 375 targeted checks, and the paired primary and backup state. S06 timing, broader UI coverage, Android and visual acceptance remain open.
+
+### Reduce repeated member validation in car inspections
+
+Engine validation checks the concrete type when it changes within an array and still visits every member. The tire view validates the four canonical references directly and refreshes when a reference changes. Tire summary validation uses that same check once. Dyno and race calls continue to validate fitted members at every preparation. No physics or wear formula changes.
+
+The isolated Editor run `diagnostic-inspection-members-ed-20261129-013958392` passed 5,502 checks. It covers nine validation boundaries, 3,532 individual engine and clutch checks, 1,937 tire checks, and 24 dyno and inspection checks. The Windows package `diagnostic-inspection-members-win-20261129-015309192` used the same 2,245 frozen inputs. Both runs exited successfully with zero source drift. The Windows assembly SHA-256 is `F1CD86D07820163F2C8A680E3E9A1DF2BFED190CE792FC1CC7676CADC835C0F8`.
+
+The four 20-car and 96-spare replays used the pinned save seed and the same Unity executable and data. An isolated baseline package used the archived `3ff99b0` managed assembly. Each replay passed 82 interaction checks with zero runtime errors, complete readiness and tail samples for all 17 phases, and two terminal frames. Each pair preserved all 4,021 stable state records, physical ownership, fittings, fluid levels, economy and linked refill outcomes in both the primary and backup. All eight database files passed integrity and foreign-key checks. The separate driving settings matched byte for byte.
+
+| Measurement | Baseline first | Candidate second | Candidate first | Baseline second |
+| --- | ---: | ---: | ---: | ---: |
+| Cold card inspection | 95.678 ms | 71.650 ms | 74.155 ms | 95.702 ms |
+| Cold roster work | 141.431 ms | 124.152 ms | 126.970 ms | 142.467 ms |
+| Whole startup frame | 903.765 ms | 849.237 ms | 847.012 ms | 869.108 ms |
+| Pre-selection Garage peak | 53.114 ms | 51.417 ms | 50.268 ms | 56.145 ms |
+| Main-thread rating preparation | 21.342 ms | 25.049 ms | 24.784 ms | 21.639 ms |
+
+The source traces are `reports/player-fixtures/s06-scaled-20261129-015432258`, `s06-scaled-20261129-015507656`, `s06-scaled-20261129-015550198` and `s06-scaled-20261129-015617481` in table order. Card inspection fell by 22–25%. Each candidate run retained one interaction frame above 50 ms, before selection, with 5.6 ms attributed to Garage. The first baseline also had a 67.049 ms Inventory frame. The full S06 timing, broader UI coverage, Android and visual acceptance remain open.
+
+Independent high review approved this scope after verifying both frozen builds, all four raw replay timelines, and the paired primary and backup comparisons.

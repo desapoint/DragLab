@@ -12,6 +12,73 @@ namespace DragLab.Editor
     public static class IndividualEngineVerification
     {
         public static void RunStandalone(){Debug.Log("Individual engine / clutch checks: "+Run(Path.GetFullPath(Path.Combine(Application.dataPath,"../.."))));Debug.Log("OEM/parts compatibility checks: "+PartsVerification.Run(Path.GetFullPath(Path.Combine(Application.dataPath,"../.."))));}
+        public static void RunMemberPreparation()
+        {
+            var args=Environment.GetCommandLineArgs();
+            int output=Array.IndexOf(args,"--garage-business-report")+1;
+            if(output==0||output>=args.Length)throw new ArgumentException("Supply an isolated report folder with --garage-business-report.");
+            string root=Path.GetFullPath(args[output]);
+            var log=new StringBuilder();
+            void Check(bool ok,string label)
+            {
+                if(!ok)throw new InvalidOperationException(label);
+                log.AppendLine("PASS: "+label);
+            }
+            bool Rejects<T>(Action action) where T:Exception
+            {
+                try{action();return false;}
+                catch(Exception error) when(error is T){return true;}
+            }
+
+            var spec=new VehicleSpec();
+            var pistonDefinition=new PartDefinition{category=PartCategory.Pistons};
+            var goodPiston=new PistonElement{id="member/piston",health=.63f,fault=ElementFault.CompressionLeak,severity=.2f};
+            var pistonPack=new PartInstance{instanceId="member/pack",
+                condition=new ComponentCondition{elements=new EngineElement[]{goodPiston,new PistonElement{id="member/other-piston"}}}};
+            EngineElements.Ensure(spec,pistonDefinition,pistonPack);
+            Check(ReferenceEquals(pistonPack.condition.elements[0],goodPiston)&&goodPiston.health==.63f&&
+                goodPiston.fault==ElementFault.CompressionLeak&&goodPiston.severity==.2f,
+                "Existing members keep their references and exact wear and fault fields.");
+            pistonPack.condition.elements[1]=new WheelElement();
+            Check(Rejects<InvalidOperationException>(()=>EngineElements.Ensure(spec,pistonDefinition,pistonPack)),
+                "A foreign concrete type after a valid member is rejected.");
+            pistonPack.condition.elements[1]=null;
+            Check(Rejects<InvalidOperationException>(()=>EngineElements.Ensure(spec,pistonDefinition,pistonPack)),
+                "A null after a valid member is rejected.");
+
+            var tirePack=new PartInstance{instanceId="member/tires"};
+            TireDynamics.Ensure(tirePack);
+            var tires=tirePack.condition.tires;
+            Check(ReferenceEquals(tires,tirePack.condition.elements)&&tires.Select((t,i)=>t.id==tirePack.instanceId+"/tire/"+i).All(match=>match),
+                "Fresh tire members are the typed backing array and retain ordered IDs.");
+            tires[1].health=.61f;
+            tires[1].consumedLife=.5;
+            tirePack.condition.elements=tires.Cast<EngineElement>().ToArray();
+            var view=tirePack.condition.tires;
+            TireDynamics.Ensure(tirePack);
+            Check(ReferenceEquals(view,tirePack.condition.tires)&&ReferenceEquals(view[1],tires[1])&&
+                TireDynamics.RemainingHealth(view[1])==.5f,
+                "Reading an ordinary member array reuses its view without healing a tire.");
+            var replacement=new TireCondition{id="member/replacement"};
+            tirePack.condition.elements[1]=replacement;
+            Check(ReferenceEquals(tirePack.condition.tires[1],replacement),
+                "Replacing a corner in the member array invalidates its cached view.");
+            tirePack.condition.elements[3]=null;
+            Check(Rejects<InvalidOperationException>(()=>TireDynamics.Ensure(tirePack)),
+                "A malformed final corner is rejected even after a successful read.");
+            tirePack.condition.elements=new EngineElement[]{new TireCondition()};
+            Check(Rejects<InvalidOperationException>(()=>TireDynamics.Ensure(tirePack)),
+                "An incomplete typed pack is rejected without reconstructing it.");
+            tirePack.condition.elements=new EngineElement[]{new WheelElement()};
+            Check(Rejects<InvalidOperationException>(()=>TireDynamics.Ensure(tirePack)),
+                "An existing non-tire member is rejected without recreating a pack.");
+
+            Directory.CreateDirectory(root);
+            File.WriteAllText(Path.Combine(root,"member-preparation-checks.txt"),log.ToString(),new UTF8Encoding(false));
+            Debug.Log("Individual engine / clutch checks: "+Run(root));
+            Debug.Log("Tire checks: "+TireVerification.Run(root));
+            Debug.Log("Car inspection checks: "+CarInspectionVerification.Run(root));
+        }
         static void Refresh(CarSimulation car){car.mechanics.Prepare(car.state);ServiceDynamics.Prepare(car);}
         public static int Run(string root)
         {

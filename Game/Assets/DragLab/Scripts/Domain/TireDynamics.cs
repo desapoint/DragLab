@@ -21,7 +21,6 @@ namespace DragLab.Domain {
      throw new InvalidOperationException("Tire pack is missing typed members and contains old state; reset required.");
     c.tires=new[]{new TireCondition(),new TireCondition(),new TireCondition(),new TireCondition()};
    }
-   if(c.tires.Length!=4||c.tires.Any(t=>t==null))throw new ArgumentException("Four individual tire conditions are required.");
    SyncSummary(c);
   }
   // Simulation-owned tire packs need deterministic member IDs. Only give IDs
@@ -56,7 +55,7 @@ namespace DragLab.Domain {
   // compatibility shell around the four separately owned tires. Do not put
   // derived health, heat, service history, or wear back into this shell.
   public static void SyncSummary(ComponentCondition c) {
-   if(c.tires==null||c.tires.Length!=4||c.tires.Any(t=>t==null))throw new ArgumentException("Four individual tire conditions are required.");
+   if(c.tires.Length!=4)throw new ArgumentException("Four individual tire conditions are required.");
    c.health=1;
    c.failed=false;
    c.failureReason="";

@@ -115,10 +115,20 @@ namespace DragLab.Domain.Mechanics
         public static void Ensure(VehicleSpec v,PartDefinition d,PartInstance p)
         {
             int count=Count(v,d);if(count==0)return;
-            if(p.condition.elements!=null&&p.condition.elements.Length>0)
+            var elements=p.condition.elements;
+            if(elements!=null&&elements.Length>0)
             {
-                if(p.condition.elements.Any(e=>!MatchesCategory(d.category,e)))
-                    throw new InvalidOperationException("Installed member type does not match "+d.category+". Reset incompatible save.");
+                // Most fitted arrays contain one concrete type. Check each type
+                // transition and still reject null or mismatched members anywhere.
+                Type previousType=null;
+                foreach(var element in elements)
+                {
+                    var type=element?.GetType();
+                    if(type==null||type!=previousType&&
+                        (!memberCategories.TryGetValue(type,out var category)||category!=d.category))
+                        throw new InvalidOperationException("Installed member type does not match "+d.category+". Reset incompatible save.");
+                    previousType=type;
+                }
                 return; // Never recreate existing individual damage.
             }
             p.condition.elements=new EngineElement[count];int valves=PerValve(d.category)?ValveCount(v):1;
