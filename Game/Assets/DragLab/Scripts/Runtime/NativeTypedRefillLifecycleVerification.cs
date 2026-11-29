@@ -97,14 +97,28 @@ namespace DragLab.Runtime
 
         string NativeSaveHash()
         {
+            string database=ProfileStore.FilePath;
             using(var stream=new MemoryStream())
             {
-                foreach(string path in new[]{ProfileStore.FilePath,ProfileStore.FilePath+"-wal"})
+                foreach(string path in new[]{database,database+"-wal"})
                 {
-                    byte[] bytes=File.Exists(path)?File.ReadAllBytes(path):Array.Empty<byte>();
-                    byte[] size=BitConverter.GetBytes((long)bytes.Length);stream.Write(size,0,size.Length);stream.Write(bytes,0,bytes.Length);
+                    // The fixture holds acknowledgement after COMMIT. SQLite can still
+                    // have the WAL open for writing when we read the committed bytes.
+                    try
+                    {
+                        using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+                        byte[] size=BitConverter.GetBytes(file.Length);
+                        stream.Write(size,0,size.Length);
+                        file.CopyTo(stream);
+                    }
+                    catch(FileNotFoundException) when(path!=database)
+                    {
+                        byte[] size=BitConverter.GetBytes(0L);
+                        stream.Write(size,0,size.Length);
+                    }
                 }
-                using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(stream.ToArray())).Replace("-","");
+                stream.Position=0;
+                using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","");
             }
         }
 
