@@ -39,9 +39,10 @@ namespace DragLab.Runtime
                 try{
 #endif
                     var carId=game.Profile.SelectedCar.instanceId;
-                    var total=game.QueryCartTotal(carId,input,true);
+                    CartQueryTotalResult total;
+                    using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.MovePreviewTotal))total=game.QueryCartTotal(carId,input,true);
                     if(!total.Success)throw new InvalidOperationException(total.ErrorMessage);
-                    physicalResult=game.QueryCartPhysical(carId,input,new CartQueryOutputRequest(new[]{carId},includeCurrent:true,includeProposed:true));
+                    using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.MovePreviewPhysical))physicalResult=game.QueryCartPhysical(carId,input,new CartQueryOutputRequest(new[]{carId},includeCurrent:true,includeProposed:true));
                     if(!physicalResult.Success)throw new InvalidOperationException(physicalResult.ErrorMessage);
                     return physicalResult;
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
@@ -57,7 +58,9 @@ namespace DragLab.Runtime
                 content.Add(new Label(entry.Definition.name){enableRichText=false});content.Add(new Label("From: "+InventoryLocation(entry.Location)){enableRichText=false});
                 foreach(var target in targets){var captured=target;var b=new Button(()=>{if(!Current())return;destination=captured;update();}){name="inventoryMoveTarget:"+target.kind+":"+target.id,text=target.kind+" · "+(target.kind==InventoryKind.Storage?target.name:InventoryLocation(target.id).Substring(InventoryLocation(target.id).IndexOf('·')+2)),focusable=false,tabIndex=-1};b.AddToClassList("action-button");b.AddToClassList("inventory-target");content.Add(b);AddSurface(b,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(b.Q<RacingSurface>());}
                 preview=new VisualElement{name="inventoryMovePreview"};content.Add(preview);content.Add(error);
-                update=()=>{preview.Clear();error.text="";bool valid=false;
+                update=()=>{
+                    using var timing=FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.MovePreview);
+                    preview.Clear();error.text="";bool valid=false;
                     foreach(var b in content.Query<Button>().ToList().Where(b=>b.name.StartsWith("inventoryMoveTarget:")))b.EnableInClassList("selected",destination!=null&&b.name=="inventoryMoveTarget:"+destination.kind+":"+destination.id);
                     if(destination!=null)try{if(NeedsPreparation()){if(destination.id!=game.Profile.SelectedCar.instanceId)throw new InvalidOperationException("Select this car before preparing its block installation.");valid=true;preview.Add(new Label("Review required components before adding the move."));root.Q<Button>("dialogAddmove").SetEnabled(true);return;}var result=Candidate();valid=true;preview.Add(new Label("No charge · Replaced parts stay in storage"));
                         var current=result.Current.FirstOrDefault(x=>x.TargetCarId==game.Profile.SelectedCar.instanceId)?.Inspection;
