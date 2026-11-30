@@ -35,6 +35,7 @@ namespace DragLab.Runtime
             readonly (string Id, PartInstance Part, LooseEngineElement Unit, PartInstance DealerPart, LooseEngineElement DealerUnit, int? DealerPrice)[] assets;
             readonly (string Id, PartDefinition Definition)[] definitions;
             readonly (string Id, WeakReference<NewPartStock> Row, int Units, int Delivery, int Source, string[] Aliases)[] stock;
+            readonly (WeakReference<NewPartStock> Row, int Units, int Initial, int Delivery, bool Discovered, string[] Aliases)[] unreadableShelf;
             readonly (WeakReference<AssignedGarageJob> Job, string Id, string Car, string Engine, string Hash, string Payload, string[] PartIds)[] jobs;
             readonly int stockCount;
             readonly int catalogRevision, marketGeneration, completedRuns, reputation, expires, cash;
@@ -175,7 +176,11 @@ namespace DragLab.Runtime
                         if ((line.action == CartAction.NewSet || line.action == CartAction.NewUnits) && seen.Add(line.definitionId))
                             stockIds.Add(line.definitionId);
                     stock = CaptureStock(owner, stockIds);
-                    stockCount = owner.inventory.market?.parts?.Count ?? 0;
+                    var shelf = owner.inventory.market?.parts;
+                    stockCount = shelf?.Count ?? 0;
+                    if (stock == null)
+                        unreadableShelf = shelf.Select(row => (Weak(row), row?.units ?? 0, row?.initialUnits ?? 0,
+                            row?.deliveryPercent ?? 0, row?.discovered ?? false, row?.definitions?.ToArray())).ToArray();
                 }
                 using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.SourceJobs))
                     jobs = owner.business?.jobs?.Select(job => (Weak(job), job?.id, job?.carId, job?.engineId, job?.snapshot,
@@ -197,9 +202,10 @@ namespace DragLab.Runtime
                 foreach (string id in ids)
                 {
                     var definition = owner.catalog.Find(id);
-                    (int ordinal, int units, int delivery) = definition == null ? (-1, 0, 10) : shelf.ReadStockSource(definition);
-                    var source = ordinal >= 0 ? owner.inventory.market.parts[ordinal] : null;
-                    captured.Add((id, Weak(source), units, delivery, ordinal, source?.definitions?.ToArray()));
+                    (int Ordinal, int Units, int DeliveryPercent) resolved = (-1, 0, 10);
+                    if (definition != null && !shelf.TryReadStockSource(definition, out resolved)) return null;
+                    var source = resolved.Ordinal >= 0 ? owner.inventory.market.parts[resolved.Ordinal] : null;
+                    captured.Add((id, Weak(source), resolved.Units, resolved.DeliveryPercent, resolved.Ordinal, source?.definitions?.ToArray()));
                 }
                 return captured.ToArray();
             }
@@ -264,6 +270,21 @@ namespace DragLab.Runtime
                 }
                 var stockRows = current.inventory.market?.parts;
                 if ((stockRows?.Count ?? 0) != stockCount) return false;
+                if (unreadableShelf != null)
+                {
+                    // Keep the unavailable quote stable until its raw shelf
+                    // changes, including repair without a revision bump.
+                    for (int index = 0; index < unreadableShelf.Length; index++)
+                    {
+                        var item = unreadableShelf[index];
+                        var row = stockRows[index];
+                        if (!SameSource(item.Row, row)) return false;
+                        if (row != null && (row.units != item.Units || row.initialUnits != item.Initial ||
+                            row.deliveryPercent != item.Delivery || row.discovered != item.Discovered ||
+                            (item.Aliases == null ? row.definitions != null : row.definitions == null || !item.Aliases.SequenceEqual(row.definitions)))) return false;
+                    }
+                    return true;
+                }
                 bool hasMissingStock = false;
                 foreach (var item in stock)
                 {
@@ -274,7 +295,9 @@ namespace DragLab.Runtime
                 }
                 if (hasMissingStock && stockRows != null)
                 {
-                    foreach (var item in CaptureStock(current, stock.Where(row => row.Row == null || row.Source < 0).Select(row => row.Id)))
+                    var resolved = CaptureStock(current, stock.Where(row => row.Row == null || row.Source < 0).Select(row => row.Id));
+                    if (resolved == null) return false;
+                    foreach (var item in resolved)
                         if (item.Row != null) return false;
                 }
                 return true;

@@ -293,6 +293,7 @@ namespace DragLab.Domain.Mechanics
         readonly CartQueryBlockCheck[] blockChecks;
         readonly CartApplySupplyDelta[] supplyDeltas;
         internal readonly bool HasTotal, HasEffectiveNowTicks, HasCashRead, HasSaleValuation;
+        internal readonly bool InvalidColdStockIndex;
         internal readonly int Total;
         internal readonly long EffectiveNowTicks;
         internal readonly CartQueryClockReadProvenance ClockReadProvenance;
@@ -314,10 +315,15 @@ namespace DragLab.Domain.Mechanics
             CartQueryClockReadProvenance clockReadProvenance = CartQueryClockReadProvenance.Unread, bool hasCashRead = false,
             IEnumerable<CartQuerySaleRow> sales = null, IEnumerable<CartQueryPurchaseRow> purchases = null,
             IEnumerable<CartQueryBlockCheck> blocks = null, IEnumerable<CartApplySupplyDelta> supply = null,
-            OrderedCartApplyResult moveState = null, IEnumerable<CartQueryReadProvenance> dependencies = null)
+            OrderedCartApplyResult moveState = null, IEnumerable<CartQueryReadProvenance> dependencies = null,
+            bool invalidColdStockIndex = false)
             : base(failure, dependencies)
         {
-            if (failure != null) return;
+            if (failure != null)
+            {
+                InvalidColdStockIndex = invalidColdStockIndex;
+                return;
+            }
             HasTotal = total.HasValue; Total = total ?? 0; HasEffectiveNowTicks = effectiveNowTicks.HasValue;
             EffectiveNowTicks = effectiveNowTicks ?? 0; ClockReadProvenance = clockReadProvenance; HasCashRead = hasCashRead;
             saleRows = CartQueryArrays.Copy(sales); purchaseRows = CartQueryArrays.Copy(purchases);

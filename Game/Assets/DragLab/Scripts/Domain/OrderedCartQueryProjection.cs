@@ -94,6 +94,7 @@ namespace DragLab.Domain.Mechanics
             CartApplyWorkingSet moveState = null;
             CartApplyWorkingSet readState = null;
             CartApplyWorkingSet blockState = null;
+            ScopedMarketReadSet market = null;
             Func<long> provider = clock.CaptureDefaultNowAtLegacyPoint;
             try
             {
@@ -138,7 +139,7 @@ namespace DragLab.Domain.Mechanics
                 bool useReserved = matches || includeOwnerReservation && owner.inventory.cart?.carId == carId;
                 var catalog = scope.GetCatalog();
                 scope.PinCatalog(fence);
-                using (var market = ScopedMarketReadSet.OpenBorrowed(owner, catalog))
+                using (market = ScopedMarketReadSet.OpenBorrowed(owner, catalog))
                 {
                     ScopedMarketReadSet.ScopedSupplyLedger ledger;
                     using (CartQueryWorkTiming.Measure(QueryPhase.TotalMarketSetup))
@@ -369,7 +370,7 @@ namespace DragLab.Domain.Mechanics
             }
             catch (Exception error)
             {
-                return TotalFailure(Failure(error, stage, index));
+                return TotalFailure(Failure(error, stage, index), market?.CausedColdStockIndexFailure(error) == true);
             }
             finally
             {
@@ -997,8 +998,8 @@ namespace DragLab.Domain.Mechanics
             => new CartQueryCapturedValidationException(input.CaptureErrorTypeName,
                 input.CaptureErrorMessage, input.CaptureErrorParameterName);
 
-        static CartQueryTotalResult TotalFailure(CartQueryFailure failure)
-            => new CartQueryTotalResult(failure);
+        static CartQueryTotalResult TotalFailure(CartQueryFailure failure, bool invalidColdStockIndex = false)
+            => new CartQueryTotalResult(failure, invalidColdStockIndex: invalidColdStockIndex);
 
         static int TakeTotalLedger(ScopedMarketReadSet.ScopedSupplyLedger ledger, ScopedMarketReadSet market,
             PartDefinition definition, bool unit, int count, int basePrice, int quantity, int rowIndex,

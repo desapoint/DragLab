@@ -349,6 +349,9 @@ namespace DragLab.Runtime
             bool QuoteUnavailableWith(string error) => shell.Root.Q<Label>("cartError").text==error&&
                 shell.Root.Q<Label>("cartTotal").text=="Unavailable"&&
                 !shell.Root.Q<Button>("cartCheckout").enabledInHierarchy&&shell.Root.Q("cartDyno")==null;
+            string QuoteState() => "frame="+Time.frameCount+", error="+shell.Root.Q<Label>("cartError").text+
+                ", total="+shell.Root.Q<Label>("cartTotal").text+", enabled="+shell.Root.Q<Button>("cartCheckout").enabledInHierarchy+
+                ", pricing="+(shell.Root.Q("cartPricingPending")!=null)+", dyno="+(shell.Root.Q("cartDyno")!=null);
             IEnumerator ObserveFirstCartFrame()
             {
                 var endOfFrame=new WaitForEndOfFrame();
@@ -376,9 +379,18 @@ namespace DragLab.Runtime
                         yield return endOfFrame;
                         bool repairedQuoteIsPending=shell.Root.Q("cartPreviewPending")!=null&&
                             shell.Root.Q<Label>("cartTotal").text==pendingTotal&&shell.Root.Q<Button>("cartCheckout").enabledInHierarchy;
+                        p.inventory.market.index=null;
                         unrelatedStock.definitions[0]=duplicateAlias;
                         yield return endOfFrame;
-                        invalidatedShelfQuoteSeen=repairedQuoteIsPending&&QuoteUnavailableWith("Invalid new-parts stock.");
+                        report.AppendLine("CART_COLD_STOCK_CHANGED, repairedPending="+repairedQuoteIsPending+", "+QuoteState());
+                        bool unavailableImmediately=QuoteUnavailableWith("Invalid new-parts stock.");
+                        bool neutralBeforeQuote=shell.Root.Q("cartPricingPending")!=null&&
+                            shell.Root.Q<Label>("cartTotal").text=="—"&&!shell.Root.Q<Button>("cartCheckout").enabledInHierarchy&&
+                            shell.Root.Q("cartDyno")==null;
+                        yield return endOfFrame;
+                        report.AppendLine("CART_COLD_STOCK_REPRICED, "+QuoteState());
+                        invalidatedShelfQuoteSeen=repairedQuoteIsPending&&(unavailableImmediately||neutralBeforeQuote)&&
+                            QuoteUnavailableWith("Invalid new-parts stock.");
                         unrelatedStock.definitions[0]=originalAlias;
                     }
                     quoteObserved=true;

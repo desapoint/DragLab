@@ -326,7 +326,8 @@ namespace DragLab.Runtime
                     if(fallbackFee?.Success==true)deliveryFee=fallbackFee.DeliveryFee;
                 }
                 var prices=game.NativeCartRowPrices(lines,total,fallbackFee,fallbackPurchasePrices,out var rowError);
-                return new CartDisplayQuote(total?.Success!=false,total?.Total??0,total?.ErrorMessage,rowError,deliveryFee,prices);
+                string totalError=total?.InvalidColdStockIndex==true?PartsMarket.InvalidNewStockMessage:total?.ErrorMessage;
+                return new CartDisplayQuote(total?.Success!=false,total?.Total??0,totalError,rowError,deliveryFee,prices);
             }
         }
 

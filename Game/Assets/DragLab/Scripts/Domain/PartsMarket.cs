@@ -43,6 +43,7 @@ namespace DragLab.Domain.Mechanics
     // One persisted market epoch. Previews use a disposable ledger, never replenish live stock.
     public static class PartsMarket
     {
+        internal const string InvalidNewStockMessage = "Invalid new-parts stock.";
         public static Action<string,double> Measurement;
         static long Stamp()=>Measurement==null?0:System.Diagnostics.Stopwatch.GetTimestamp();
         static void Measured(string phase,long stamp){if(stamp!=0)Measurement?.Invoke(phase,(System.Diagnostics.Stopwatch.GetTimestamp()-stamp)*1000.0/System.Diagnostics.Stopwatch.Frequency);}
@@ -552,7 +553,7 @@ namespace DragLab.Domain.Mechanics
             var m=p.inventory.market;
             if(m==null||m.version!=2||m.seed!=p.vehicleStock.seed||m.generation!=p.vehicleStock.generation||m.guaranteeAtRefresh<0||m.guaranteeAtRefresh>20||m.parts==null||m.engines==null)return "Invalid parts market epoch.";
             using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PartsMarketShelfValidation))
-                if (!ValidateShelf(m.parts,profileCatalog)) return "Invalid new-parts stock.";
+                if (!ValidateShelf(m.parts,profileCatalog)) return InvalidNewStockMessage;
             using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PartsMarketReservationValidation))
             {
                 string reservationError=CartReservations.Validate(p,profileCatalog);

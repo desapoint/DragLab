@@ -10,6 +10,7 @@ namespace DragLab.Domain.Mechanics
     {
         PlayerProfile owner;
         Dictionary<string, NewPartStock> stockIndex;
+        ArgumentException coldStockIndexFailure;
         Dictionary<string, NewPartStock> stockAliases;
         readonly Dictionary<NewPartStock, int> stockOverlay = new Dictionary<NewPartStock, int>(ReferenceComparer<NewPartStock>.Instance);
         readonly Dictionary<ReservedPartSupply, int> holdOverlay = new Dictionary<ReservedPartSupply, int>(ReferenceComparer<ReservedPartSupply>.Instance);
@@ -60,12 +61,28 @@ namespace DragLab.Domain.Mechanics
 
         // The Cart source fence needs the first shelf position and source
         // values. It does not consume stock or track all aliased positions.
-        internal (int Ordinal, int Units, int DeliveryPercent) ReadStockSource(PartDefinition request)
+        internal bool TryReadStockSource(PartDefinition request, out (int Ordinal, int Units, int DeliveryPercent) source)
         {
+            Check();
+            var market = owner.inventory.market;
+            if (stockIndex == null && market.index == null)
+            {
+                try { EnsureColdStockIndex(market); }
+                catch (ArgumentException)
+                {
+                    // A malformed cold index cannot prove a missing or resolved
+                    // row. The Cart view keeps a shelf snapshot for this case.
+                    stockIndex = null;
+                    source = default;
+                    return false;
+                }
+            }
             var row = ResolveStockRow(request);
-            if (row == null) return (-1, 0, 10);
-            return (owner.inventory.market.parts?.IndexOf(row) ?? -1, row.units, row.deliveryPercent);
+            source = row == null ? (-1, 0, 10) : (market.parts?.IndexOf(row) ?? -1, row.units, row.deliveryPercent);
+            return true;
         }
+
+        internal bool CausedColdStockIndexFailure(Exception error) => ReferenceEquals(error, coldStockIndexFailure);
 
         internal int Available(PartDefinition request)
         {
@@ -235,7 +252,15 @@ namespace DragLab.Domain.Mechanics
         {
             if(stockIndex!=null||market.index!=null)return;
             stockIndex=new Dictionary<string,NewPartStock>(StringComparer.Ordinal);
-            foreach(var row in market.parts)foreach(string definitionId in row.definitions)stockIndex.Add(definitionId,row);
+            try
+            {
+                foreach(var row in market.parts)foreach(string definitionId in row.definitions)stockIndex.Add(definitionId,row);
+            }
+            catch (ArgumentException error)
+            {
+                coldStockIndexFailure=error;
+                throw;
+            }
         }
         bool TryIndexedStock(PartsStockState market,string id,out NewPartStock stock)
         {
