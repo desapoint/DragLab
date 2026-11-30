@@ -109,13 +109,37 @@ namespace DragLab.Runtime
             for(int i=0;i<polygon.Count;i++) { indices.Add((ushort)first);indices.Add((ushort)(first+1+i));indices.Add((ushort)(first+1+(i+1)%polygon.Count)); }
         }
         static float Cross(Vector2 a,Vector2 b) => a.x*b.y-a.y*b.x;
+        static void ExpandClipBounds(Vector2 point,ref Vector2 min,ref Vector2 max)
+        {
+            min.x=Math.Min(min.x,point.x);
+            min.y=Math.Min(min.y,point.y);
+            max.x=Math.Max(max.x,point.x);
+            max.y=Math.Max(max.y,point.y);
+        }
         void ClipQuad(Vector2 a,Vector2 b,Vector2 c,Vector2 d,Color ca,Color cb,Color cc,Color cd)
         {
             clipA.Clear();clipA.Add(new Sample(a,ca));clipA.Add(new Sample(b,cb));clipA.Add(new Sample(c,cc));clipA.Add(new Sample(d,cd));
             var input=clipA;var output=clipB;
+            Vector2 min=a,max=a;
+            ExpandClipBounds(b,ref min,ref max);
+            ExpandClipBounds(c,ref min,ref max);
+            ExpandClipBounds(d,ref min,ref max);
             for(int edge=0;edge<contour.Count&&input.Count>0;edge++)
             {
-                Vector2 start=contour[edge],line=contour[(edge+1)%contour.Count]-start;output.Clear();
+                Vector2 start=contour[edge],line=contour[(edge+1)%contour.Count]-start;
+                // The least-inside corner of the current bounds is enough to
+                // prove that this edge would copy every point unchanged. Keep
+                // exceptional coordinates on the original clipping path.
+                Vector2 minDelta=min-start,maxDelta=max-start;
+                if(float.IsFinite(line.x)&&float.IsFinite(line.y)&&
+                    float.IsFinite(minDelta.x)&&float.IsFinite(minDelta.y)&&
+                    float.IsFinite(maxDelta.x)&&float.IsFinite(maxDelta.y))
+                {
+                    var leastInside=new Vector2(line.y>=0?maxDelta.x:minDelta.x,line.x>=0?minDelta.y:maxDelta.y);
+                    if(Cross(line,leastInside)>=0)continue;
+                }
+
+                output.Clear();
                 Sample previous=input[input.Count-1];float pd=Cross(line,previous.point-start);
                 foreach(var current in input)
                 {
@@ -125,6 +149,11 @@ namespace DragLab.Runtime
                     if(cdistance>=0)output.Add(current);previous=current;pd=cdistance;
                 }
                 var swap=input;input=output;output=swap;
+                if(input.Count==0)break;
+                // Use the actual interpolated vertices after a clip, including
+                // any float rounding at the edge, for subsequent bounds tests.
+                min=max=input[0].point;
+                for(int i=1;i<input.Count;i++)ExpandClipBounds(input[i].point,ref min,ref max);
             }
             if(input.Count<3)return;
             // Stroke quads can arrive in either winding; UI meshes cull reversed faces.
