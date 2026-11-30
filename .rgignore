@@ -46,17 +46,17 @@ __pycache__/
 /reports/**/fixture/
 /reports/**/fixtures/
 !/reports/save-refactor/fixtures/
+
+# Numbered save-refactor directories hold disposable runs. The four reopened
+# directories contain flat versioned provenance and keep their run subtrees pruned.
+/reports/save-refactor/S[0-9][0-9]*/
+!/reports/save-refactor/S06D2B1L1B/
+!/reports/save-refactor/S06D2B1L1C0/
+!/reports/save-refactor/S06D2B1L1C1/
+!/reports/save-refactor/S06D2B1L1D/
+/reports/save-refactor/S06D2B1L1*/**/
 /reports/save-refactor/**/s06-scaled-save-fixtures/
-/reports/save-refactor/S06D2/
-/reports/save-refactor/S06D2B1/
-/reports/save-refactor/S06D2B1LIVE/
-/reports/save-refactor/S06D[0-9][0-9]/
-/reports/save-refactor/S06G1/
-/reports/save-refactor/S06H1/
 /reports/save-refactor/**/diagnostic-*/
-/reports/save-refactor/S06D2B1L1D/candidate-closure-*/
-/reports/save-refactor/S06D2B1L1D/pending-final-source/
-/reports/save-refactor/S06D2B1L1D/physical-closure-semantic*/
 
 # Captured audio, isolated player packages and copied projects under reports.
 /reports/audio-matrix-20261015/audio/
@@ -69,6 +69,10 @@ __pycache__/
 /reports/**/reports/audio-pop-comparison/
 /reports/v8-growl-preview-20261018-*/
 /reports/v8-youtube-reference-20261018-*/
+/reports/render-pipeline*-20261016/before/
+/reports/render-pipeline*-20261016/after/
+/reports/render-pipeline*-20261016/comparison/
+/reports/render-pipeline*-20261016/validation/
 /reports/render-pipeline*-20261016/*-player/
 /reports/render-pipeline*-20261016/players/
 /reports/render-pipeline*-20261016/attempts/
