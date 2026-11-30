@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -120,7 +121,7 @@ namespace DragLab.Runtime
             var selected=Enumerable.Repeat(-1,4).ToArray();int groupIndex=-1;
             var positionRows=new Button[4];var planned=new Label[4];Action materializeTargets=null;
             OpenDialog("Swap stored tires",null,new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Swap tires",()=>{
-                if(!Current())return;
+                if(stock?.enabledSelf!=true||!Current())return;
                 if(profile.revision!=revision){feedback.text="Inventory changed. Reopen the tire swap.";return;}
                 var assignments=selected.Select((unit,corner)=>new{unit,corner}).Where(x=>x.unit>=0)
                     .Select(x=>new TireSwapAssignment(candidates[x.unit].element.id,x.corner)).ToArray();
@@ -129,10 +130,10 @@ namespace DragLab.Runtime
                     else feedback.text=game.NativeNotice;
                 }catch(Exception e){feedback.text=e.Message;}
             },true)},populate:content=>{
-                stock=new VisualElement{name="tireSwapStock"};content.Add(stock);
+                stock=new VisualElement{name="tireSwapStock"};stock.SetEnabled(origin==null);content.Add(stock);
                 for(int g=0;g<groups.Length;g++){
                     int index=g;var units=groups[g];var tire=candidates[units[0]];var definition=profile.catalog.Find(tire.definitionId);
-                    var button=new Button(()=>{if(!Current())return;groupIndex=index;materializeTargets();refresh();root.Q<ScrollView>("modalContent").scrollOffset=Vector2.zero;}){name="tireSwapStock:"+g,focusable=false,tabIndex=-1};
+                    var button=new Button(()=>{if(!stock.enabledSelf||!Current())return;groupIndex=index;materializeTargets();refresh();root.Q<ScrollView>("modalContent").scrollOffset=Vector2.zero;}){name="tireSwapStock:"+g,focusable=false,tabIndex=-1};
                     button.AddToClassList("action-button");button.AddToClassList("part-position-choice");stock.Add(button);
                     var heading=new VisualElement();heading.AddToClassList("position-heading");button.Add(heading);
                     var title=new Label(definition.name){enableRichText=false,pickingMode=PickingMode.Ignore};title.AddToClassList("position-title");heading.Add(title);
@@ -171,8 +172,8 @@ namespace DragLab.Runtime
                     ExcludeTabTraversal(targets);
                 };
                 feedback=new Label{name="tireSwapFeedback"};content.Add(feedback);
-                // Each caller has already checked Current on this stack. This
-                // only renders the draft selected by that guarded action.
+                // Render local draft state. Selection callbacks guard the live
+                // source before making any changes to the draft.
                 refresh=()=>{
                     stock.EnableInClassList("hidden",groupIndex>=0);targets.EnableInClassList("hidden",groupIndex<0);
                     int count=selected.Count(n=>n>=0);bool failed=selected.Any(n=>n>=0&&candidates[n].tire.Failed);
@@ -190,8 +191,17 @@ namespace DragLab.Runtime
                     }
                 };
             });
-            // Opening the panel can transfer focus and dispatch UI callbacks.
-            if(Current())refresh();
+            if(!IsPartDialogOwner(stock))return;
+            refresh();
+            if(origin!=null)game.StartCoroutine(EnableAfterOpen());
+
+            IEnumerator EnableAfterOpen()
+            {
+                // Focus callbacks can change the live source while opening.
+                // Keep choices disabled through the check on the next frame.
+                yield return null;
+                if(Current())stock.SetEnabled(true);
+            }
         }
 
     }

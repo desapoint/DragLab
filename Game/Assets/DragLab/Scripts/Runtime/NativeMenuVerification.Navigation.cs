@@ -21,7 +21,12 @@ namespace DragLab.Runtime
             for(int i=0;i<5;i++){var unit=InventoryUnits.Buy(fixture,car.instanceId,pack.definitionId,"tire");unit.tire.health=i<4?.8f:.4f;unit.tire.consumedLife=1-unit.tire.health;unit.tire.distanceM=1000*(i+1);units.Add(unit);}
             var old=pack.condition.tires.Select(t=>t.Copy()).ToArray();string before=JsonUtility.ToJson(fixture);byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);
             try{
-                field.SetValue(game,fixture);game.settings=fixture.driving;game.QueueNativeNavigation("Parts",true);yield return new WaitForSecondsRealtime(.3f);yield return WaitParts();yield return Click(input,"partsTireSwap");
+                field.SetValue(game,fixture);game.settings=fixture.driving;game.QueueNativeNavigation("Parts",true);yield return new WaitForSecondsRealtime(.3f);yield return WaitParts();
+                var swap=shell.Root.Q<Button>("partsTireSwap");bool observedPending=false;
+                Action observeOpening=()=>observedPending=shell.ModalOpen&&shell.Root.Q("tireSwapStock")?.enabledInHierarchy==false&&!shell.Root.Q<Button>("dialogSwaptires").enabledSelf;
+                swap.clicked+=observeOpening;
+                try{yield return Click(input,swap);}finally{swap.clicked-=observeOpening;}
+                Check(observedPending&&shell.Root.Q("tireSwapStock").enabledInHierarchy,"Tire choices remain disabled on the opening stack and enable after the live check");
                 Check(shell.Root.Query<DropdownField>().ToList().Count==0&&shell.Root.Q("tireSwapTargets").ClassListContains("hidden")&&shell.Root.Q("tireSwapTargets").childCount==0,"Stored-tire flow starts with an empty hidden target container and no dropdowns");
                 Check(shell.Root.Q("tireSwapStock").Query<Button>().ToList().Count==2&&shell.Root.Q("tireSwapStock:0").Q<Label>(className:"position-wear").text=="× 4","Identical specification and wear appears once with quantity four; different wear stays separate");
                 yield return Capture("tire-swap-stock");yield return Click(input,"tireSwapStock:0");
@@ -52,6 +57,13 @@ namespace DragLab.Runtime
                 yield return Capture("tire-swap-mixed");yield return Click(input,"dialogCancel");
                 Check(JsonUtility.ToJson(fixture)==before&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Selection, Back, presets and Cancel leave assets and saved bytes unchanged");
                 yield return WaitParts();
+                double litres=car.fuel.litres;int readyGeneration=shell.PartBrowserDataGeneration;
+                Action changeOpeningFacts=()=>{if(shell.ModalOpen)car.fuel.litres=litres+.625;};
+                swap.clicked+=changeOpeningFacts;
+                try{yield return Click(input,swap);}finally{swap.clicked-=changeOpeningFacts;car.fuel.litres=litres;}
+                Check(shell.ModalOpen&&shell.PartBrowserDataGeneration>readyGeneration&&!shell.Root.Q("tireSwapStock").enabledInHierarchy&&!shell.Root.Q<Button>("dialogSwaptires").enabledSelf&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),
+                    "A selected-car change on the opening stack prevents either tire selection or confirmation");
+                yield return Click(input,"dialogCancel");yield return WaitParts();
                 yield return Click(input,"partsTireSwap");yield return PartDialogClick(input,"tireSwapStock:0");yield return PartDialogClick(input,"tireSwapPreset:All");
                 windowGeneration=shell.PartBrowserWindowGeneration;
                 Screen.SetResolution(1024,720,false);yield return new WaitForSecondsRealtime(.4f);
