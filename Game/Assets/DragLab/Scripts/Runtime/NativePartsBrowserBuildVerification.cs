@@ -1195,17 +1195,32 @@ namespace DragLab.Runtime
                 }
                 var installedBefore=profile.componentsPart(PartCategory.Tires).condition.tires.Select(tire=>tire.id).ToArray();
                 var looseTireId=existingTire.element.id;
+                int tirePrices=shell.PartPriceFactoryCallCount;
                 yield return Click(input,"partsTireSwap");
                 Check(shell.ModalOpen&&shell.Root.Q<Label>("modalTitle").text=="Swap stored tires",
                     "Parts tire-swap control opens its actual confirmation dialog");
+                Check(shell.PartPriceFactoryCallCount==tirePrices+2,
+                    "Opening the tire-swap draft prices Inventory once before and once after opening the dialog");
                 var group=shell.Root.Q<ScrollView>("modalContent").Query<Button>().ToList()
                     .FirstOrDefault(button=>button.name.StartsWith("tireSwapStock:",StringComparison.Ordinal));
                 Check(group!=null,"Tire dialog contains a real retained-stock group");
-                if(group!=null)yield return PartDialogClick(input,group.name);
+                if(group!=null)
+                {
+                    tirePrices=shell.PartPriceFactoryCallCount;
+                    yield return PartDialogClick(input,group.name);
+                    Check(shell.PartPriceFactoryCallCount==tirePrices+1,
+                        "Selecting retained tire stock validates the current price facts exactly once");
+                }
                 var corner=shell.Root.Q<ScrollView>("modalContent").Query<Button>().ToList()
                     .FirstOrDefault(button=>button.name.StartsWith("tireSwapCorner:",StringComparison.Ordinal));
                 Check(corner!=null,"Tire dialog exposes a real corner choice");
-                if(corner!=null)yield return PartDialogClick(input,corner.name);
+                if(corner!=null)
+                {
+                    tirePrices=shell.PartPriceFactoryCallCount;
+                    yield return PartDialogClick(input,corner.name);
+                    Check(shell.PartPriceFactoryCallCount==tirePrices+1,
+                        "Selecting a replacement corner validates the current price facts exactly once");
+                }
                 int tireGeneration=shell.PartBrowserDataGeneration;fuel=car.fuel.litres;
                 car.fuel.litres=fuel+.625;
                 yield return Click(input,"dialogSwaptires");

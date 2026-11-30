@@ -300,7 +300,6 @@ namespace DragLab.Runtime
             partsCart=PartButton(heading,"partsCart","Cart",OpenNativeCart);
             PartButton(heading,"partsTireSwap","Swap stored tires",()=>{
                 if(partsLegacyActive){OpenTireInventorySwap();return;}
-                if(!TryFreshPartFence(out _,out var reason)){RejectPartAction(reason);return;}
                 OpenTireInventorySwap(PartContextOrigin());
             });partsCart.Insert(1,new FilledMenuIcon("Business"));
             PartButton(heading,"partsEngines","Engines",()=>{enginePageOpen=true;engineDetailId=null;engineViewKey=null;Refresh();}).Insert(1,new FilledMenuIcon("Build"));
@@ -933,25 +932,30 @@ namespace DragLab.Runtime
                 OpenPartDetail(id,true,true);
             }
         }
-        bool TryValidatePartAction(PartActionOrigin origin,out NativePartEntry entry,out string reason,bool requireCard=false)
+        bool TryValidatePartAction(PartActionOrigin origin,out NativePartEntry entry,out string reason,bool requireCard=false,VisualElement dialogOwner=null)
         {
-            using(RuntimeDataEncodingProbe.Measure("parts/action-validation"))return TryValidatePartActionCore(origin,out entry,out reason,requireCard);
+            using(RuntimeDataEncodingProbe.Measure("parts/action-validation"))return TryValidatePartActionCore(origin,out entry,out reason,requireCard,dialogOwner);
         }
-        bool TryValidatePartActionCore(PartActionOrigin origin,out NativePartEntry entry,out string reason,bool requireCard)
+        bool IsPartDialogOwner(VisualElement element)=>ModalOpen&&element?.panel!=null&&element.panel==root.panel&&root.Q<ScrollView>("modalContent").Contains(element);
+
+        bool TryValidatePartActionCore(PartActionOrigin origin,out NativePartEntry entry,out string reason,bool requireCard,VisualElement dialogOwner)
         {
             entry=null;reason=null;
             bool detailOrigin=origin?.DetailId!=null;
+            bool listOrigin=!detailOrigin&&dialogOwner==null;
+            if(dialogOwner!=null&&!IsPartDialogOwner(dialogOwner))
+            {reason="This parts dialog has closed.";return false;}
             bool detailContext=detailOrigin&&partsDetailId==origin.DetailId&&origin.DetailGeneration==partDetailGeneration&&partDetailActionsReady&&partDetailDataGeneration==partDataGeneration&&partDetailPresentationGeneration==partPresentationGeneration&&origin.DetailDataGeneration==partDetailDataGeneration&&origin.DetailPresentationGeneration==partDetailPresentationGeneration;
             bool listVisibleDuringDetailPreparation=partDetailWork!=null&&partsScroll!=null&&!partsScroll.ClassListContains("hidden");
-            if(origin==null||partsLegacyActive||(detailOrigin&&!detailContext)||(!detailContext&&(!partActionsEnabled||partsDetailId!=null&&!listVisibleDuringDetailPreparation))||acceptedPartFacts==null||partsBrowser==null||
-                origin.DataGeneration!=partDataGeneration||origin.PresentationGeneration!=partPresentationGeneration||(!detailOrigin&&origin.WindowGeneration!=partWindowGeneration)||
+            if(origin==null||partsLegacyActive||(detailOrigin&&!detailContext)||(!detailContext&&((listOrigin&&!partActionsEnabled)||(partsDetailId!=null&&!listVisibleDuringDetailPreparation)))||acceptedPartFacts==null||partsBrowser==null||
+                origin.DataGeneration!=partDataGeneration||origin.PresentationGeneration!=partPresentationGeneration||(listOrigin&&origin.WindowGeneration!=partWindowGeneration)||
                 game==null||game.ScreenName!="Parts"||!Visible||!InterfaceComparison.IsReplacement("Parts")||cartPageOpen||enginePageOpen||
-                partsPage==null||partsPage.ClassListContains("hidden")||acceptedPartFacts.CapturedPage!=game.PartsPage||(!detailOrigin&&(!partLastWindowAccepted||partPublishedPresentationGeneration!=partPresentationGeneration)))
+                partsPage==null||partsPage.ClassListContains("hidden")||acceptedPartFacts.CapturedPage!=game.PartsPage||(listOrigin&&(!partLastWindowAccepted||partPublishedPresentationGeneration!=partPresentationGeneration)))
             {reason="This parts view has changed. Refresh it before continuing.";return false;}
             if(requireCard&&(detailContext||!partCards.ContainsKey(origin.EntryId))){reason="This card is no longer in the current window.";return false;}
-            if(!detailOrigin&&(partsScroll==null||Math.Abs(partsScroll.scrollOffset.y-partAcceptedScrollY)>=.01f))
+            if(listOrigin&&(partsScroll==null||Math.Abs(partsScroll.scrollOffset.y-partAcceptedScrollY)>=.01f))
             {reason="The parts window has changed. Refresh it before continuing.";return false;}
-            if(!detailOrigin)
+            if(listOrigin)
             {
                 float height=partsScroll.contentViewport.layout.height,width=partsScroll.contentViewport.layout.width;
                 if(Math.Abs(height-partAcceptedViewportHeight)>=.01f||Math.Abs(width-partAcceptedViewportWidth)>=.01f)

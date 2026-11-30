@@ -26,11 +26,15 @@ namespace DragLab.Runtime
                 Check(shell.Root.Q("tireSwapStock").Query<Button>().ToList().Count==2&&shell.Root.Q("tireSwapStock:0").Q<Label>(className:"position-wear").text=="× 4","Identical specification and wear appears once with quantity four; different wear stays separate");
                 yield return Capture("tire-swap-stock");yield return Click(input,"tireSwapStock:0");
                 Check(Enumerable.Range(0,4).All(i=>shell.Root.Q("tireSwapCorner:"+i).Q<RacingSurface>()!=null)&&shell.Root.Q("tireSwapPreset:Front").Q<RacingSurface>()!=null,"Four replacement cards and presets reuse the purchase flow surfaces");
+                int windowGeneration=shell.PartBrowserWindowGeneration,dataGeneration=shell.PartBrowserDataGeneration,presentationGeneration=shell.PartBrowserPresentationGeneration;
                 foreach(int width in new[]{1024,1280}){
                     Screen.SetResolution(width,720,false);yield return new WaitForSecondsRealtime(.4f);DialogScrollBounds("Tire swap "+width);
                     foreach(int corner in Enumerable.Range(0,4)){var row=shell.Root.Q("tireSwapCorner:"+corner);Check(row.worldBound.width>row.parent.worldBound.width*.9,"Replacement card uses the available dialog width / "+width+" / "+corner);}
-                    shell.Root.Q<ScrollView>("modalContent").scrollOffset=Vector2.zero;yield return new WaitForSecondsRealtime(.1f);yield return Click(input,"tireSwapPreset:Front");
-                    Check(Enumerable.Range(0,4).All(i=>shell.Root.Q("tireSwapCorner:"+i).ClassListContains("selected")==(i<2)),"Front preset selects only the two front slots / "+width);
+                    Check(Screen.width==width&&shell.PartBrowserWindowGeneration>windowGeneration&&shell.PartBrowserDataGeneration==dataGeneration&&shell.PartBrowserPresentationGeneration==presentationGeneration,
+                        "Tire dialog stays open through a list window change with the same part data / "+width);
+                    if(width==1280)Check(Enumerable.Range(0,4).All(i=>shell.Root.Q("tireSwapCorner:"+i).ClassListContains("selected")== (i<2)),"Selected front slots survive a further resize");
+                    yield return PartDialogClick(input,"tireSwapPreset:Front");
+                    Check(Enumerable.Range(0,4).All(i=>shell.Root.Q("tireSwapCorner:"+i).ClassListContains("selected")== (i<2)),"Front preset selects only the two front slots / "+width+" / "+shell.PartActionLastRejectedReasonForChecks);
                     yield return Capture("tire-swap-front-"+width);
                 }
                 yield return Click(input,"tireSwapPreset:Rear");Check(Enumerable.Range(0,4).All(i=>shell.Root.Q("tireSwapCorner:"+i).ClassListContains("selected")==(i>=2)),"Rear preset selects only the two rear slots");
@@ -45,7 +49,12 @@ namespace DragLab.Runtime
                 var focus=shell.Root.panel.focusController.focusedElement;yield return Key(input,0x09);Check(ReferenceEquals(focus,shell.Root.panel.focusController.focusedElement),"Tab does not traverse replacement controls");
                 yield return Capture("tire-swap-mixed");yield return Click(input,"dialogCancel");
                 Check(JsonUtility.ToJson(fixture)==before&&disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)),"Selection, Back, presets and Cancel leave assets and saved bytes unchanged");
-                yield return Click(input,"partsTireSwap");yield return Click(input,"tireSwapStock:0");yield return Click(input,"tireSwapPreset:All");yield return Click(input,"dialogSwaptires");yield return new WaitForSecondsRealtime(.3f);
+                yield return WaitParts();
+                yield return Click(input,"partsTireSwap");yield return PartDialogClick(input,"tireSwapStock:0");yield return PartDialogClick(input,"tireSwapPreset:All");
+                windowGeneration=shell.PartBrowserWindowGeneration;
+                Screen.SetResolution(1024,720,false);yield return new WaitForSecondsRealtime(.4f);
+                Check(shell.PartBrowserWindowGeneration>windowGeneration&&Enumerable.Range(0,4).All(i=>shell.Root.Q("tireSwapCorner:"+i).ClassListContains("selected")),"All four chosen tire identities survive the resize before confirmation");
+                yield return Click(input,"dialogSwaptires");yield return new WaitForSecondsRealtime(.3f);
                 Check(!shell.ModalOpen&&game.Profile.SelectedCar.installed.slots.Single(s=>s.slot=="Tires").partInstanceId==pack.instanceId,"Confirmation completes the existing atomic tire swap");
                 var fitted=game.Profile.parts.Single(p=>p.instanceId==pack.instanceId).condition.tires;
                 Check(fitted.Select(t=>t.id).OrderBy(id=>id).SequenceEqual(units.Take(4).Select(u=>u.element.id).OrderBy(id=>id))&&fitted.Select(t=>t.id).Distinct().Count()==4,"Four distinct inventory identities reach the selected corners");

@@ -85,7 +85,16 @@ namespace DragLab.Runtime
         {
             VisualElement stock=null,targets=null;Label chosen=null,feedback=null;Action refresh=null;
             if(origin!=null&&!TryValidatePartAction(origin,out _,out var initialReason)){RejectPartAction(initialReason);return;}
-            bool Current(){if(origin==null)return true;if(TryValidatePartAction(origin,out _,out var reason))return true;if(feedback!=null)feedback.text=reason;RejectPartAction(reason);return false;}
+            bool Current()
+            {
+                // Once opened, this draft owns its controls even if resizing
+                // the viewport invalidates the list window behind the dialog.
+                if(stock==null)return false;
+                if(origin==null)return IsPartDialogOwner(stock);
+                if(TryValidatePartAction(origin,out _,out var reason,dialogOwner:stock))return true;
+                if(IsPartDialogOwner(stock)){feedback.text=reason;RejectPartAction(reason);}
+                return false;
+            }
             var profile=game.Profile;
             var car=profile.SelectedCar;
             if(car==null)return;
@@ -158,7 +167,9 @@ namespace DragLab.Runtime
                     planned[i]=new Label{name="tireSwapPlanned:"+i,enableRichText=false,pickingMode=PickingMode.Ignore};planned[i].AddToClassList("position-spec");positionRows[i].Add(planned[i]);
                 }
                 feedback=new Label{name="tireSwapFeedback"};content.Add(feedback);
-                refresh=()=>{if(!Current())return;
+                // Each caller has already checked Current on this stack. This
+                // only renders the draft selected by that guarded action.
+                refresh=()=>{
                     stock.EnableInClassList("hidden",groupIndex>=0);targets.EnableInClassList("hidden",groupIndex<0);
                     int count=selected.Count(n=>n>=0);bool failed=selected.Any(n=>n>=0&&candidates[n].tire.Failed);
                     feedback.text=count+" / 4 replacements · Removed tires stay in storage"+(failed?"\nWarning: failed tire selected.":"");feedback.EnableInClassList("car-warning",failed);
@@ -175,7 +186,8 @@ namespace DragLab.Runtime
                     }
                 };
             });
-            refresh();
+            // Opening the panel can transfer focus and dispatch UI callbacks.
+            if(Current())refresh();
             ExcludeTabTraversal();
         }
 
