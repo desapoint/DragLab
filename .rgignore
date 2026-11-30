@@ -38,6 +38,9 @@ __pycache__/
 /reports/validation-batches/
 /reports/validation-*-20*.csv
 /reports/visual-validator-temp/
+/reports/phases/*/validation-*/
+/reports/phases/3h/full-validation/
+/reports/stock-durability/validation-*/
 /reports/part-statistics-audit-20261021/isolated-existing-checks/
 /reports/part-statistics-fixes-20261021/isolated-existing-checks/
 /reports/**/fixture/
@@ -51,6 +54,9 @@ __pycache__/
 /reports/save-refactor/S06G1/
 /reports/save-refactor/S06H1/
 /reports/save-refactor/**/diagnostic-*/
+/reports/save-refactor/S06D2B1L1D/candidate-closure-*/
+/reports/save-refactor/S06D2B1L1D/pending-final-source/
+/reports/save-refactor/S06D2B1L1D/physical-closure-semantic*/
 
 # Captured audio, isolated player packages and copied projects under reports.
 /reports/audio-matrix-20261015/audio/
@@ -58,6 +64,9 @@ __pycache__/
 /reports/audio-matrix-20261015/effects-raw/
 /reports/audio-matrix-20261015/effects-capture/
 /reports/audio-pressure-20261019-*/
+/reports/audio-causality-20261020/reports/
+/reports/exhaust-waveguide-20261022/existing-regressions/
+/reports/**/reports/audio-pop-comparison/
 /reports/v8-growl-preview-20261018-*/
 /reports/v8-youtube-reference-20261018-*/
 /reports/render-pipeline*-20261016/*-player/
@@ -77,6 +86,7 @@ __pycache__/
 /reports/**/*.png
 /reports/**/*.wav
 /reports/**/*.zip
+/reports/**/*.race.json
 /reports/**/frame-pacing.csv
 /reports/**/*-frame-detail.csv
 /reports/**/parts-frame-work.csv

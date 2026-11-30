@@ -28,8 +28,8 @@ These instructions apply to this repository and all its subdirectories.
 
 ## Tracked files and local artifacts
 
-- Use the root `.rgignore` for recursive file and text discovery by agents, scripts and tests. Run searches from the repository root and pass only the relevant source directories. Keep ignore rules enabled and avoid `rg -u`, `--no-ignore` and recursive fallback scans that bypass them.
-- Add new generated output roots to `.rgignore` before running the associated tests. After changing the rules, verify that `rg --files` still finds tracked source, tools, review evidence and required fixtures, and skips the generated trees.
+- Use the root `.rgignore` for recursive file and text discovery by agents, scripts and tests. Run searches from the repository root and pass only the relevant source directories. Keep inherited ignore rules enabled. Do not fall back to recursive PowerShell, Python or other filesystem walks for repository discovery, since those walks do not read `.rgignore`.
+- Register new generated output roots in `.rgignore` before running their tests. Prefer directory rules for output-only trees so ripgrep can skip traversal. In mixed trees, use file-level rules that keep tracked source, tools, review evidence and required fixtures searchable. Check both tracked file visibility and representative generated directory exclusions with `rg --files` after editing the rules.
 - Test runners, validators and agents should read generated artifacts by the exact run path printed by the runner, its manifest or the named status file. Keep any enumeration a test requires within that specific run. Pause unrelated searches, builds and other disk-heavy work, including work delegated to subagents, while performance tests collect timings.
 - Track `Game/Assets` with its metadata, `Game/Packages`, `Game/ProjectSettings`, current source art, development/test tools, design documents and concise review reports/matrices.
 - Unity already uses Force Text serialization and Visible Meta Files. Preserve those settings and stable GUIDs; include the matching metadata when adding, renaming or deleting an asset.
