@@ -473,14 +473,55 @@ namespace DragLab.Domain.Mechanics
         }
         internal static NewPartStock Stock(PlayerProfile p,PartDefinition d)
         {
-            var m=p.inventory.market;if(m.index==null){m.index=new Dictionary<string,NewPartStock>(StringComparer.Ordinal);foreach(var s in m.parts)foreach(string id in s.definitions)m.index.Add(id,s);}if(m.index.TryGetValue(d.id,out var stock))return stock;string key=ProductKey(d);stock=m.parts.FirstOrDefault(row=>row.definitions.Any(id=>{var existing=p.catalog.Find(id);return existing!=null&&ProductKey(existing)==key;}));if(stock!=null)m.index[d.id]=stock;return stock;
+            var market=p.inventory.market;
+            if(market.index==null)
+            {
+                market.index=new Dictionary<string,NewPartStock>(StringComparer.Ordinal);
+                foreach(var row in market.parts)
+                    foreach(string id in row.definitions)
+                        market.index.Add(id,row);
+            }
+            if(market.index.TryGetValue(d.id,out var stock))return stock;
+
+            // Product keys include category and integer price. Keep the shelf's
+            // first matching row and use its full product identity for aliases.
+            PartProductValue target=null;
+            string legacyKey=null;
+            foreach(var row in market.parts)
+            foreach(string id in row.definitions)
+            {
+                var existing=p.catalog.Find(id);
+                if(existing==null||existing.category!=d.category||existing.price!=d.price)continue;
+
+                target??=PartProductValue.Capture(d);
+                if(!target.TryProductEquivalent(PartProductValue.Capture(existing),out bool equivalent))
+                {
+                    legacyKey??=ProductKey(d);
+                    equivalent=ProductKey(existing)==legacyKey;
+                }
+                if(!equivalent)continue;
+                market.index[d.id]=row;
+                return row;
+            }
+            return null;
         }
         internal static SupplyQuote Calculate(int available,int percent,int units,int basePrice,int quantity)
         {
             if(available<0||percent<5||percent>10||units<1||basePrice<0||quantity<1||quantity>99)throw new InvalidOperationException("Invalid supply request.");var q=new SupplyQuote();
             for(int i=0;i<quantity;i++){int local=Math.Min(units,available),express=units-local;available-=local;int fee=express==0?0:checked((int)Math.Ceiling(basePrice*(express/(double)units)*percent/100.0));q.localUnits+=local;q.expressUnits+=express;q.fee=checked(q.fee+fee);q.cost=checked(q.cost+basePrice+fee);}return q;
         }
-        public static SupplyQuote Quote(PlayerProfile p,PartDefinition d,int count,bool unit=false,int quantity=1){var stock=Stock(p,d);int available=Available(p,d)+(p.inventory.usingCartReservation?CartReservations.Held(p,d):0);return Calculate(available,stock?.deliveryPercent??10,unit?1:count,unit?InventoryPricing.NewUnit(d,count):d.price,quantity);}
+        public static SupplyQuote Quote(PlayerProfile p,PartDefinition d,int count,bool unit=false,int quantity=1)
+        {
+            var stock=Stock(p,d);
+            // Preserve the existing hold validation if a cached row was malformed in place.
+            int Held(bool currentOnly)=>stock!=null&&stock.definitions==null
+                ?CartReservations.Held(p,d,currentOnly)
+                :CartReservations.Held(p,d,currentOnly,stock);
+            int activeHolds=Held(true);
+            int available=Math.Max(0,(stock?.units??0)-activeHolds);
+            if(p.inventory.usingCartReservation)available+=Held(false);
+            return Calculate(available,stock?.deliveryPercent??10,unit?1:count,unit?InventoryPricing.NewUnit(d,count):d.price,quantity);
+        }
         public static SupplyQuote Consume(PlayerProfile p,PartDefinition d,int count,bool unit=false)
         {
             var q=Quote(p,d,count,unit);var stock=Stock(p,d);int left=q.localUnits;

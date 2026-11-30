@@ -199,12 +199,29 @@ namespace DragLab.Runtime
             // so it must resolve there even though both rows describe one canonical product.
             var firstRow=new NewPartStock{definitions=new List<string>{aliasA.id},units=2,initialUnits=2,deliveryPercent=5};
             var directRow=new NewPartStock{definitions=new List<string>{source.id,aliasB.id},units=4,initialUnits=4,deliveryPercent=10};
+            var unrelatedRows=catalog.parts.Where(definition=>
+                (definition.category!=source.category||definition.price!=source.price)&&
+                (definition.category!=absent.category||definition.price!=absent.price)).Take(24)
+                .Select(definition=>new NewPartStock{definitions=new List<string>{definition.id},units=7,initialUnits=7,deliveryPercent=5}).ToList();
+            Check(check,unrelatedRows.Count==24,"cold stock fixture includes 24 rows in front of its equivalent alias");
+            unrelatedRows.Add(firstRow);
+            unrelatedRows.Add(directRow);
             profile.inventory.market=new PartsStockState{version=2,seed=profile.vehicleStock.seed,generation=profile.vehicleStock.generation,
-                guaranteeAtRefresh=profile.driving.guaranteedFittingParts,parts=new List<NewPartStock>{firstRow,directRow}};
+                guaranteeAtRefresh=profile.driving.guaranteedFittingParts,parts=unrelatedRows};
             profile.inventory.market.index=null;
             var preboundProbe=new PartsMarket.Ledger(profile,false);
             Check(check,preboundProbe.BindReadyProductGroups(groups,groupById),"ready ledger prebind accepts the validated immutable group snapshot");
             Check(check,profile.inventory.market.index==null,"operation-local prebinding leaves the profile market index untouched");
+            long canonicalRequestsBefore=MarketCatalogLayout.CanonicalKeyRequestCount;
+            Check(check,ReferenceEquals(PartsMarket.Stock(profile,unknownAlias),firstRow),
+                "cold fallback chooses the first equivalent row after pruning unrelated category/price candidates");
+            CompareQuote(check,PartsMarket.Quote(profile,absent,3,quantity:2),ExpectedQuote(0,10,3,absent.price,2),
+                "cold absent stock still uses the original full express fee and quantity");
+            Check(check,MarketCatalogLayout.CanonicalKeyRequestCount==canonicalRequestsBefore,
+                "supported cold fallback and absent stock use no canonical ProductKey requests");
+            Check(check,!profile.inventory.market.index.ContainsKey(absent.id),"cold miss never enters the live market index");
+            Check(check,ReferenceEquals(PartsMarket.Stock(profile,source),directRow),
+                "cold direct definition lookup keeps direct-ID stock ahead of an earlier equivalent alias row");
 
             CompareProductQuote(profile,groups,groupById,source,3,125,2,false,4,ExpectedQuote(4,10,3,125,2),
                 "direct source ID wins over an earlier equivalent alias row",check);
@@ -263,6 +280,32 @@ namespace DragLab.Runtime
                 "read-only quote and prebinding preserve the cart reservation units");
             Check(check,CartReservations.Active(profile)&&CartReservations.SameCart(profile,profile.SelectedCar.instanceId,profile.inventory.cart.lines),
                 "hold fixture is an active reservation for the exact selected-car cart");
+
+            generation++;
+            profile.vehicleStock.generation=profile.inventory.market.generation=profile.inventory.cart.generation=generation;
+            profile.inventory.cart.supply.Add(new ReservedPartSupply{definitionId=aliasB.id,units=1,generation=generation});
+            CompareQuote(check,PartsMarket.Quote(profile,source,3,quantity:2),ExpectedQuote(3,10,3,source.price,2),
+                "direct quote subtracts the alias hold from the current market only");
+            profile.inventory.usingCartReservation=true;
+            try
+            {
+                CompareQuote(check,PartsMarket.Quote(profile,source,3,quantity:2),ExpectedQuote(5,10,3,source.price,2),
+                    "cart-owner quote returns both live and previous-generation holds");
+            }
+            finally{profile.inventory.usingCartReservation=false;}
+            Check(check,directRow.units==4&&profile.inventory.cart.supply.All(hold=>hold.units==1),
+                "direct quotes leave stock and both generations of holds untouched");
+
+            var stockDefinitions=directRow.definitions;
+            bool rejectedMalformedAliases=false;
+            try
+            {
+                directRow.definitions=null;
+                PartsMarket.Quote(profile,source,3);
+            }
+            catch(NullReferenceException){rejectedMalformedAliases=true;}
+            finally{directRow.definitions=stockDefinitions;}
+            Check(check,rejectedMalformedAliases,"a warmed row with malformed aliases and an active hold fails closed");
         }
     }
 #endif
