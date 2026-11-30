@@ -198,10 +198,12 @@ namespace DragLab.Runtime
             painter.fillColor = new Color32(15,20,25,150); painter.BeginPath();
             painter.MoveTo(plot.min); painter.LineTo(new Vector2(plot.xMax,plot.yMin)); painter.LineTo(plot.max); painter.LineTo(new Vector2(plot.xMin,plot.yMax)); painter.ClosePath(); painter.Fill();
             painter.lineWidth = 1; painter.strokeColor = new Color32(106,120,131,65);
+            painter.BeginPath();
             for (int i=0;i<=4;i++) {
-                float f=i/4f; painter.BeginPath(); painter.MoveTo(new Vector2(plot.xMin,plot.yMin+plot.height*f)); painter.LineTo(new Vector2(plot.xMax,plot.yMin+plot.height*f)); painter.Stroke();
-                painter.BeginPath(); painter.MoveTo(new Vector2(plot.xMin+plot.width*f,plot.yMin)); painter.LineTo(new Vector2(plot.xMin+plot.width*f,plot.yMax)); painter.Stroke();
+                float f=i/4f; painter.MoveTo(new Vector2(plot.xMin,plot.yMin+plot.height*f)); painter.LineTo(new Vector2(plot.xMax,plot.yMin+plot.height*f));
+                painter.MoveTo(new Vector2(plot.xMin+plot.width*f,plot.yMin)); painter.LineTo(new Vector2(plot.xMin+plot.width*f,plot.yMax));
             }
+            painter.Stroke();
             // References are drawn behind the applied build, independent of legend order.
             foreach(var item in Series.OrderBy(item=>item.Style==NativeDynoStyle.Primary?1:0)) {
                 Curve(painter,item.Curve,plot,true,item.Style); Curve(painter,item.Curve,plot,false,item.Style);
@@ -225,24 +227,26 @@ namespace DragLab.Runtime
         void Curve(Painter2D painter,IReadOnlyList<InspectionCurvePoint> curve,Rect plot,bool hp,NativeDynoStyle style)
         {
             painter.lineWidth = hp?2.5f:1.8f; painter.strokeColor = CurveColor(this,hp,style);
+            painter.BeginPath();
             float distance=0;
             for (int i=1;i<curve.Count;i++) {
                 var a=curve[i-1]; var b=curve[i];
                 Vector2 From(InspectionCurvePoint point)=>new Vector2(plot.xMin+(float)(point.rpm/maxRpm)*plot.width,plot.yMax-(float)((hp?point.hp/maxHp:point.torque/maxTorque))*plot.height);
                 var start=From(a); var end=From(b);
-                if (style==NativeDynoStyle.Primary) { painter.BeginPath(); painter.MoveTo(start); painter.LineTo(end); painter.Stroke(); }
+                if (style==NativeDynoStyle.Primary) { painter.MoveTo(start); painter.LineTo(end); }
                 else {
                     float length=Vector2.Distance(start,end);
                     for(float d=0;d<length;) {
                         float cycle=style==NativeDynoStyle.Alternative?5:9,on=style==NativeDynoStyle.Alternative?3:5;
                         float phase=(distance+d)%cycle, step=Math.Min(length-d,(phase<on?on:cycle)-phase);
                         if(step<.001f)step=Math.Min(length-d,.001f);
-                        if(phase<on) { painter.BeginPath(); painter.MoveTo(Vector2.Lerp(start,end,d/length)); painter.LineTo(Vector2.Lerp(start,end,(d+step)/length)); painter.Stroke(); }
+                        if(phase<on) { painter.MoveTo(Vector2.Lerp(start,end,d/length)); painter.LineTo(Vector2.Lerp(start,end,(d+step)/length)); }
                         d+=step;
                     }
                     distance+=length;
                 }
             }
+            painter.Stroke();
         }
     }
 }

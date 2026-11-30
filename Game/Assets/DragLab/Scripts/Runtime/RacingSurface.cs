@@ -54,7 +54,15 @@ namespace DragLab.Runtime
             PaintCount++;drawAccent=RacingPalette.Accent(this);
             bool cacheable=!hovered&&!pressed&&!ShineActive;
             var geometryKey=(kind,w,h,AntiAliasWidth,owner.ClassListContains("clickable-panel"),selected,drawAccent,RacingPalette.Read(this,RacingPalette.MetalTop,C(.19f,.21f,.235f)),RacingPalette.Read(this,RacingPalette.MetalBottom,C(.075f,.085f,.10f)),RacingPalette.Read(this,RacingPalette.PanelTop,C(.095f,.108f,.12f)),RacingPalette.Read(this,RacingPalette.PanelBottom,C(.05f,.06f,.072f)));
-            if(cacheable&&geometryCache.TryGetValue(geometryKey,out var cached)){GeometryCacheHits++;var reused=context.Allocate(cached.vertices.Length,cached.indices.Length);foreach(var vertex in cached.vertices)reused.SetNextVertex(vertex);foreach(var index in cached.indices)reused.SetNextIndex(index);if(!UsesContour&&kind!=Kind.Header&&kind!=Kind.Footer)DrawDither(context,w,h);return;}
+            if(cacheable&&geometryCache.TryGetValue(geometryKey,out var cached))
+            {
+                GeometryCacheHits++;
+                var reused=context.Allocate(cached.vertices.Length,cached.indices.Length);
+                reused.SetAllVertices(cached.vertices);
+                reused.SetAllIndices(cached.indices);
+                if(!UsesContour&&kind!=Kind.Header&&kind!=Kind.Footer)DrawDither(context,w,h);
+                return;
+            }
             vertices.Clear(); indices.Clear();
             bool lit = hovered;
             if (UsesContour) DrawContouredControl(w,h);
@@ -93,10 +101,23 @@ namespace DragLab.Runtime
                     DrawShine(w,h,.14f);
                 if (pressed) Face(0,0,w,h,C(0,0,0,.22f));
             }
-            if(cacheable){if(geometryCache.Count>=96)geometryCache.Clear();geometryCache[geometryKey]=new CachedGeometry{vertices=vertices.ToArray(),indices=indices.ToArray()};}
-            var mesh = context.Allocate(vertices.Count,indices.Count);
-            foreach (var vertex in vertices) mesh.SetNextVertex(vertex);
-            foreach (var index in indices) mesh.SetNextIndex(index);
+            MeshWriteData mesh;
+            if(cacheable)
+            {
+                var cachedVertices=vertices.ToArray();
+                var cachedIndices=indices.ToArray();
+                if(geometryCache.Count>=96)geometryCache.Clear();
+                geometryCache[geometryKey]=new CachedGeometry{vertices=cachedVertices,indices=cachedIndices};
+                mesh=context.Allocate(cachedVertices.Length,cachedIndices.Length);
+                mesh.SetAllVertices(cachedVertices);
+                mesh.SetAllIndices(cachedIndices);
+            }
+            else
+            {
+                mesh=context.Allocate(vertices.Count,indices.Count);
+                foreach (var vertex in vertices) mesh.SetNextVertex(vertex);
+                foreach (var index in indices) mesh.SetNextIndex(index);
+            }
             if (!UsesContour && kind != Kind.Header && kind != Kind.Footer) DrawDither(context,w,h);
         }
         void DrawShine(float w,float h,float alpha)
