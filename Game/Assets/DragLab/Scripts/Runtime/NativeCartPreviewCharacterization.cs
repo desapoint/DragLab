@@ -61,6 +61,102 @@ namespace DragLab.Runtime
             catch(Exception error){RecordFault(error);return null;}
         }
 
+        internal static CartQueryPhysicalResult VerifyPresentation(CartQueryPhysicalResult actual,Func<CartQueryPhysicalResult> queryReference)
+        {
+            try
+            {
+                var reference=queryReference();
+                ComparePresentation(actual,reference);
+                return reference;
+            }
+            catch(Exception error){RecordFault(error);return null;}
+        }
+
+        static void ComparePresentation(CartQueryPhysicalResult actual,CartQueryPhysicalResult reference)
+        {
+            if(actual==null||reference==null)
+            {
+                RecordFinding("presentation parity missing result: actual="+(actual==null)+" reference="+(reference==null));
+                return;
+            }
+
+            if(actual.Success!=reference.Success||actual.ErrorStage!=reference.ErrorStage||
+                !string.Equals(actual.ErrorType,reference.ErrorType,StringComparison.Ordinal)||
+                !string.Equals(actual.ErrorMessage,reference.ErrorMessage,StringComparison.Ordinal)||
+                !string.Equals(actual.ErrorParameterName,reference.ErrorParameterName,StringComparison.Ordinal)||
+                actual.ErrorIndex!=reference.ErrorIndex)
+                RecordFinding("presentation parity result/error metadata mismatch");
+
+            if(actual.Success&&reference.Success)
+            {
+                if(actual.ApplyResult!=null||reference.ApplyResult==null||!reference.ApplyResult.Succeeded)
+                    RecordFinding("presentation parity ApplyResult contract mismatch: compact="+(actual.ApplyResult==null?"<null>":"present")+
+                        " reference="+(reference.ApplyResult==null?"<null>":reference.ApplyResult.Succeeded.ToString()));
+                ComparePreviews("current",actual.Current,reference.Current);
+                ComparePreviews("proposed",actual.Proposed,reference.Proposed);
+            }
+        }
+
+        static void ComparePreviews(string side,CartPhysicalPreview[] actual,CartPhysicalPreview[] reference)
+        {
+            if(actual==null||reference==null)
+            {
+                if(!ReferenceEquals(actual,reference))RecordFinding("presentation parity "+side+" preview array missing");
+                return;
+            }
+            if(actual.Length!=reference.Length)
+            {
+                RecordFinding("presentation parity "+side+" preview count mismatch: "+actual.Length+" vs "+reference.Length);
+                return;
+            }
+            for(int i=0;i<actual.Length;i++)
+            {
+                var a=actual[i];var b=reference[i];
+                if(a==null||b==null)
+                {
+                    if(!ReferenceEquals(a,b))RecordFinding("presentation parity "+side+" preview null mismatch at "+i);
+                    continue;
+                }
+                string label=side+" car "+(a.TargetCarId??"<null>");
+                if(!string.Equals(a.TargetCarId,b.TargetCarId,StringComparison.Ordinal))
+                    RecordFinding("presentation parity "+side+" selected car ID mismatch at "+i);
+                CompareInspection(label,a.Inspection,b.Inspection);
+            }
+        }
+
+        static void CompareInspection(string label,CartInspectionSnapshot actual,CartInspectionSnapshot reference)
+        {
+            if(actual==null||reference==null)
+            {
+                if(!ReferenceEquals(actual,reference))RecordFinding("presentation parity "+label+" inspection missing");
+                return;
+            }
+            if(!SameDouble(actual.PeakHp,reference.PeakHp)||!SameDouble(actual.HpRpm,reference.HpRpm)||
+                !SameDouble(actual.PeakTorque,reference.PeakTorque)||!SameDouble(actual.TorqueRpm,reference.TorqueRpm)||
+                !SameDouble(actual.RedlineRpm,reference.RedlineRpm))
+                RecordFinding("presentation parity "+label+" peak/redline mismatch");
+
+            var ac=actual.Curve;var bc=reference.Curve;
+            bool sameCurve=ac.Length==bc.Length;
+            for(int i=0;sameCurve&&i<ac.Length;i++)
+                sameCurve=SameDouble(ac[i].rpm,bc[i].rpm)&&SameDouble(ac[i].hp,bc[i].hp)&&SameDouble(ac[i].torque,bc[i].torque);
+            if(!sameCurve)RecordFinding("presentation parity "+label+" curve mismatch");
+
+            var aw=actual.Warnings;var bw=reference.Warnings;
+            bool sameWarnings=aw.Length==bw.Length;
+            for(int i=0;sameWarnings&&i<aw.Length;i++)
+            {
+                var x=aw[i];var y=bw[i];
+                sameWarnings=ReferenceEquals(x,y)||x!=null&&y!=null&&x.Critical==y.Critical&&
+                    string.Equals(x.Title,y.Title,StringComparison.Ordinal)&&
+                    string.Equals(x.Explanation,y.Explanation,StringComparison.Ordinal)&&
+                    string.Equals(x.Suggestion,y.Suggestion,StringComparison.Ordinal);
+            }
+            if(!sameWarnings)RecordFinding("presentation parity "+label+" warning mismatch");
+        }
+
+        static bool SameDouble(double actual,double reference)=>BitConverter.DoubleToInt64Bits(actual)==BitConverter.DoubleToInt64Bits(reference);
+
         internal static void CompleteTyped(Snapshot snapshot, PlayerProfile profile, CartQueryPhysicalResult result, Exception error)
         {
             if(snapshot==null||(Completed==null&&Observed==null))return;

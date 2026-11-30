@@ -47,6 +47,7 @@ namespace DragLab.Runtime
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
                 var observation=NativeCartPreviewCandidateProbe.Begin(game.Profile,lines,entry.AssetId,entry.Definition.id);
                 var encodingScope=observation==null?default(RuntimeDataEncodingProbe.Scope):RuntimeDataEncodingProbe.Measure("parts/cart-candidate-characterization");
+                CartQueryPhysicalResult fullReference=null;
                 Exception failure=null;
                 try{
 #endif
@@ -55,12 +56,20 @@ namespace DragLab.Runtime
                     using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.MovePreviewTotal))
                         total=game.QueryCartTotal(carId,input,includeOwnerReservation:true,useSparseTotalLedger:true);
                     if(!total.Success)throw new InvalidOperationException(total.ErrorMessage);
-                    using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.MovePreviewPhysical))physicalResult=game.QueryCartPhysical(carId,input,new CartQueryOutputRequest(new[]{carId},includeCurrent:true,includeProposed:true));
+                    var targets=new[]{carId};
+                    var output=new CartQueryOutputRequest(targets,includeCurrent:true,includeProposed:true,presentationOnly:true);
+                    using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.MovePreviewPhysical))
+                        physicalResult=game.QueryCartPhysical(carId,input,output);
+#if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
+                    if(observation!=null)
+                        fullReference=NativeCartPreviewCandidateProbe.VerifyPresentation(physicalResult,()=>
+                            game.QueryCartPhysical(carId,input,new CartQueryOutputRequest(targets,includeCurrent:true,includeProposed:true)));
+#endif
                     if(!physicalResult.Success)throw new InvalidOperationException(physicalResult.ErrorMessage);
                     return physicalResult;
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
                 }catch(Exception error){failure=error;throw;}
-                finally{encodingScope.Dispose();NativeCartPreviewCandidateProbe.CompleteTyped(observation,game.Profile,physicalResult,failure);}
+                finally{encodingScope.Dispose();NativeCartPreviewCandidateProbe.CompleteTyped(observation,game.Profile,fullReference??physicalResult,failure);}
 #endif
             }
             OpenDialog("Move part","Choose a destination. This move takes effect when you confirm checkout.",new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Add move",()=>{
