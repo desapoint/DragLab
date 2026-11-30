@@ -932,13 +932,13 @@ namespace DragLab.Runtime
                 OpenPartDetail(id,true,true);
             }
         }
-        bool TryValidatePartAction(PartActionOrigin origin,out NativePartEntry entry,out string reason,bool requireCard=false,VisualElement dialogOwner=null)
+        bool TryValidatePartAction(PartActionOrigin origin,out NativePartEntry entry,out string reason,bool requireCard=false,VisualElement dialogOwner=null,bool includePrices=true)
         {
-            using(RuntimeDataEncodingProbe.Measure("parts/action-validation"))return TryValidatePartActionCore(origin,out entry,out reason,requireCard,dialogOwner);
+            using(RuntimeDataEncodingProbe.Measure("parts/action-validation"))return TryValidatePartActionCore(origin,out entry,out reason,requireCard,dialogOwner,includePrices);
         }
         bool IsPartDialogOwner(VisualElement element)=>ModalOpen&&element?.panel!=null&&element.panel==root.panel&&root.Q<ScrollView>("modalContent").Contains(element);
 
-        bool TryValidatePartActionCore(PartActionOrigin origin,out NativePartEntry entry,out string reason,bool requireCard,VisualElement dialogOwner)
+        bool TryValidatePartActionCore(PartActionOrigin origin,out NativePartEntry entry,out string reason,bool requireCard,VisualElement dialogOwner,bool includePrices)
         {
             entry=null;reason=null;
             bool detailOrigin=origin?.DetailId!=null;
@@ -961,7 +961,7 @@ namespace DragLab.Runtime
                 if(Math.Abs(height-partAcceptedViewportHeight)>=.01f||Math.Abs(width-partAcceptedViewportWidth)>=.01f)
                 {reason="The parts window has changed. Refresh it before continuing.";return false;}
             }
-            if(!TryFreshPartFence(out _,out reason))return false;
+            if(!TryFreshPartFence(out _,out reason,includePrices))return false;
             if(origin.EntryId==null)return true;
             entry=partsBrowser.Entries.FirstOrDefault(candidate=>candidate.Id==origin.EntryId);
             if(entry==null||entry.Source!=origin.Source){entry=null;reason="This asset is no longer available in the current parts view.";return false;}

@@ -1133,7 +1133,19 @@ namespace DragLab.Runtime
             var target=shell.Root.Q<ScrollView>("modalContent").Query<Button>().ToList()
                 .FirstOrDefault(button=>button.name.StartsWith("inventoryMoveTarget:",StringComparison.Ordinal));
             Check(target!=null,"Move dialog exposes a real destination");
-            if(target!=null)yield return BoundedPartsPhase("owned-part-move-destination",PartDialogClick(input,target.name));
+            if(target!=null)
+            {
+                bool pending=false;
+                Action observeSelection=()=>pending=target.ClassListContains("selected")&&
+                    shell.Root.Q<Button>("dialogAddmove")?.enabledInHierarchy==false&&
+                    shell.Root.Q("inventoryMoveDyno")==null;
+                target.clicked+=observeSelection;
+                try{yield return BoundedPartsPhase("owned-part-move-destination",PartDialogClick(input,target.name));}
+                finally{target.clicked-=observeSelection;}
+                Check(pending,"Move destination selection stays visible and Add remains disabled on the click stack");
+                Check(shell.Root.Q<Button>("dialogAddmove")?.enabledInHierarchy==true&&shell.Root.Q("inventoryMoveDyno")!=null,
+                    "Move destination preview publishes the dyno and enables Add after the click stack");
+            }
             int moveGeneration=shell.PartBrowserDataGeneration;fuel=car.fuel.litres;
             car.fuel.litres=fuel+.625;
             yield return BoundedPartsPhase("owned-part-move-stale-confirm",Click(input,"dialogAddmove"));
@@ -1146,6 +1158,25 @@ namespace DragLab.Runtime
             car.fuel.litres=fuel;
             if(shell.ModalOpen)yield return Click(input,"dialogCancel");
             yield return WaitBoundedDetailReady("move A recovery",moveSalePart.instanceId);
+
+            yield return Click(input,"partMove");
+            var pendingTarget=shell.Root.Q<ScrollView>("modalContent").Query<Button>().ToList()
+                .FirstOrDefault(button=>button.name.StartsWith("inventoryMoveTarget:",StringComparison.Ordinal));
+            Check(pendingTarget!=null,"Reopened Move offers the destination for an in-flight source change");
+            if(pendingTarget!=null)
+            {
+                fuel=car.fuel.litres;moveGeneration=shell.PartBrowserDataGeneration;
+                Action changePendingSource=()=>car.fuel.litres=fuel+.625;
+                pendingTarget.clicked+=changePendingSource;
+                try{yield return PartDialogClick(input,pendingTarget.name);}
+                finally{pendingTarget.clicked-=changePendingSource;car.fuel.litres=fuel;}
+                Check(shell.ModalOpen&&shell.Root.Q<Button>("dialogAddmove")?.enabledInHierarchy==false&&
+                    shell.Root.Q("inventoryMoveDyno")==null&&shell.PartBrowserDataGeneration>moveGeneration&&
+                    game.CartCount==baselineCart&&profile.cash==baselineCash&&profile.revision==baselineRevision,
+                    "Same-revision fuel change during Move selection rejects the deferred preview without staging");
+            }
+            if(shell.ModalOpen)yield return Click(input,"dialogCancel");
+            yield return WaitBoundedDetailReady("pending move A recovery",moveSalePart.instanceId);
 
             // Sale has no dialog. Invoke the exact currently bound Guarded callback
             // after same-revision invalidation; an ordinary disabled-button no-op
