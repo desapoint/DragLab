@@ -969,9 +969,9 @@ namespace DragLab.Runtime
         }
         PartActionOrigin PartOrigin(NativePartEntry entry)=>new PartActionOrigin{EntryId=entry.Id,Source=entry.Source,DataGeneration=partDataGeneration,PresentationGeneration=partPresentationGeneration,WindowGeneration=partWindowGeneration,DetailId=partsDetailId,DetailGeneration=partDetailGeneration,DetailDataGeneration=partDetailDataGeneration,DetailPresentationGeneration=partDetailPresentationGeneration};
         PartActionOrigin PartContextOrigin()=>new PartActionOrigin{DataGeneration=partDataGeneration,PresentationGeneration=partPresentationGeneration,WindowGeneration=partWindowGeneration,DetailId=partsDetailId,DetailGeneration=partDetailGeneration,DetailDataGeneration=partDetailDataGeneration,DetailPresentationGeneration=partDetailPresentationGeneration};
-        Action GuardPartAction(NativePartEntry entry,Action action)
+        Action GuardPartAction(NativePartEntry entry,Action action)=>GuardPartAction(PartOrigin(entry),action);
+        Action GuardPartAction(PartActionOrigin origin,Action action)
         {
-            var origin=PartOrigin(entry);
             return ()=>{using(RuntimeDataEncodingProbe.Measure("parts/action-callback")){if(!TryValidatePartAction(origin,out _,out var reason)){PartActionGuardRejectedCount++;RejectPartAction(reason);return;}action?.Invoke();}};
         }
         void RejectPartAction(string reason)
@@ -1085,9 +1085,8 @@ namespace DragLab.Runtime
             partsDetail.AddToClassList("hidden");
         }
         void BackToParts(){RestorePartList();partsScroll.scrollOffset=partsReturnScroll;ApplyPartQuery();}
-        void ChoosePartPosition(NativePartEntry entry,PartActionOrigin origin=null)
+        void ChoosePartPosition(NativePartEntry entry,PartActionOrigin origin)
         {
-            if(origin!=null&&!TryValidatePartAction(origin,out _,out var initialReason)){RejectPartAction(initialReason);return;}
             bool Current(){if(origin==null)return true;if(TryValidatePartAction(origin,out _,out var reason))return true;RejectPartAction(reason);return false;}
             var positions=partsBrowser.Positions(game.Profile,entry);string selected=entry.Position;
             OpenDialog("Replacement position",null,new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Apply",()=>{if(!Current())return;entry.Position=selected;entry.Ready=false;entry.Proposed=null;entry.TypedProposed=null;entry.Change=new double?[7];partsBrowser.Evaluate(game.Profile,entry);UpdatePartCard(entry);CloseDialog();OpenPartDetail(entry.Id,false);})},populate:content=>{
@@ -1165,7 +1164,7 @@ namespace DragLab.Runtime
             }
             bool fitting=e.Compatibility=="Compatible"||e.Compatibility=="Requires supporting changes";
             bool actualPosition=e.Unit==null||InventoryUnits.Positions(game.Profile,game.Profile.SelectedCar,e.Definition.id,e.Unit.element.role).Contains(e.Position);
-            if(e.Source=="Owned"&&e.Unit!=null&&e.Position!=null){PartDetailFact(facts,"Position",partsBrowser.PositionLabel(game.Profile,e,e.Position));PartButton(facts,"partPosition","Change position",Guarded(()=>ChoosePartPosition(e,actionOrigin)),detail:true);if(!actualPosition){var notice=new Label("Apply the matching complete set before replacing this unit.");notice.AddToClassList("part-description");facts.Add(notice);}}
+            if(e.Source=="Owned"&&e.Unit!=null&&e.Position!=null){PartDetailFact(facts,"Position",partsBrowser.PositionLabel(game.Profile,e,e.Position));Action choosePosition=()=>ChoosePartPosition(e,actionOrigin);PartButton(facts,"partPosition","Change position",actionOrigin==null?choosePosition:GuardPartAction(actionOrigin,choosePosition),detail:true);if(!actualPosition){var notice=new Label("Apply the matching complete set before replacing this unit.");notice.AddToClassList("part-description");facts.Add(notice);}}
             if(e.Source=="New"&&e.Unit!=null&&e.Position!=null)PartDetailFact(facts,"Preview",string.Join(" · ",PurchaseDraft(offer).Positions.Count>0?PurchaseDraft(offer).Positions.Select(p=>InventoryUnits.PositionLabel(game.Profile,game.Profile.SelectedCar,e.Definition.id,p)):new[]{partsBrowser.PositionLabel(game.Profile,e,e.Position)}));
             var actions=new VisualElement{name="partDetailActions"};actions.AddToClassList("car-details-actions");actions.AddToClassList("part-detail-actions");partsDetail.Add(actions);
             var price=new Label(e.Price.HasValue?DisplayUnits.Money(e.Price.Value):""){name="partDetailPrice",enableRichText=false};price.AddToClassList("part-detail-price");actions.Add(price);
@@ -1381,7 +1380,7 @@ namespace DragLab.Runtime
             var specifications=new VisualElement{name="partKeySpecs"};specifications.AddToClassList("part-key-specs");work.Scroll.Add(specifications);work.Specifications=specifications;
             foreach(var stat in PartSpecs(e))PartDetailFact(specifications,stat.label,PartStatText(stat).Substring(stat.label.Length+2));
             if(!string.IsNullOrWhiteSpace(e.Reason)){var reasons=e.Reason.Split('\n').Where(r=>!string.IsNullOrWhiteSpace(r)).Distinct().ToArray();if(e.Proposed==null&&e.TypedProposed==null){var availabilityLabel=new Label(SharedUnitSettings.TorqueText(e.Reason)){name="partAvailability",enableRichText=false};availabilityLabel.AddToClassList("part-description");availabilityLabel.AddToClassList("car-warning");facts.Add(availabilityLabel);}else{var warning=PartButton(facts,"partWarnings","Warnings · "+reasons.Length,Guarded(()=>OpenDialog("Warnings",SharedUnitSettings.TorqueText(e.Reason),new[]{new DialogAction("Close",CloseDialog)})),detail:true);warning.AddToClassList("part-warning-button");warning.AddToClassList(e.TypedProposed?.Warnings.Any(w=>w.Critical)==true||e.Proposed?.warnings.Any(w=>w.critical)==true?"car-critical":"car-warning");}}
-            if(e.Source=="Owned"&&e.Unit!=null&&e.Position!=null){PartDetailFact(facts,"Position",partsBrowser.PositionLabel(game.Profile,e,e.Position));PartButton(facts,"partPosition","Change position",Guarded(()=>ChoosePartPosition(work.Offer,work.Origin)),detail:true);if(!InventoryUnits.Positions(game.Profile,game.Profile.SelectedCar,e.Definition.id,e.Unit.element.role).Contains(e.Position)){var notice=new Label("Apply the matching complete set before replacing this unit.");notice.AddToClassList("part-description");facts.Add(notice);}}
+            if(e.Source=="Owned"&&e.Unit!=null&&e.Position!=null){PartDetailFact(facts,"Position",partsBrowser.PositionLabel(game.Profile,e,e.Position));PartButton(facts,"partPosition","Change position",GuardPartAction(work.Origin,()=>ChoosePartPosition(work.Offer,work.Origin)),detail:true);if(!InventoryUnits.Positions(game.Profile,game.Profile.SelectedCar,e.Definition.id,e.Unit.element.role).Contains(e.Position)){var notice=new Label("Apply the matching complete set before replacing this unit.");notice.AddToClassList("part-description");facts.Add(notice);}}
             if(e.Source=="New"&&e.Unit!=null&&e.Position!=null)PartDetailFact(facts,"Preview",string.Join(" · ",PurchaseDraft(work.Offer).Positions.Count>0?PurchaseDraft(work.Offer).Positions.Select(p=>InventoryUnits.PositionLabel(game.Profile,game.Profile.SelectedCar,e.Definition.id,p)):new[]{partsBrowser.PositionLabel(game.Profile,e,e.Position)}));
         }
         void BuildPartDetailActions(PartDetailWork work)

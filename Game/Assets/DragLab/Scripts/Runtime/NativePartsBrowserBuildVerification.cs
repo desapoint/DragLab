@@ -1082,16 +1082,19 @@ namespace DragLab.Runtime
             yield return CaptureBoundedParts("owned-unit-detail-actionable");
             Check(shell.Root.Q<Button>("partPosition")!=null&&shell.Root.Q<Button>("partPosition").enabledInHierarchy,
                 "Current owned unit detail exposes its real position action");
-            yield return Click(input,"partPosition");
+            int openingPrices=shell.PartPriceFactoryCallCount;
+            yield return BoundedPartsPhase("owned-unit-position-open",Click(input,"partPosition"));
             Check(shell.ModalOpen&&shell.Root.Q<Label>("modalTitle").text=="Replacement position",
                 "Owned unit position selector opens through its actual detail action");
+            Check(shell.PartPriceFactoryCallCount==openingPrices+1,
+                "Opening the owned-unit position draft validates the current price facts exactly once");
             var positionChoice=shell.Root.Q<ScrollView>("modalContent").Query<Button>().ToList()
                 .FirstOrDefault(button=>button.name.StartsWith("partUnitPosition:",StringComparison.Ordinal));
             Check(positionChoice!=null,"Position dialog exposes an actual compatible rendered choice");
-            if(positionChoice!=null)yield return PartDialogClick(input,positionChoice.name);
+            if(positionChoice!=null)yield return BoundedPartsPhase("owned-unit-position-select",PartDialogClick(input,positionChoice.name));
             int positionGeneration=shell.PartBrowserDataGeneration;
             car.fuel.litres=fuel+.625;
-            yield return Click(input,"dialogApply");
+            yield return BoundedPartsPhase("owned-unit-position-stale-apply",Click(input,"dialogApply"));
             Check(shell.ModalOpen&&shell.PartBrowserDataGeneration>positionGeneration&&
                 profile.looseEngineElements.Any(unit=>unit.element.id==unitId)&&
                 string.Join("|",car.installed.slots.Select(slot=>slot.slot+":"+slot.partInstanceId))==slots&&
@@ -1117,23 +1120,23 @@ namespace DragLab.Runtime
             car.fuel.litres=fuel;
             if(shell.ModalOpen)yield return Click(input,"dialogCancel");
             yield return WaitBoundedDetailReady("direct-install A recovery",pistonUnit.element.id);
-            yield return CaptureOwnedUnitScrollbarResolutionChecks();
+            yield return BoundedPartsPhase("fixture-owned-unit-resolution-transitions",CaptureOwnedUnitScrollbarResolutionChecks());
             yield return Click(input,"partBack");
             yield return WaitBoundedPartsReady("Inventory after unit detail actions");
 
             // Move: destination selection is a real modal draft. Its confirmation
             // callback must reject before staging a cart line when the origin ages.
             yield return OpenOwnedFixtureDetail(input,moveSalePart,"move confirmation");
-            yield return Click(input,"partMove");
+            yield return BoundedPartsPhase("owned-part-move-open",Click(input,"partMove"));
             Check(shell.ModalOpen&&shell.Root.Q<Label>("modalTitle").text=="Move part",
                 "Owned part detail opens the actual move dialog");
             var target=shell.Root.Q<ScrollView>("modalContent").Query<Button>().ToList()
                 .FirstOrDefault(button=>button.name.StartsWith("inventoryMoveTarget:",StringComparison.Ordinal));
             Check(target!=null,"Move dialog exposes a real destination");
-            if(target!=null)yield return PartDialogClick(input,target.name);
+            if(target!=null)yield return BoundedPartsPhase("owned-part-move-destination",PartDialogClick(input,target.name));
             int moveGeneration=shell.PartBrowserDataGeneration;fuel=car.fuel.litres;
             car.fuel.litres=fuel+.625;
-            yield return Click(input,"dialogAddmove");
+            yield return BoundedPartsPhase("owned-part-move-stale-confirm",Click(input,"dialogAddmove"));
             Check(shell.ModalOpen&&shell.Root.Q<Label>("inventoryMoveError")!=null&&
                 !string.IsNullOrWhiteSpace(shell.Root.Q<Label>("inventoryMoveError").text)&&
                 shell.PartBrowserDataGeneration>moveGeneration&&game.CartCount==baselineCart&&
