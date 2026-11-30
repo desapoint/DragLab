@@ -22,10 +22,11 @@ namespace DragLab.Runtime
             var old=pack.condition.tires.Select(t=>t.Copy()).ToArray();string before=JsonUtility.ToJson(fixture);byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);
             try{
                 field.SetValue(game,fixture);game.settings=fixture.driving;game.QueueNativeNavigation("Parts",true);yield return new WaitForSecondsRealtime(.3f);yield return WaitParts();yield return Click(input,"partsTireSwap");
-                Check(shell.Root.Query<DropdownField>().ToList().Count==0&&shell.Root.Q("tireSwapTargets").ClassListContains("hidden"),"Stored-tire flow starts with tire selection and has no dropdowns");
+                Check(shell.Root.Query<DropdownField>().ToList().Count==0&&shell.Root.Q("tireSwapTargets").ClassListContains("hidden")&&shell.Root.Q("tireSwapTargets").childCount==0,"Stored-tire flow starts with an empty hidden target container and no dropdowns");
                 Check(shell.Root.Q("tireSwapStock").Query<Button>().ToList().Count==2&&shell.Root.Q("tireSwapStock:0").Q<Label>(className:"position-wear").text=="× 4","Identical specification and wear appears once with quantity four; different wear stays separate");
                 yield return Capture("tire-swap-stock");yield return Click(input,"tireSwapStock:0");
                 Check(Enumerable.Range(0,4).All(i=>shell.Root.Q("tireSwapCorner:"+i).Q<RacingSurface>()!=null)&&shell.Root.Q("tireSwapPreset:Front").Q<RacingSurface>()!=null,"Four replacement cards and presets reuse the purchase flow surfaces");
+                var targetTree=shell.Root.Q("tireSwapTargets");var targetControls=targetTree.Children().ToArray();
                 int windowGeneration=shell.PartBrowserWindowGeneration,dataGeneration=shell.PartBrowserDataGeneration,presentationGeneration=shell.PartBrowserPresentationGeneration;
                 foreach(int width in new[]{1024,1280}){
                     Screen.SetResolution(width,720,false);yield return new WaitForSecondsRealtime(.4f);DialogScrollBounds("Tire swap "+width);
@@ -41,6 +42,7 @@ namespace DragLab.Runtime
                 yield return Click(input,"tireSwapPreset:All");Check(Enumerable.Range(0,4).All(i=>shell.Root.Q("tireSwapCorner:"+i).ClassListContains("selected")),"All preset respects the four replacement slots");
                 yield return Click(input,"tireSwapPreset:Clear");Check(!shell.Root.Q("dialogSwaptires").enabledSelf,"Clear removes all draft replacements and disables confirmation");
                 yield return Click(input,"tireSwapBack");yield return Click(input,"tireSwapStock:1");
+                Check(ReferenceEquals(targetTree,shell.Root.Q("tireSwapTargets"))&&targetTree.Children().SequenceEqual(targetControls),"Back and a different wear group reuse the materialized target controls");
                 Check(new[]{"All","Front","Rear"}.All(p=>!shell.Root.Q("tireSwapPreset:"+p).enabledSelf),"One available tire cannot select multi-tire presets");
                 yield return Click(input,"tireSwapCorner:0");Check(shell.Root.Q("tireSwapCorner:0").ClassListContains("selected")&&!shell.Root.Q("tireSwapCorner:1").enabledSelf,"One stored tire fills one slot and cannot be duplicated");
                 yield return Click(input,"tireSwapCorner:0");Check(shell.Root.Q("tireSwapCorner:1").enabledSelf&&!shell.Root.Q("dialogSwaptires").enabledSelf,"Deselecting a slot releases its physical tire");

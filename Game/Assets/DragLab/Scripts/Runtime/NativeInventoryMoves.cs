@@ -83,7 +83,7 @@ namespace DragLab.Runtime
         }
         void OpenTireInventorySwap(PartActionOrigin origin=null)
         {
-            VisualElement stock=null,targets=null;Label chosen=null,feedback=null;Action refresh=null;
+            VisualElement stock=null,targets=null,presets=null;Label chosen=null,feedback=null;Action refresh=null;
             if(origin!=null&&!TryValidatePartAction(origin,out _,out var initialReason)){RejectPartAction(initialReason);return;}
             bool Current()
             {
@@ -118,7 +118,7 @@ namespace DragLab.Runtime
                 fault=unit.tire.fault,severity=unit.tire.severity,failed=unit.tire.failed,reason=unit.tire.failureReason};
             var groups=candidates.Select((unit,index)=>new{unit,index}).GroupBy(x=>GroupKey(x.unit)).Select(g=>g.Select(x=>x.index).ToArray()).ToArray();
             var selected=Enumerable.Repeat(-1,4).ToArray();int groupIndex=-1;
-            var positionRows=new Button[4];var planned=new Label[4];
+            var positionRows=new Button[4];var planned=new Label[4];Action materializeTargets=null;
             OpenDialog("Swap stored tires",null,new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Swap tires",()=>{
                 if(!Current())return;
                 if(profile.revision!=revision){feedback.text="Inventory changed. Reopen the tire swap.";return;}
@@ -132,7 +132,7 @@ namespace DragLab.Runtime
                 stock=new VisualElement{name="tireSwapStock"};content.Add(stock);
                 for(int g=0;g<groups.Length;g++){
                     int index=g;var units=groups[g];var tire=candidates[units[0]];var definition=profile.catalog.Find(tire.definitionId);
-                    var button=new Button(()=>{if(!Current())return;groupIndex=index;refresh();root.Q<ScrollView>("modalContent").scrollOffset=Vector2.zero;}){name="tireSwapStock:"+g,focusable=false,tabIndex=-1};
+                    var button=new Button(()=>{if(!Current())return;groupIndex=index;materializeTargets();refresh();root.Q<ScrollView>("modalContent").scrollOffset=Vector2.zero;}){name="tireSwapStock:"+g,focusable=false,tabIndex=-1};
                     button.AddToClassList("action-button");button.AddToClassList("part-position-choice");stock.Add(button);
                     var heading=new VisualElement();heading.AddToClassList("position-heading");button.Add(heading);
                     var title=new Label(definition.name){enableRichText=false,pickingMode=PickingMode.Ignore};title.AddToClassList("position-title");heading.Add(title);
@@ -143,29 +143,33 @@ namespace DragLab.Runtime
                     AddSurface(button,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(button.Q<RacingSurface>());
                 }
                 targets=new VisualElement{name="tireSwapTargets"};content.Add(targets);
-                var back=new Button(()=>{if(!Current())return;groupIndex=-1;refresh();root.Q<ScrollView>("modalContent").scrollOffset=Vector2.zero;}){name="tireSwapBack",focusable=false,tabIndex=-1};
-                back.AddToClassList("action-button");back.AddToClassList("car-stats-button");back.Add(new FilledMenuIcon("Back"));back.Add(new Label("Tires"){pickingMode=PickingMode.Ignore});targets.Add(back);AddSurface(back,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(back.Q<RacingSurface>());
-                chosen=new Label{name="tireSwapChosen",enableRichText=false};targets.Add(chosen);
-                var presets=new VisualElement();presets.AddToClassList("part-purchase-shortcuts");targets.Add(presets);
-                foreach(string option in new[]{"All","Front","Rear","Clear"}){
-                    string preset=option;var button=new Button(()=>{
-                        if(!Current())return;
-                        for(int n=0;n<selected.Length;n++)selected[n]=-1;int next=0;
-                        for(int i=0;i<4;i++)if(preset=="All"||preset=="Front"&&i<2||preset=="Rear"&&i>=2)selected[i]=groups[groupIndex][next++];
-                        refresh();
-                    }){text=preset,name="tireSwapPreset:"+preset,focusable=false,tabIndex=-1};
-                    button.AddToClassList("action-button");button.AddToClassList("part-selection-shortcut");presets.Add(button);AddSurface(button,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(button.Q<RacingSurface>());
-                }
-                for(int i=0;i<4;i++){
-                    int corner=i;
-                    positionRows[i]=ReplacementPositionRow(targets,profile.catalog.Find(pack.definitionId),"tire:"+i,"tireSwapCorner:"+i,()=>{
-                        if(!Current())return;
-                        if(selected[corner]>=0&&groups[groupIndex].Contains(selected[corner]))selected[corner]=-1;
-                        else {int next=groups[groupIndex].Where(n=>!selected.Contains(n)).DefaultIfEmpty(-1).First();if(next>=0)selected[corner]=next;}
-                        refresh();
-                    });
-                    planned[i]=new Label{name="tireSwapPlanned:"+i,enableRichText=false,pickingMode=PickingMode.Ignore};planned[i].AddToClassList("position-spec");positionRows[i].Add(planned[i]);
-                }
+                materializeTargets=()=>{
+                    if(positionRows[0]!=null)return;
+                    var back=new Button(()=>{if(!Current())return;groupIndex=-1;refresh();root.Q<ScrollView>("modalContent").scrollOffset=Vector2.zero;}){name="tireSwapBack",focusable=false,tabIndex=-1};
+                    back.AddToClassList("action-button");back.AddToClassList("car-stats-button");back.Add(new FilledMenuIcon("Back"));back.Add(new Label("Tires"){pickingMode=PickingMode.Ignore});targets.Add(back);AddSurface(back,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(back.Q<RacingSurface>());
+                    chosen=new Label{name="tireSwapChosen",enableRichText=false};targets.Add(chosen);
+                    presets=new VisualElement();presets.AddToClassList("part-purchase-shortcuts");targets.Add(presets);
+                    foreach(string option in new[]{"All","Front","Rear","Clear"}){
+                        string preset=option;var button=new Button(()=>{
+                            if(!Current())return;
+                            for(int n=0;n<selected.Length;n++)selected[n]=-1;int next=0;
+                            for(int i=0;i<4;i++)if(preset=="All"||preset=="Front"&&i<2||preset=="Rear"&&i>=2)selected[i]=groups[groupIndex][next++];
+                            refresh();
+                        }){text=preset,name="tireSwapPreset:"+preset,focusable=false,tabIndex=-1};
+                        button.AddToClassList("action-button");button.AddToClassList("part-selection-shortcut");presets.Add(button);AddSurface(button,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(button.Q<RacingSurface>());
+                    }
+                    for(int i=0;i<4;i++){
+                        int corner=i;
+                        positionRows[i]=ReplacementPositionRow(targets,profile.catalog.Find(pack.definitionId),"tire:"+i,"tireSwapCorner:"+i,()=>{
+                            if(!Current())return;
+                            if(selected[corner]>=0&&groups[groupIndex].Contains(selected[corner]))selected[corner]=-1;
+                            else {int next=groups[groupIndex].Where(n=>!selected.Contains(n)).DefaultIfEmpty(-1).First();if(next>=0)selected[corner]=next;}
+                            refresh();
+                        });
+                        planned[i]=new Label{name="tireSwapPlanned:"+i,enableRichText=false,pickingMode=PickingMode.Ignore};planned[i].AddToClassList("position-spec");positionRows[i].Add(planned[i]);
+                    }
+                    ExcludeTabTraversal(targets);
+                };
                 feedback=new Label{name="tireSwapFeedback"};content.Add(feedback);
                 // Each caller has already checked Current on this stack. This
                 // only renders the draft selected by that guarded action.
@@ -188,7 +192,6 @@ namespace DragLab.Runtime
             });
             // Opening the panel can transfer focus and dispatch UI callbacks.
             if(Current())refresh();
-            ExcludeTabTraversal();
         }
 
     }
