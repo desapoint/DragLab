@@ -52,7 +52,8 @@ namespace DragLab.Runtime
 #endif
                     var carId=game.Profile.SelectedCar.instanceId;
                     CartQueryTotalResult total;
-                    using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.MovePreviewTotal))total=game.QueryCartTotal(carId,input,true);
+                    using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.MovePreviewTotal))
+                        total=game.QueryCartTotal(carId,input,includeOwnerReservation:true,useSparseTotalLedger:true);
                     if(!total.Success)throw new InvalidOperationException(total.ErrorMessage);
                     using(FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.MovePreviewPhysical))physicalResult=game.QueryCartPhysical(carId,input,new CartQueryOutputRequest(new[]{carId},includeCurrent:true,includeProposed:true));
                     if(!physicalResult.Success)throw new InvalidOperationException(physicalResult.ErrorMessage);
