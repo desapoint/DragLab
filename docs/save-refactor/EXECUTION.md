@@ -1,6 +1,6 @@
 # Save/state refactor execution ledger
 
-**Current checkpoint.** The [S06 Windows pilot](#s06-windows-pilot-acceptance-evidence) passed independent technical review. The reviewed [S07 source draft](S07_CHECKOUT_CONTRACT.md) records checkout scope and the typed authority gap. The schema, durable delta and independent payable oracle remain to be frozen before implementation.
+**Current checkpoint.** The [S06 Windows pilot](#s06-windows-pilot-acceptance-evidence) passed independent technical review. The [S07 schema authority proposal](S07_SCHEMA4_AUTHORITY.md) and [payable oracle design](S07_PAYABLE_ORACLE.md) passed independent high review. Next, capture and validate the isolated pre-change payable oracle. Exact DDL/codecs, live freshness proof and implementation leases are gated before production checkout work.
 
 ## Cart query caller activation
 
