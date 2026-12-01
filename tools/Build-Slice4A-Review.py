@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "docs/ui/4a"
@@ -89,9 +90,17 @@ def semantics(area, api):
         return {'action': 'race selection/live input/pause/result action; see source expression', 'owner': 'race; held pedals independent from shift edges', 'persistence': 'existing entry/result/lifecycle saves and in-run journal', 'permission': 'phase, eligibility, hardware and pause rules'}
     return {'action': 'navigation/inspection; see source expression', 'owner': 'presentation', 'persistence': 'none for presentation; routed command retains its contract', 'permission': 'existing route/state gates'}
 
+def source_files(folder):
+    paths = subprocess.check_output(
+        ["rg", "--files", "--null", "--", str(folder.relative_to(ROOT))],
+        cwd=ROOT,
+    )
+    return sorted(ROOT / path.decode("utf-8") for path in paths.split(b"\0") if path.endswith(b".cs"))
+
+
 def domain_fields():
     result, enums = {}, set()
-    for path in sorted(DOMAIN.rglob('*.cs')):
+    for path in source_files(DOMAIN):
         text = path.read_text(encoding='utf-8-sig'); masked = mask(text)
         enums.update(re.findall(r'\benum\s+(\w+)', masked))
         for m in re.finditer(r'\b(?:class|struct)\s+(\w+)[^{]*\{', masked):
@@ -115,7 +124,8 @@ def domain_fields():
 def inventory():
     records, sources, reflect = [], {}, []
     field_types, enums = domain_fields()
-    for path in sorted(RUNTIME.glob('*.cs')):
+    runtime_sources = [path for path in source_files(RUNTIME) if path.parent == RUNTIME]
+    for path in runtime_sources:
         if any(s in path.stem for s in ['Verification', 'Probe']): continue
         text = path.read_text(encoding='utf-8-sig'); masked = mask(text)
         matches = list(CALL.finditer(text))
@@ -148,7 +158,7 @@ def inventory():
                     if field_type.split('.')[-1] not in enums | {'bool', 'int', 'float', 'double', 'float[]', 'TorquePoint[]'}: continue
                     reflect.append({'id': f'{record["id"]}.{prefix}.{name}', 'key': f'{prefix}.{name}', 'type': field_type, 'declaringType': typ, 'callSite': record['id'], **field, 'phase': phase, 'destination': area, 'owner': 'isolated bench; drive-field ownership only where applicable', 'persistence': 'no player save; explicit test capture/export only', 'permission': 'existing skip/keyboard/fixture validation rules', 'review': 'pending'})
     keys = []
-    for path in sorted(RUNTIME.glob('*.cs')):
+    for path in runtime_sources:
         if path.stem not in {'PrototypeGame', 'RaceInputAdapter', 'EngineTestScene', 'PhysicalDrivingBench'}: continue
         text = path.read_text(encoding='utf-8-sig')
         for line, value in enumerate(text.splitlines(), 1):

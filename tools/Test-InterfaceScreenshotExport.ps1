@@ -43,4 +43,36 @@ foreach ($path in @((Join-Path $root 'outside'), (Join-Path $root 'reports/playe
 $rejected=$false
 try { Start-InterfaceScreenshotRun $root $fixture '../bad' | Out-Null } catch { $rejected=$true }
 if (-not $rejected) { throw 'Suite path escape accepted.' }
-'Screenshot export: repeat-run cleanup, fresh copies, failed-run status, retained logs/other suites and path guards PASS.'
+
+# Run the real collector in this isolated project so only the named fixtures can contribute.
+$toolCopy = New-Item -ItemType Directory -Path (Join-Path $root 'tools')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'InterfaceScreenshots.ps1'),(Join-Path $PSScriptRoot 'Collect-InterfaceScreenshots.ps1') -Destination $toolCopy.FullName
+$collector = Join-Path $toolCopy.FullName 'Collect-InterfaceScreenshots.ps1'
+$recordedAt = [DateTime]::UtcNow.AddDays(-1)
+foreach ($name in @('recorded-first','recorded newer.v2','recorded-failed','recorded-unlisted')) {
+    $folder = New-Item -ItemType Directory -Path (Join-Path $root "reports/player-fixtures/$name")
+    $receipt = Join-Path $folder.FullName 'verification.txt'
+    'Checks: 1 / runtime errors: 0' | Set-Content -LiteralPath $receipt -Encoding UTF8
+    if ($name -eq 'recorded-failed') { 'FAIL: deliberate' | Add-Content -LiteralPath $receipt -Encoding UTF8 }
+    $value = if ($name -eq 'recorded newer.v2') { 9 } else { 8 }
+    $time = if ($name -eq 'recorded newer.v2') { $recordedAt.AddHours(1) } else { $recordedAt }
+    foreach ($image in @("$name.png",'historical.png','shared.png')) {
+        $path = Join-Path $folder.FullName $image
+        [IO.File]::WriteAllBytes($path,[byte[]]@($value))
+        [IO.File]::SetLastWriteTimeUtc($path,$time)
+    }
+}
+& $collector -FixtureName recorded-first,recorded-failed | Out-Null
+& $collector -FixtureName 'recorded newer.v2' | Out-Null
+$gallery = $run.Gallery
+if ([IO.File]::ReadAllBytes((Join-Path $gallery 'historical.png'))[0] -ne 9) { throw 'Newest named capture did not win.' }
+if ([IO.File]::ReadAllBytes((Join-Path $gallery 'shared.png'))[0] -ne 2) { throw 'Historical import overwrote a current-run capture.' }
+if (!(Test-Path -LiteralPath (Join-Path $gallery 'recorded-first.png'))) { throw 'Historical import removed an earlier recorded capture.' }
+foreach ($name in @('recorded-failed','recorded-unlisted')) {
+    if (Test-Path -LiteralPath (Join-Path $gallery "$name.png")) { throw "Historical import included an ineligible fixture: $name" }
+}
+$restored = Join-Path $gallery 'historical.png'
+Remove-Item -LiteralPath $restored
+& $collector -FixtureName 'recorded newer.v2' | Out-Null
+if ([IO.File]::ReadAllBytes($restored)[0] -ne 9) { throw 'Historical import did not restore a missing recorded image.' }
+'Screenshot export: repeat-run cleanup, fresh copies, failed-run status, retained logs/other suites, path guards and scoped historical imports PASS.'
