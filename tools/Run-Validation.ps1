@@ -18,7 +18,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $invoke = Join-Path $PSScriptRoot 'Invoke-Unity.ps1'
-$reportRoot = Join-Path $root 'reports'
 
 $suite = @{
     Smoke = @(
@@ -144,11 +143,13 @@ if ($Group -eq 'Quarantined') {
 if ($Group -eq 'Diagnostics') {
     Write-Warning 'Diagnostic actions measure behavior; completion is not a verification PASS.'
 }
-New-Item -Path $reportRoot -ItemType Directory -Force | Out-Null
-$batchDir = Join-Path $reportRoot 'validation-batches'
-New-Item -Path $batchDir -ItemType Directory -Force | Out-Null
-$stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID
-$csv = Join-Path $reportRoot ('validation-' + $Group.ToLowerInvariant() + '-' + $stamp + '.csv')
+$runName = $Group.ToLowerInvariant() + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + $PID
+$runRelative = "reports/validation-batches/$runName"
+$runDirectory = Join-Path $root $runRelative
+New-Item -Path (Split-Path -Parent $runDirectory) -ItemType Directory -Force | Out-Null
+New-Item -Path $runDirectory -ItemType Directory | Out-Null
+$csv = Join-Path $runDirectory 'summary.csv'
+Write-Host ("Validation output: {0}" -f $runDirectory)
 $results = New-Object System.Collections.Generic.List[object]
 $commit = (git -C $root rev-parse --short HEAD)
 $hasFailure = $false
@@ -158,10 +159,11 @@ try {
     for ($offset = 0; $offset -lt $tests.Count -and -not $halt; $offset += $BatchSize) {
         $batch = @($tests | Select-Object -Skip $offset -First $BatchSize)
         $chunkNumber = [int]([math]::Floor($offset / $BatchSize) + 1)
-        $chunkName = ('{0}-{1}-batch{2:D2}' -f $Group.ToLowerInvariant(), $stamp, $chunkNumber)
-        $manifest = Join-Path $batchDir ($chunkName + '.tsv')
+        $chunkName = ('batch{0:D2}' -f $chunkNumber)
+        $manifest = Join-Path $runDirectory ($chunkName + '.tsv')
         $statusFile = $manifest + '.results.tsv'
-        $batchLog = Join-Path $reportRoot ('unity-validation-' + $chunkName + '.log')
+        $logRelative = "$runRelative/$chunkName.log"
+        $batchLog = Join-Path $root $logRelative
         $rows = New-Object 'System.Collections.Generic.List[string]'
         $rows.Add(('#continue=' + [int][bool]$ContinueOnFailure))
         foreach ($action in $batch) { $rows.Add(($action + [char]9 + $methodByAction[$action])) }
@@ -196,7 +198,7 @@ try {
                     Status = $status
                     Seconds = [Math]::Round($duration, 2)
                     Commit = $commit
-                    LogFile = [IO.Path]::Combine('reports', [IO.Path]::GetFileName($batchLog))
+                    LogFile = $logRelative
                     Error = $problem
                 })
                 Write-Host ("  {0}: {1} ({2:N1}s)" -f $status, $fields[1], $duration) -ForegroundColor $(if ($status -eq 'FAIL') { 'Red' } else { 'Green' })
@@ -215,7 +217,7 @@ try {
                 Status = 'FAIL'
                 Seconds = 0
                 Commit = $commit
-                LogFile = [IO.Path]::Combine('reports', [IO.Path]::GetFileName($batchLog))
+                LogFile = $logRelative
                 Error = $problem
             })
             $batchFailed = $true

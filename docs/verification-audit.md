@@ -31,7 +31,7 @@ Close the Unity Editor before batch validation. Default batches run nine entry p
 
 The full Slice 2 audit is expensive. When only its fixture setup changes, retain the unchanged full-matrix assertions and rerun `SliceTwoChangedVerify` for the corrected failure/AWD scenarios; report this as combined evidence, never a second complete run. `DurabilityAudit` throws when a collected scenario fails.
 
-Each batch immediately writes PASS/FAIL, elapsed time and encoded exceptions to `reports/validation-batches/*.results.tsv`, plus a Unity log and per-run CSV. Diagnostics report COMPLETED, not feature PASS. Slow physical matrices can take minutes; batching saves Editor startup time, not simulation time.
+The runner prints its `reports/validation-batches/<run>/` output path. Each batch writes PASS/FAIL, elapsed time and encoded exceptions to `batchNN.tsv.results.tsv` alongside its manifest and Unity log. The run's `summary.csv` links to those logs by repository-relative path. Diagnostics mark completed actions as COMPLETED. Batching saves Editor startup time while each simulation check runs in full.
 
 Do not execute asset-authoring actions as verification prerequisites without an explicit content change. `Open`, `Prepare`, `VehicleVarietyPrepare`, `TireSoundBaseline`, `BuildWindows` and `BuildPlayerOnly` are not tests. A successful build is separate from test success.
 
