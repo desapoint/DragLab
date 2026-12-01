@@ -634,35 +634,47 @@ namespace DragLab.Runtime
             var car = profile.cars.Find(item => item.instanceId == ownedDetailId);
             var card = ownedGrid.Q("ownedCar:"+ownedDetailId);
             if (car == null || card == null) { ownedDetailId = null; ClearOwnedDetailContent(); ownedDetails.AddToClassList("hidden"); if(game.ScreenName=="Garage"&&!dealerMode)ownedScroll.RemoveFromClassList("hidden"); return; }
-            ownedDetailRevision = profile.revision;
-            root.Q<Label>("ownedDetailTitle").text = VehicleCollection.DisplayName(profile.catalog,car);
-            root.Q<Label>("carSelectionError").text = "";
-            ClearOwnedDetailContent(); ownedDetailContent.tooltip = car.instanceId;
-            var identity = new Label("#"+car.instanceId.Substring(Math.Max(0,car.instanceId.Length-6))); identity.AddToClassList("car-identity"); ownedDetailContent.Add(identity);
+            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailHeader))
+            {
+                ownedDetailRevision = profile.revision;
+                root.Q<Label>("ownedDetailTitle").text = VehicleCollection.DisplayName(profile.catalog,car);
+                root.Q<Label>("carSelectionError").text = "";
+                ClearOwnedDetailContent(); ownedDetailContent.tooltip = car.instanceId;
+                var identity = new Label("#"+car.instanceId.Substring(Math.Max(0,car.instanceId.Length-6))); identity.AddToClassList("car-identity"); ownedDetailContent.Add(identity);
+            }
             bool current=car.instanceId==profile.selectedOwnedVehicleId;
             var selectedCar=profile.SelectedCar;
-            var selectedInspection=InspectOwned(selectedCar);
-            var selected=selectedInspection?.Stats;
-            OwnedInspection viewedInspection=ReferenceEquals(car,selectedCar)?selectedInspection:null;
-            bool comparing=!current&&comparingOwnedId==ownedDetailId&&selected!=null&&(viewedInspection??=InspectOwned(car))!=null;
-            ownedCompare.EnableInClassList("hidden",current);ownedCompare.SetEnabled(!current&&selected!=null&&(viewedInspection??=InspectOwned(car))!=null);ownedCompare.EnableInClassList("selected",comparing);
-            ownedCompare.tooltip=ownedCompare.enabledSelf?"Compare with the selected car":"Comparison unavailable: engine or build data missing";
+            CarInspection selected;
+            OwnedInspection viewedInspection;
+            bool comparing;
+            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailInspection))
+            {
+                var selectedInspection=InspectOwned(selectedCar);
+                selected=selectedInspection?.Stats;
+                viewedInspection=ReferenceEquals(car,selectedCar)?selectedInspection:null;
+                comparing=!current&&comparingOwnedId==ownedDetailId&&selected!=null&&(viewedInspection??=InspectOwned(car))!=null;
+                ownedCompare.EnableInClassList("hidden",current);ownedCompare.SetEnabled(!current&&selected!=null&&(viewedInspection??=InspectOwned(car))!=null);ownedCompare.EnableInClassList("selected",comparing);
+                ownedCompare.tooltip=ownedCompare.enabledSelf?"Compare with the selected car":"Comparison unavailable: engine or build data missing";
+            }
             if(comparing)ComparisonHeading(ownedDetailContent,VehicleCollection.DisplayName(profile.catalog,car));
             var body = new VisualElement { name = "ownedDetailsTopRow" }; body.AddToClassList("car-card-body"); body.AddToClassList("car-details-top"); ownedDetailContent.Add(body);
             var visual = new VisualElement(); visual.AddToClassList("car-visual"); body.Add(visual);
             BuildResolution detailBuild;
             using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.BuildResolve))
                 detailBuild = MechanicsOwnership.Resolve(profile,car,profile.catalog);
-            QueueOwnedPreview(body,visual,detailBuild,car.paintHex,true);
-            // An actionable card may have been opened before its worker result.
-            // Build the requested car's exact summary before copying the detail header.
-            if(ownedEntries.TryGetValue(car.instanceId,out var rosterEntry)&&rosterEntry.InspectionPending&&
-                InspectOwned(car,includeChassis:true)!=null&&PublishOwnedCardInspection(car.instanceId)) {
-                if(OwnedQueryNeedsInspection())ApplyOwnedQuery();
-                else RefreshCarQueryRatingStatus(ownedNoMatches);
+            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailSummary))
+            {
+                QueueOwnedPreview(body,visual,detailBuild,car.paintHex,true);
+                // An actionable card may have been opened before its worker result.
+                // Build the requested car's exact summary before copying the detail header.
+                if(ownedEntries.TryGetValue(car.instanceId,out var rosterEntry)&&rosterEntry.InspectionPending&&
+                    InspectOwned(car,includeChassis:true)!=null&&PublishOwnedCardInspection(car.instanceId)) {
+                    if(OwnedQueryNeedsInspection())ApplyOwnedQuery();
+                    else RefreshCarQueryRatingStatus(ownedNoMatches);
+                }
+                body.Add(CopyCarSummary(card.Q("carSummary")));
+                if(comparing)ComparisonSummary(body.Q(className:"car-summary"),selected,viewedInspection.Stats,ownedEntries[car.instanceId]);
             }
-            body.Add(CopyCarSummary(card.Q("carSummary")));
-            if(comparing)ComparisonSummary(body.Q(className:"car-summary"),selected,viewedInspection.Stats,ownedEntries[car.instanceId]);
             VisualElement pendingDyno=null;
             using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailStatsAndDyno)) {
                 if(deferSections&&!comparing&&!string.IsNullOrEmpty(car.engineAssemblyId)) {
@@ -672,12 +684,16 @@ namespace DragLab.Runtime
                 else body.Add(OwnedCarDyno(car,ref viewedInspection,comparing?selected:null));
                 BuildOwnedStats(body,car,(viewedInspection??=InspectOwned(car))?.Stats,comparing?selected:null);
             }
-            var summary=body.Q(className:"car-summary");
-            var primaryActions=new VisualElement{name="ownedPrimaryActions"};primaryActions.AddToClassList("car-detail-actions");summary.Add(primaryActions);primaryActions.Add(summary.Q<Button>("ownedStatsToggle"));
-            var fitted=new Button(()=>OpenFittedParts(car.installed.slots.Select(slot=>profile.parts.Single(part=>part.instanceId==slot.partInstanceId)),profile.catalog)){name="ownedFittedParts",text="Fitted parts",tabIndex=-1,focusable=false};
-            fitted.AddToClassList("action-button");fitted.AddToClassList("car-stats-button");fitted.AddToClassList("fitted-parts-button");fitted.AddToClassList("car-detail-action-last");fitted.Add(new FilledMenuIcon("Build"));primaryActions.Add(fitted);DecorateOwnedStats(fitted,RacingSurface.Kind.SecondaryAction);
-            var secondaryActions=new VisualElement{name="ownedSecondaryActions"};secondaryActions.AddToClassList("car-detail-actions");summary.Add(secondaryActions);
-            WarningButton(secondaryActions,"ownedDetailWarnings",CurrentOwnedWarnings(car),()=>OpenOwnedWarnings(car.instanceId),DecorateOwnedStats);
+            VisualElement secondaryActions;
+            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailControls))
+            {
+                var summary=body.Q(className:"car-summary");
+                var primaryActions=new VisualElement{name="ownedPrimaryActions"};primaryActions.AddToClassList("car-detail-actions");summary.Add(primaryActions);primaryActions.Add(summary.Q<Button>("ownedStatsToggle"));
+                var fitted=new Button(()=>OpenFittedParts(car.installed.slots.Select(slot=>profile.parts.Single(part=>part.instanceId==slot.partInstanceId)),profile.catalog)){name="ownedFittedParts",text="Fitted parts",tabIndex=-1,focusable=false};
+                fitted.AddToClassList("action-button");fitted.AddToClassList("car-stats-button");fitted.AddToClassList("fitted-parts-button");fitted.AddToClassList("car-detail-action-last");fitted.Add(new FilledMenuIcon("Build"));primaryActions.Add(fitted);DecorateOwnedStats(fitted,RacingSurface.Kind.SecondaryAction);
+                secondaryActions=new VisualElement{name="ownedSecondaryActions"};secondaryActions.AddToClassList("car-detail-actions");summary.Add(secondaryActions);
+                WarningButton(secondaryActions,"ownedDetailWarnings",CurrentOwnedWarnings(car),()=>OpenOwnedWarnings(car.instanceId),DecorateOwnedStats);
+            }
             if(deferSections&&!comparing) {
                 var pendingMaintenance=OwnedDetailLoading("ownedMaintenancePending","car-maintenance","Loading maintenance…");
                 ownedDetailContent.Add(pendingMaintenance);
@@ -689,9 +705,12 @@ namespace DragLab.Runtime
                 };
             }
             else BuildOwnedMaintenance(car,detailBuild);
-            if(car.usedHistory.Count>0){var history=new Button(()=>OpenDialog("Previous history",string.Join("\n",car.usedHistory),new[]{new DialogAction("Close",CloseDialog)})){name="ownedHistory",text="History",tabIndex=-1,focusable=false};history.AddToClassList("action-button");history.AddToClassList("car-stats-button");history.AddToClassList("car-detail-action-last");history.Add(new FilledMenuIcon("Data"));secondaryActions.Add(history);DecorateOwnedStats(history,RacingSurface.Kind.SecondaryAction);}
-            ownedUse.SetEnabled(!current); ownedUse.tooltip = current ? "Already the current car" : "Use this owned car";
-            ExcludeTabTraversal(ownedDetailContent);
+            using (FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.DetailControls))
+            {
+                if(car.usedHistory.Count>0){var history=new Button(()=>OpenDialog("Previous history",string.Join("\n",car.usedHistory),new[]{new DialogAction("Close",CloseDialog)})){name="ownedHistory",text="History",tabIndex=-1,focusable=false};history.AddToClassList("action-button");history.AddToClassList("car-stats-button");history.AddToClassList("car-detail-action-last");history.Add(new FilledMenuIcon("Data"));secondaryActions.Add(history);DecorateOwnedStats(history,RacingSurface.Kind.SecondaryAction);}
+                ownedUse.SetEnabled(!current); ownedUse.tooltip = current ? "Already the current car" : "Use this owned car";
+                ExcludeTabTraversal(ownedDetailContent);
+            }
         }
 
         static VisualElement OwnedDetailLoading(string id,string style,string text)

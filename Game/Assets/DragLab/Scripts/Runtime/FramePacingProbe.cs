@@ -28,7 +28,12 @@ namespace DragLab.Runtime
             BrowserCurrent, BrowserPlanTotal, BrowserPlanProjection, MovePreview, MovePreviewTotal, MovePreviewPhysical, Count
         }
         internal enum CartPhase { SourceFreshness, SourceCapture, Total, FeeAndRowPrices, RowAndFooterUi, PhysicalQuery, PreviewUi, PreviewBuild, PreviewAttach, PreviewReveal, PreviewWarnings, PreviewSurfaces }
-        internal enum OwnedPhase { GridBuild, BuildResolve, CardInspection, Preview, DetailBuild, DetailStatsAndDyno, RatingPreparation, RefillRecovery, Maintenance, MaintenanceRebuildPreview, MaintenancePrices, RatingPublication, DetailPublication, Count }
+        internal enum OwnedPhase
+        {
+            GridBuild, BuildResolve, CardInspection, Preview, DetailBuild, DetailStatsAndDyno, RatingPreparation,
+            RefillRecovery, Maintenance, MaintenanceRebuildPreview, MaintenancePrices, RatingPublication,
+            DetailPublication, DetailHeader, DetailInspection, DetailSummary, DetailControls, Count
+        }
         internal enum LegacyGaragePhase { Garage, Fluids, Rebuild, RebuildQuote, Inspection, InspectionCapture, InspectionCalculate, Count }
         static readonly string[] CartPhaseNames={"sourceFreshness","sourceCapture","total","feeAndRowPrices","rowAndFooterUi","physicalQuery","previewUi","previewBuild","previewAttach","previewReveal","previewWarnings","previewSurfaces"};
         static readonly int NativeSettingsApplySlot = Names.Length+(int)OwnedPhase.Count;
@@ -44,6 +49,7 @@ namespace DragLab.Runtime
             public string phase;
             public double gridBuild,buildResolve,cardInspection,preview,detailBuild,detailStatsAndDyno,ratingPreparation,refillRecovery;
             public double maintenance,maintenanceRebuildPreview,maintenancePrices,ratingPublication,detailPublication;
+            public double detailHeader,detailInspection,detailSummary,detailControls;
             public int ratingsDequeued,ratingsAccepted;
         }
         struct LegacyGarageRow
@@ -64,7 +70,7 @@ namespace DragLab.Runtime
             "UIElements.UpdateLayout", "LayoutUpdater.ComputeLayout", "UIR.AdvanceFrame",
             "UIR.GenerateEntries", "FinishFrameRendering",
             "TimeUpdate.WaitForLastPresentationAndUpdateTime", "WaitForTargetFPS",
-            "DXGI.WaitOnSwapChain", "Update.ScriptRunDelayedDynamicFrameRate", "DelayedCallManager"
+            "DXGI.WaitOnSwapChain", "Update.ScriptRunDelayedDynamicFrameRate", "DelayedCallManager", "GC.Collect"
         };
         struct EngineMarkerRow
         {
@@ -336,6 +342,8 @@ namespace DragLab.Runtime
                 ratingPreparation=OwnedCost(OwnedPhase.RatingPreparation),refillRecovery=refillRecovery,
                 maintenance=OwnedCost(OwnedPhase.Maintenance),maintenanceRebuildPreview=OwnedCost(OwnedPhase.MaintenanceRebuildPreview),
                 maintenancePrices=OwnedCost(OwnedPhase.MaintenancePrices),ratingPublication=ratingPublication,detailPublication=detailPublication,
+                detailHeader=OwnedCost(OwnedPhase.DetailHeader),detailInspection=OwnedCost(OwnedPhase.DetailInspection),
+                detailSummary=OwnedCost(OwnedPhase.DetailSummary),detailControls=OwnedCost(OwnedPhase.DetailControls),
                 ratingsDequeued=ownedRatingsDequeued,ratingsAccepted=ownedRatingsAccepted
             });
         }
@@ -391,10 +399,11 @@ namespace DragLab.Runtime
                 foreach(var row in cartDetailRows)writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9},{10},{11:F3},{12:F3},{13:F3},{14:F3},{15:F3}",row.frame,row.phase,row.sourceFreshness,row.sourceCapture,row.total,row.feeAndRowPrices,row.rowAndFooterUi,row.physicalQuery,row.previewUi,row.listingProofHits,row.listingValidationRuns,row.previewBuild,row.previewAttach,row.previewReveal,row.previewWarnings,row.previewSurfaces));
             }
             if(ownedDetailRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"owned-frame-detail.csv"),false,new UTF8Encoding(false))) {
-                writer.WriteLine("frame,phase,gridBuildMs,buildResolveMs,cardInspectionMs,previewMs,detailBuildMs,detailStatsAndDynoMs,ratingPreparationMs,refillRecoveryMs,maintenanceMs,maintenanceRebuildPreviewMs,maintenancePricesMs,ratingPublicationMs,ratingsDequeued,ratingsAccepted,detailPublicationMs");
+                writer.WriteLine("frame,phase,gridBuildMs,buildResolveMs,cardInspectionMs,previewMs,detailBuildMs,detailStatsAndDynoMs,ratingPreparationMs,refillRecoveryMs,maintenanceMs,maintenanceRebuildPreviewMs,maintenancePricesMs,ratingPublicationMs,ratingsDequeued,ratingsAccepted,detailPublicationMs,detailHeaderMs,detailInspectionMs,detailSummaryMs,detailControlsMs");
                 foreach(var row in ownedDetailRows)
-                    writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9:F3},{10:F3},{11:F3},{12:F3},{13:F3},{14},{15},{16:F3}",
-                        row.frame,row.phase,row.gridBuild,row.buildResolve,row.cardInspection,row.preview,row.detailBuild,row.detailStatsAndDyno,row.ratingPreparation,row.refillRecovery,row.maintenance,row.maintenanceRebuildPreview,row.maintenancePrices,row.ratingPublication,row.ratingsDequeued,row.ratingsAccepted,row.detailPublication));
+                    writer.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9:F3},{10:F3},{11:F3},{12:F3},{13:F3},{14},{15},{16:F3},{17:F3},{18:F3},{19:F3},{20:F3}",
+                        row.frame,row.phase,row.gridBuild,row.buildResolve,row.cardInspection,row.preview,row.detailBuild,row.detailStatsAndDyno,row.ratingPreparation,row.refillRecovery,row.maintenance,row.maintenanceRebuildPreview,row.maintenancePrices,row.ratingPublication,row.ratingsDequeued,row.ratingsAccepted,row.detailPublication,
+                        row.detailHeader,row.detailInspection,row.detailSummary,row.detailControls));
             }
             if(legacyGarageRows.Count>0)using(var writer=new StreamWriter(Path.Combine(folder,"legacy-garage-frame-detail.csv"),false,new UTF8Encoding(false))) {
                 writer.WriteLine("frame,phase,garageCalls,rebuildQuoteCalls,inspectionCalculateCalls,garageMs,fluidsMs,rebuildMs,rebuildQuoteMs,inspectionMs,inspectionCaptureMs,inspectionCalculateMs");
