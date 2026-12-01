@@ -101,6 +101,9 @@ namespace DragLab.Runtime
             IEnumerator PreparePreview(int request)
             {
                 yield return null;
+                // Keep the comparison's first repaint off the query frame in players.
+                if(!Application.isEditor&&!Application.isBatchMode)
+                    yield return new WaitForEndOfFrame();
                 if(request!=previewRequest||!IsPartDialogOwner(preview))yield break;
                 preview.Clear();
                 // The query reads live inputs and computes its own quote. The
