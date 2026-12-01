@@ -1,6 +1,6 @@
 # Save/state refactor execution ledger
 
-**Current checkpoint.** The S06 Windows nonblocking refill pilot has passed independent technical review. The next ordered checkpoint is the S07 complete-cart contract freeze. [Final evidence](#s06-windows-pilot-acceptance-evidence).
+**Current checkpoint.** The [S06 Windows pilot](#s06-windows-pilot-acceptance-evidence) passed independent technical review. The reviewed [S07 source draft](S07_CHECKOUT_CONTRACT.md) records checkout scope and the typed authority gap. The schema, durable delta and independent payable oracle remain to be frozen before implementation.
 
 ## Cart query caller activation
 
