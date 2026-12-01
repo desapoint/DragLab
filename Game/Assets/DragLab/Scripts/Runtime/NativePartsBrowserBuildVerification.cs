@@ -983,15 +983,19 @@ namespace DragLab.Runtime
                         var openDetail=shell.CapturePartCardActionForChecks(detailEntry.Id);
                         if(detailCard!=null&&BoundedPartCardHitTestable(detailCard)&&openDetail!=null)
                         {
-                            string originalCompatibility=detailEntry.Compatibility,originalReason=detailEntry.Reason,originalPosition=detailEntry.Position;
-                            bool originalReady=detailEntry.Ready,originalMatchingSet=detailEntry.RequiresMatchingSet,originalDetailEvaluated=detailEntry.TypedDetailEvaluated;
-                            var originalProposed=detailEntry.TypedProposed;var originalLegacyProposed=detailEntry.Proposed;var originalStats=detailEntry.TypedStats;
-                            var originalFailure=detailEntry.TypedSecondaryFailure;var originalChange=(double?[])detailEntry.Change.Clone();
-                            bool EntryUnchanged()=>detailEntry.Compatibility==originalCompatibility&&detailEntry.Reason==originalReason&&
-                                detailEntry.Position==originalPosition&&detailEntry.Ready==originalReady&&
-                                detailEntry.RequiresMatchingSet==originalMatchingSet&&detailEntry.TypedDetailEvaluated==originalDetailEvaluated&&
-                                ReferenceEquals(detailEntry.TypedProposed,originalProposed)&&ReferenceEquals(detailEntry.Proposed,originalLegacyProposed)&&ReferenceEquals(detailEntry.TypedStats,originalStats)&&
-                                ReferenceEquals(detailEntry.TypedSecondaryFailure,originalFailure)&&detailEntry.Change.SequenceEqual(originalChange);
+                            Func<bool> CaptureUnchangedEntry(NativePartEntry entry)
+                            {
+                                string compatibility=entry.Compatibility,reason=entry.Reason,position=entry.Position;
+                                bool ready=entry.Ready,matchingSet=entry.RequiresMatchingSet,evaluated=entry.TypedDetailEvaluated;
+                                var proposed=entry.TypedProposed;var legacyProposed=entry.Proposed;var stats=entry.TypedStats;
+                                var failure=entry.TypedSecondaryFailure;var change=entry.Change?.ToArray();
+                                return ()=>entry.Compatibility==compatibility&&entry.Reason==reason&&entry.Position==position&&
+                                    entry.Ready==ready&&entry.RequiresMatchingSet==matchingSet&&entry.TypedDetailEvaluated==evaluated&&
+                                    ReferenceEquals(entry.TypedProposed,proposed)&&ReferenceEquals(entry.Proposed,legacyProposed)&&
+                                    ReferenceEquals(entry.TypedStats,stats)&&ReferenceEquals(entry.TypedSecondaryFailure,failure)&&
+                                    (change==null?entry.Change==null:entry.Change?.SequenceEqual(change)==true);
+                            }
+                            var entryUnchanged=CaptureUnchangedEntry(detailEntry);
                             shell.HoldPartBrowserAfterNextStep();openDetail();
                             Check(shell.PartBrowserDetailId==detailEntry.Id&&shell.PartBrowserDetailPhase==0&&
                                 shell.PartBrowserPreparationPending&&!shell.PartBrowserDetailCurrent,
@@ -1004,7 +1008,7 @@ namespace DragLab.Runtime
                                 {
                                     if(phase>1){shell.ResumePartBrowserPreparation();shell.HoldPartBrowserAfterNextStep();yield return null;}
                                     yield return WaitPartDetailHeld("empty-cart Owned detail private phase "+phase,detailEntry.Id,phase);
-                                    Check(EntryUnchanged(),"Private Inventory detail has not changed the published entry / phase "+phase);
+                                    Check(entryUnchanged(),"Private Inventory detail has not changed the published entry / phase "+phase);
                                 }
                                 shell.ResumePartBrowserPreparation();float detailFenceDeadline=Time.realtimeSinceStartup+30f;
                                 while(shell.PartBrowserPreparationState!="Failed"&&Time.realtimeSinceStartup<detailFenceDeadline)yield return null;
@@ -1012,7 +1016,7 @@ namespace DragLab.Runtime
                                     shell.CapturePartDetailActionForChecks()==null&&
                                     shell.PartBrowserPreparationFailureForChecks?.Contains("Invalid vehicle listing.")==true,
                                     "Owned detail hidden attachment rejects malformed listing pricing at its full boundary");
-                                Check(EntryUnchanged(),"Failed private Owned detail does not alter the published Inventory entry");
+                                Check(entryUnchanged(),"Failed private Owned detail does not alter the published Inventory entry");
                             }
                             finally{listing.price=goodListingPrice;shell.ResumePartBrowserPreparation();shell.RetryPartBrowserPreparation();}
                             yield return WaitBoundedDetailReady("empty-cart Owned detail price-fence recovery",detailEntry.Id);
@@ -1020,6 +1024,57 @@ namespace DragLab.Runtime
                                 "Owned detail publishes the canonical evaluated entry after listing price recovery");
                             yield return Click(input,"partBack");
                             yield return WaitBoundedPartsReady("Inventory list after Owned detail price-fence recovery");
+
+                            var republishedEntry=shell.PartBrowser?.Entries.FirstOrDefault(entry=>entry.Id==detailEntry.Id&&entry.Source=="Owned");
+                            if(republishedEntry!=null)
+                            {
+                                shell.ScrollToPart(republishedEntry.Id);
+                                yield return WaitBoundedPartsReady("Owned detail phase-6 price-fence card");
+                            }
+                            var republishedCard=republishedEntry==null?null:BoundedPartCard("partCard:"+republishedEntry.Id);
+                            var republishedAction=republishedEntry==null?null:shell.CapturePartCardActionForChecks(republishedEntry.Id);
+                            Check(republishedEntry!=null&&republishedCard!=null&&BoundedPartCardHitTestable(republishedCard)&&republishedAction!=null,
+                                "Recovered Owned unit retains a real card callback for the phase-6 publish fence");
+                            if(republishedEntry!=null&&republishedCard!=null&&BoundedPartCardHitTestable(republishedCard)&&republishedAction!=null)
+                            {
+                                var republishedEntryUnchanged=CaptureUnchangedEntry(republishedEntry);
+
+                                shell.HoldPartBrowserAfterNextStep();republishedAction();
+                                Check(shell.PartBrowserDetailId==republishedEntry.Id&&shell.PartBrowserDetailPhase==0&&
+                                    shell.PartBrowserPreparationPending&&!shell.PartBrowserDetailCurrent,
+                                    "Recovered Owned callback starts a fresh private detail ticket for phase-6 fencing");
+                                try
+                                {
+                                    for(int phase=1;phase<=6;phase++)
+                                    {
+                                        if(phase>1){shell.ResumePartBrowserPreparation();shell.HoldPartBrowserAfterNextStep();yield return null;}
+                                        yield return WaitPartDetailHeld("empty-cart Owned detail private phase "+phase,republishedEntry.Id,phase);
+                                        Check(republishedEntryUnchanged(),"Republished Inventory entry remains unchanged through private phase "+phase);
+                                    }
+                                    listing.price=0;
+                                    shell.ResumePartBrowserPreparation();float publishFenceDeadline=Time.realtimeSinceStartup+30f;
+                                    while(shell.PartBrowserPreparationState!="Failed"&&Time.realtimeSinceStartup<publishFenceDeadline)yield return null;
+                                    bool noDetailAction=shell.CapturePartDetailActionForChecks()==null&&
+                                        !new[]{"partAdd","partPlanInstall","partPlanSale","partMove","partPosition"}
+                                            .Select(name=>shell.Root.Q<Button>(name)).Any(button=>button!=null&&button.enabledInHierarchy);
+                                    Check(shell.PartBrowserPreparationState=="Failed"&&!shell.PartBrowserDetailCurrent&&
+                                        !shell.PartBrowserPreparationPending&&noDetailAction&&profile.revision==revisionBefore&&
+                                        shell.PartBrowserPreparationFailureForChecks?.Contains("Invalid vehicle listing.")==true,
+                                        "Malformed same-revision price at attached phase 6 rejects before actionable detail publication / revision="+profile.revision);
+                                    Check(republishedEntryUnchanged()&&shell.Root.Q("partsDetailPending")==null,
+                                        "Phase-6 price rejection removes the private detail without mutating the published entry");
+                                }
+                                finally
+                                {
+                                    listing.price=goodListingPrice;
+                                    shell.ResumePartBrowserPreparation();shell.RetryPartBrowserPreparation();
+                                }
+                                yield return WaitBoundedDetailReady("Owned detail phase-6 price-fence recovery",republishedEntry.Id);
+                                Check(shell.PartBrowserDetailCurrent&&shell.PartBrowserDetailId==republishedEntry.Id,
+                                    "Owned detail remains current after phase-6 price-fence recovery");
+                                yield return Click(input,"partBack");
+                                yield return WaitBoundedPartsReady("Inventory list after phase-6 detail price recovery");
+                            }
                         }
                         else Check(false,"Empty-cart detail fence fixture has a real hit-testable loose-unit card");
                     }

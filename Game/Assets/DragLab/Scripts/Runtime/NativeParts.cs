@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -96,6 +97,7 @@ namespace DragLab.Runtime
             internal Task<InspectionStatPresentation> StatsWorker;
             internal bool CacheOfferStats;
             internal bool PrivateInventoryEvaluation;
+            internal bool PublicationQueued;
             internal readonly List<RacingSurface> Surfaces=new List<RacingSurface>();
             internal readonly Dictionary<string,Action> ActionCallbacks=new Dictionary<string,Action>();
         }
@@ -1227,10 +1229,20 @@ namespace DragLab.Runtime
             partDetailPurchaseAction=null;partDetailActionsReady=false;partDetailDataGeneration=-1;partDetailPresentationGeneration=-1;
             if(work?.Root!=null)work.Root.RemoveFromHierarchy();
         }
-        void AdvancePartDetailWork()
+        void AdvancePartDetailWork(bool afterRender=false)
         {
             var work=partDetailWork;if(work==null)return;
             if(partStepHeld)return;
+            if(!afterRender&&work.Phase>=6&&work.Page=="Inventory"&&work.Source=="Owned"&&
+                !Application.isEditor&&!Application.isBatchMode)
+            {
+                if(!work.PublicationQueued)
+                {
+                    work.PublicationQueued=true;
+                    game.StartCoroutine(PublishPartDetailAfterRender(work));
+                }
+                return;
+            }
             bool deferDisplayPrices=CanDeferInventoryDisplayPrices&&work.Page=="Inventory"&&
                 work.Source=="Owned"&&work.Phase<5;
             if(!TryFreshPartFence(out _,out var reason,includePrices:!deferDisplayPrices)){CancelPartDetailWork();InvalidateAcceptedPartData(reason);return;}
@@ -1318,6 +1330,15 @@ namespace DragLab.Runtime
             }}catch(Exception error){CancelPartDetailWork();FailPartBrowserBuild(error.Message);return;}
             finally{PartDetailBuildMilliseconds+=ElapsedPartMs(start);}
             if(partDetailWork==work&&partStepHoldRequested){partStepHoldRequested=false;partStepHeld=true;}
+        }
+        IEnumerator PublishPartDetailAfterRender(PartDetailWork work)
+        {
+            // Price validation and activation stay together. Revealing the
+            // hidden detail after rendering leaves its first repaint to the next frame.
+            yield return new WaitForEndOfFrame();
+            if(!ReferenceEquals(partDetailWork,work))yield break;
+            work.PublicationQueued=false;
+            using(FramePacingProbe.Measure(10))AdvancePartDetailWork(afterRender:true);
         }
         void StartPartDetailStats(PartDetailWork work)
         {
