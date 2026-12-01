@@ -5,6 +5,7 @@
 *.ps1 text eol=lf
 *.md text eol=lf
 *.txt text eol=lf
+tools/fixtures/save-refactor-s07/004-checkout-authority.sql text eol=lf
 *.csv text eol=lf
 *.json text eol=lf
 *.yaml text eol=lf
