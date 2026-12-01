@@ -57,12 +57,14 @@ namespace DragLab.Runtime
 
         int NativeOperationReceiptCount(string operationId)
         {
+            using var timing=FramePacingProbe.Measure(8);
             using(var db=new SqliteNative(ProfileStore.FilePath,true))
                 return int.Parse(db.Scalar("SELECT COUNT(*) FROM operation_receipts WHERE operation_id=?",operationId),System.Globalization.CultureInfo.InvariantCulture);
         }
 
         string[] NativeOperationReceipt(TypedFluidRefillQuote quote)
         {
+            using var timing=FramePacingProbe.Measure(8);
             using(var db=new SqliteNative(ProfileStore.FilePath,true))
             {
                 var rows=db.Query("SELECT command_kind,ledger_revision_before,ledger_revision_after,storage_commit_before,storage_commit_after,domain_receipt_id FROM operation_receipts WHERE save_slot=? AND reset_generation=? AND operation_id=?",
@@ -73,6 +75,7 @@ namespace DragLab.Runtime
 
         string[] NativeRefillResult(TypedFluidRefillQuote quote)
         {
+            using var timing=FramePacingProbe.Measure(8);
             using(var db=new SqliteNative(ProfileStore.FilePath,true))
             {
                 var rows=db.Query("SELECT car_id,cost,cash_after,oil_added_bits,coolant_added_bits,oil_after_bits,coolant_after_bits,domain_receipt_id FROM fluid_refill_results WHERE save_slot=? AND reset_generation=? AND operation_id=?",
@@ -83,6 +86,7 @@ namespace DragLab.Runtime
 
         long[] NativeDurableOwnerState(string carId)
         {
+            using var timing=FramePacingProbe.Measure(8);
             using(var db=new SqliteNative(ProfileStore.FilePath,true))
             {
                 var economy=db.Query("SELECT cash,revision FROM profile_economy WHERE singleton=1");
@@ -97,6 +101,7 @@ namespace DragLab.Runtime
 
         string NativeSaveHash()
         {
+            using var timing=FramePacingProbe.Measure(8);
             string database=ProfileStore.FilePath;
             using(var stream=new MemoryStream())
             {
@@ -149,13 +154,9 @@ namespace DragLab.Runtime
             var pilotField=NativeRefillPilotField();object oldPilot=pilotField.GetValue(game);
             string carId=game.Profile.SelectedCar.instanceId;
             ManualResetEventSlim activeGate=null;
-            bool PrepareFixture(out string error)
-            {
-                using(FramePacingProbe.Measure(6))return PersistNativeFluidCapacityFixture(carId,out error);
-            }
             try
             {
-                Check(PrepareFixture(out var fixtureError),"S06d uses a saved/reloaded isolated owned-car capacity fixture: "+fixtureError);
+                Check(PersistNativeFluidCapacityFixture(carId,out var fixtureError),"S06d uses a saved/reloaded isolated owned-car capacity fixture: "+fixtureError);
                 Check(shell.OwnedDetailsOpen||game.Profile.SelectedCar!=null,"selected fixture owner remains available to the native shell");
 
                 // Real commit followed by lost acknowledgement; UI retry reconciles that same ID.
@@ -203,7 +204,7 @@ namespace DragLab.Runtime
                     long.Parse(durableResult[5],System.Globalization.CultureInfo.InvariantCulture)==expectedOilBits&&
                     long.Parse(durableResult[6],System.Globalization.CultureInfo.InvariantCulture)==BitConverter.DoubleToInt64Bits(coolantBefore)&&durableResult[7]==lostId,
                     "independent refill-result SQL matches displayed price, accepted quantities, exact after-bits and receipt ID");
-                yield return Capture("typed-refill-lifecycle-lost-ack");
+                yield return CaptureTypedRefillFixture("typed-refill-lifecycle-lost-ack");
                 FramePacingProbe.OverridePhase="typed-refill/lifecycle/lost-ack-reconciliation";
                 yield return Click(input,"dialogConfirm");
                 yield return LifecycleWaitUntil(()=>!pilot.HasPending&&pilot.LastSucceeded,10,"real SQLite reconciliation publishes and acknowledges the existing refill");
@@ -222,11 +223,11 @@ namespace DragLab.Runtime
                     "reconciled owner cash and exact oil bits match the original displayed quote and durable operation result");
                 Check(NativeOperationReceiptCount(lostId)==1&&NativeSaveHash()!=fileBefore,"isolated SQLite owner changed once and contains one durable receipt");
                 Check(NativeCaption("dialogConfirm","Complete"),"successful retry leaves the actual disabled Complete child caption visible");
-                yield return Capture("typed-refill-lifecycle-reconciled");
+                yield return CaptureTypedRefillFixture("typed-refill-lifecycle-reconciled");
                 yield return Click(input,"dialogCancel");
 
                 // A genuine SQLite pre-COMMIT injected failure is definite and leaves the owner image untouched.
-                Check(PrepareFixture(out fixtureError),"definite-failure branch starts from a fresh persisted fixture: "+fixtureError);
+                Check(PersistNativeFluidCapacityFixture(carId,out fixtureError),"definite-failure branch starts from a fresh persisted fixture: "+fixtureError);
                 profile=game.Profile;car=profile.cars.Find(c=>c.instanceId==carId);cashBefore=profile.cash;revisionBefore=profile.revision;commitBefore=profile.storageCommit;
                 oilBefore=car.fluids.oilLitres;coolantBefore=car.fluids.coolantLitres;
                 var failed=new NativeLifecycleExecutor();pilot=InstallLifecyclePilot(failed);
@@ -249,7 +250,7 @@ namespace DragLab.Runtime
                     "pre-COMMIT rollback preserves exact durable economy/fluid rows, commit fence and receipt count");
                 Check(!string.IsNullOrEmpty(shell.Root.Q<Label>("maintenanceRefillStatus").text)&&shell.Root.Q<Label>("maintenanceRefillStatus").text.Contains("S06d injected pre-COMMIT"),
                     "definite writer failure is visibly reported before any fresh confirmation");
-                yield return Capture("typed-refill-lifecycle-definite-failure");
+                yield return CaptureTypedRefillFixture("typed-refill-lifecycle-definite-failure");
                 // The definite terminal result releases its lease; a fresh dialog must quote a new operation.
                 yield return Click(input,"dialogCancel");
                 long completionBefore=game.ManualRefillCompletion;
@@ -259,7 +260,7 @@ namespace DragLab.Runtime
                 string nextOperationId=nextQuote?.Request?.Identity?.OperationId;
                 Check(!string.IsNullOrEmpty(nextOperationId)&&nextOperationId!=failedId&&NativeCaption("dialogConfirm","Confirm"),
                     "fresh quote after visible definite failure has a distinct identity and waits for its own explicit confirmation");
-                yield return Capture("typed-refill-lifecycle-fresh-quote");
+                yield return CaptureTypedRefillFixture("typed-refill-lifecycle-fresh-quote");
                 yield return Click(input,"dialogConfirm");
                 yield return LifecycleWaitUntil(()=>game.ManualRefillCompletion>completionBefore&&game.ManualRefillLastSucceeded,10,"fresh confirmed attempt succeeds after the definite failure");
                 string successId=game.ManualRefillOperationId;
@@ -273,7 +274,7 @@ namespace DragLab.Runtime
                 yield return Click(input,"dialogCancel");
 
                 // Commit really occurs; a changed captured dependency prevents publication; one failed controlled reload retains the lease.
-                Check(PrepareFixture(out fixtureError),"recovery branch starts from a fresh persisted fixture: "+fixtureError);
+                Check(PersistNativeFluidCapacityFixture(carId,out fixtureError),"recovery branch starts from a fresh persisted fixture: "+fixtureError);
                 profile=game.Profile;car=profile.cars.Find(c=>c.instanceId==carId);cashBefore=profile.cash;revisionBefore=profile.revision;commitBefore=profile.storageCommit;
                 oilBefore=car.fluids.oilLitres;coolantBefore=car.fluids.coolantLitres;
                 double pressureBefore=car.fluids.coolantPressureBar;
@@ -298,7 +299,7 @@ namespace DragLab.Runtime
                     "failed controlled recovery keeps the same owner and lease fenced without mutating the live profile");
                 Check(NativeCaption("dialogConfirm","Recover")&&NativeOperationReceiptCount(recoveryId)==1,"failed recovery remains visibly retryable and leaves the durable receipt intact");
                 Check(NativeSaveHash()==recoveryCommittedHash,"failed recovery leaves the committed isolated database/WAL bytes intact");
-                yield return Capture("typed-refill-lifecycle-recovery-failed");
+                yield return CaptureTypedRefillFixture("typed-refill-lifecycle-recovery-failed");
                 ProfileStore.ControlledRecoveryFailureInjection=oldRecoveryFailure;
                 FramePacingProbe.OverridePhase="typed-refill/lifecycle/recovery-success";
                 yield return Click(input,"dialogConfirm");
@@ -310,7 +311,7 @@ namespace DragLab.Runtime
                 yield return Click(input,"dialogCancel");
 
                 // Real pre-COMMIT SQLite worker held across the application's mobile suspension boundary.
-                Check(PrepareFixture(out fixtureError),"suspend branch starts from a fresh persisted fixture: "+fixtureError);
+                Check(PersistNativeFluidCapacityFixture(carId,out fixtureError),"suspend branch starts from a fresh persisted fixture: "+fixtureError);
                 profile=game.Profile;car=profile.cars.Find(c=>c.instanceId==carId);cashBefore=profile.cash;revisionBefore=profile.revision;commitBefore=profile.storageCommit;
                 oilBefore=car.fluids.oilLitres;coolantBefore=car.fluids.coolantLitres;
                 var shiftBefore=profile.driving.shifting;
@@ -338,7 +339,7 @@ namespace DragLab.Runtime
                     suspendQuote.Request.Identity.ResetGeneration==suspendQuote.OwnerReceipt.Generation&&ProfileStore.OwnerEpoch==suspendedEpoch,
                     "suspend retains the quote operation ID, selected slot, reset generation and selected-owner epoch");
                 Check(profile.driving.shifting==shiftBefore,"mobile suspension preserves the selected driving preference while the refill remains pending");
-                yield return Capture("typed-refill-lifecycle-suspended-worker");
+                yield return CaptureTypedRefillFixture("typed-refill-lifecycle-suspended-worker");
                 release.Set();activeGate=null;SqliteStateStore.FailureInjection=oldFailure;
                 game.SendMessage("OnApplicationPause",false);
                 FramePacingProbe.OverridePhase="typed-refill/lifecycle/mobile-resumed-owner-poll";
@@ -354,7 +355,7 @@ namespace DragLab.Runtime
                     resumedDurable[0]==profile.cash&&resumedDurable[1]==profile.revision&&resumedDurable[2]==BitConverter.DoubleToInt64Bits(car.fluids.oilLitres)&&
                     resumedDurable[3]==BitConverter.DoubleToInt64Bits(car.fluids.coolantLitres)&&resumedDurable[4]==profile.storageCommit,
                     "resumed publication matches the original displayed quote, durable result and final SQLite owner rows");
-                yield return Capture("typed-refill-lifecycle-resumed");
+                yield return CaptureTypedRefillFixture("typed-refill-lifecycle-resumed");
                 entered.Dispose();release.Dispose();exited.Dispose();activeGate=null;
                 yield return Click(input,"dialogCancel");
             }

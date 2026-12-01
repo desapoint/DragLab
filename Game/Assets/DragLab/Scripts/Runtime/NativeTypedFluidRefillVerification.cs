@@ -31,6 +31,7 @@ namespace DragLab.Runtime
 
         bool PersistNativeFluidCapacityFixture(string carId,out string error)
         {
+            using var timing=FramePacingProbe.Measure(6);
             error=null;
             var current=game.Profile;
             var car=current?.cars?.Find(c=>c.instanceId==carId);
@@ -49,6 +50,14 @@ namespace DragLab.Runtime
             if(restored==null||restored.instanceId!=loaded.selectedOwnedVehicleId||restored.fluids==null)
             {error="Persisted native refill fixture did not reload as the selected car.";return false;}
             return true;
+        }
+
+        IEnumerator CaptureTypedRefillFixture(string name)
+        {
+            string previous=FramePacingProbe.OverridePhase;
+            FramePacingProbe.OverridePhase=(previous??"typed-refill")+"/fixture-capture";
+            try{yield return Capture(name);}
+            finally{FramePacingProbe.OverridePhase=previous;}
         }
 
         IEnumerator RefreshTypedOwnedCar(WindowsKeyboardProbe input,string carId)
@@ -258,7 +267,7 @@ namespace DragLab.Runtime
             var slider=shell.Root.Q<Slider>("maintenanceQuantitySlider");var cost=shell.Root.Q<Label>("maintenanceCost");
             Check(shell.ModalOpen&&slider!=null&&cost!=null&&cost.text.Contains("Total ")&&cost.text.Contains("Cash "),
                 "oil refill dialog uses the shared quantity slider and live money preview");
-            yield return Capture("typed-refill-native-quote");
+            yield return CaptureTypedRefillFixture("typed-refill-native-quote");
             slider.value=Mathf.Min(slider.highValue,Mathf.Max(.01f,(float)((slider.highValue-slider.lowValue)*.25f)));
             yield return new WaitForSecondsRealtime(.1f);
             double coolantPressure=car.fluids.coolantPressureBar;string stalePrice=cost.text;
@@ -270,7 +279,7 @@ namespace DragLab.Runtime
                 shell.Root.Q<Label>("maintenanceError").text.Length>0&&cost.text==stalePrice,
                 "a physical read-set change rejects the shown quote without silently repricing or charging");
             Check(cost.text==stalePrice,"recovery-required stale quote keeps its original displayed amount and price for review");
-            yield return Capture("typed-refill-native-stale-quote");
+            yield return CaptureTypedRefillFixture("typed-refill-native-stale-quote");
             car.fluids.coolantPressureBar=coolantPressure;
             yield return new WaitForEndOfFrame();shell.UpdateTypedRefillDialog();
             if(game.ManualRefillNeedsRecovery)
@@ -311,7 +320,7 @@ namespace DragLab.Runtime
                     !shell.Root.Q<Button>("dialogConfirm").enabledInHierarchy,
                     "held writer keeps live resources unchanged, reports pending status, and disables duplicate confirmation over advancing frames");
                 Check(dispatches==1&&cost.text==shown,"pending UI preserves its quote and does not dispatch a second purchase");
-                yield return Capture("typed-refill-native-pending");
+                yield return CaptureTypedRefillFixture("typed-refill-native-pending");
                 yield return Click(input,"dialogConfirm");
                 Check(dispatches==1&&game.Profile.cash==cash&&car.fluids.oilLitres==oil,
                     "a second confirmation click during the delayed write is idempotently blocked");
@@ -408,7 +417,7 @@ namespace DragLab.Runtime
                 "closed-view operation publishes once after durable success");
             Check(shell.SettingsDirty&&Mathf.Abs(shell.Root.Q<FloatField>("masterVolumeValue").value-pendingVolumeDraft)<.01f,
                 "native unsaved Settings draft survives typed refill completion without being applied");
-            yield return Capture("typed-refill-native-settings-draft");
+            yield return CaptureTypedRefillFixture("typed-refill-native-settings-draft");
             Check(game.Profile.driving.shifting!=priorShift,
                 "affected refill publication preserves the preference draft/save made while the worker was pending");
             Check(game.Profile.economyReceipts.Count<=256&&game.Profile.economyReceipts.Count>0,
@@ -444,7 +453,7 @@ namespace DragLab.Runtime
                 "native coolant confirmation commits coolant and cash while leaving oil unchanged");
             Check(!shell.Root.Q<Button>("dialogConfirm").enabledInHierarchy&&TypedRefillActionCaptionVisible("dialogConfirm","Complete"),
                 "completed native refill renders its disabled Complete caption above the shared button surface");
-            yield return Capture("typed-refill-native-complete");
+            yield return CaptureTypedRefillFixture("typed-refill-native-complete");
             yield return Click(input,"dialogCancel");
             game.Profile.driving.shifting=priorShift;
             Check(ProfileStore.TrySavePreferences(game.Profile,out var restoreError),"native verification restores the isolated profile's original driving preference: "+restoreError);
