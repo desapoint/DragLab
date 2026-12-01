@@ -25,3 +25,11 @@ The fixture SQL line endings are pinned in `.gitattributes` so a Windows checkou
 An independent Python framing probe reproduced all four canonical digests. The bundled Windows SQLite 3.54.0 native probe bound and read a prepared mixed row. It verified a transient copy of the BLOB input, distinct zero-length BLOB and SQL NULL, REAL classification, leading-NUL UTF-8 and signed int64 minimum. Git confirms LF in the fixture index and working copy and the recorded DDL hash. The native probe exercises the library boundary. The new C# implementation needs a separate verified Editor run and Windows build.
 
 Independent high review approved the exact contract and line-ending pin. The reviewed Windows native scalar probe retained ten exact signed 64-bit vectors. The Android arm64 library exports the required symbols. Runtime device verification is still pending.
+
+## Managed implementation evidence
+
+The final isolated run is `reports/save-refactor/S07BLOB/diagnostic-blob-final-20261201-141319775`. Unity Editor 6000.6.4f1 and bundled SQLite 3.54.0 passed 27 BLOB checks. These include the independent canonical vectors, mutable-array ownership, strict native types, zero and exact bounds, and clearing omitted parameters on a reused statement. The existing scalar suite passed 89 checks, including its native SQLite and fluid round trips. Its historical verification file retained the same bytes.
+
+The Windows development build succeeded. The final before and after manifests cover 2,253 paths and match with SHA-256 `70D5AB6AEB9F5A44217B78801C330C3E6852D0FAD3A01F36BBCBCD5026D65F97`. The executable SHA-256 is `437691663C5FB21231524F4886E60A10B1841F13E42FBBC93EE39FBD827930CD` and its managed assembly SHA-256 is `CB55D5E35C11E011E7E5E16EB370A8B1550566FA5E73D5DBB82279EE6EE34843`.
+
+Independent high review verified the final source, terminal test and build results, manifests and artifact hashes and approved this checkpoint. Production checkout and runtime device verification remain separate checkpoints.

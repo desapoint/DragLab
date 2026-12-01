@@ -11,7 +11,8 @@ namespace DragLab.Infrastructure
     {
         Null = 0,
         Text = 1,
-        Int64 = 2
+        Int64 = 2,
+        Blob = 3
     }
 
     /// <summary>An immutable, explicitly typed value in a canonical storage row.</summary>
@@ -22,14 +23,20 @@ namespace DragLab.Infrastructure
         internal readonly TypedStateValueKind Kind;
         internal readonly string TextValue;
         internal readonly long Int64Value;
+        readonly byte[] blobValue;
 
-        TypedStateField(string name, TypedStateValueKind kind, string text, long integer)
+        TypedStateField(string name, TypedStateValueKind kind, string text, long integer, byte[] blob = null, bool takeBlobOwnership = false)
         {
             TypedStateEncoding.ValidateName(name, nameof(name));
             if (kind == TypedStateValueKind.Text)
             {
                 if (text == null) throw new ArgumentNullException(nameof(text), "Use Null(name) for SQL NULL.");
                 TypedStateEncoding.EncodeText(text, StrictUtf8);
+            }
+            if (kind == TypedStateValueKind.Blob)
+            {
+                if (blob == null) throw new ArgumentNullException(nameof(blob), "Use Null(name) for SQL NULL.");
+                blobValue = takeBlobOwnership ? blob : (byte[])blob.Clone();
             }
             Name = name;
             Kind = kind;
@@ -46,8 +53,19 @@ namespace DragLab.Infrastructure
         internal static TypedStateField Int64(string name, long value)
             => new TypedStateField(name, TypedStateValueKind.Int64, null, value);
 
+        internal static TypedStateField Blob(string name, byte[] value)
+            => new TypedStateField(name, TypedStateValueKind.Blob, null, 0, value);
+
         internal TypedStateField Copy()
-            => new TypedStateField(Name, Kind, TextValue, Int64Value);
+            => new TypedStateField(Name, Kind, TextValue, Int64Value, blobValue, true);
+
+        internal ReadOnlySpan<byte> BlobBytes => blobValue;
+
+        internal byte[] BlobCopy()
+        {
+            if (Kind != TypedStateValueKind.Blob) throw new InvalidOperationException("Typed field is not a BLOB: " + Name);
+            return (byte[])blobValue.Clone();
+        }
 
         internal object SqlValue()
         {
@@ -56,6 +74,7 @@ namespace DragLab.Infrastructure
                 case TypedStateValueKind.Null: return null;
                 case TypedStateValueKind.Text: return TextValue;
                 case TypedStateValueKind.Int64: return Int64Value;
+                case TypedStateValueKind.Blob: return BlobCopy();
                 default: throw new InvalidOperationException("Unknown typed state value kind.");
             }
         }
@@ -112,6 +131,11 @@ namespace DragLab.Infrastructure
                     ulong bits = unchecked((ulong)field.Int64Value);
                     for (int i = 0; i < 8; i++) stream.WriteByte((byte)(bits >> (8 * i)));
                     return;
+                case TypedStateValueKind.Blob:
+                    ReadOnlySpan<byte> blob = field.BlobBytes;
+                    WriteUInt32(stream, checked((uint)blob.Length));
+                    stream.Write(blob);
+                    return;
                 default:
                     throw new InvalidOperationException("Unknown typed state value kind.");
             }
@@ -123,7 +147,12 @@ namespace DragLab.Infrastructure
             if (orderedKeyFields.Length == 0) throw new ArgumentException("Composite keys require at least one field.", nameof(orderedKeyFields));
             using (var stream = new MemoryStream())
             {
-                foreach (var field in orderedKeyFields) WriteField(stream, field);
+                foreach (var field in orderedKeyFields)
+                {
+                    if (field != null && field.Kind == TypedStateValueKind.Blob)
+                        throw new ArgumentException("BLOB fields cannot be used in composite keys.", nameof(orderedKeyFields));
+                    WriteField(stream, field);
+                }
                 return ToLowerHex(stream.ToArray());
             }
         }
@@ -186,18 +215,23 @@ namespace DragLab.Infrastructure
             RecordKey = recordKey;
             fields = values.ToArray();
             var names = new HashSet<string>(StringComparer.Ordinal);
+            bool hasBlob = false;
             foreach (var field in fields)
             {
                 if (field == null) throw new ArgumentException("Fields cannot be null.", nameof(values));
                 if (!names.Add(field.Name)) throw new ArgumentException("Duplicate typed field name: " + field.Name, nameof(values));
+                if (field.Kind == TypedStateValueKind.Blob) hasBlob = true;
             }
-            canonicalBytes = TypedStateEncoding.RecordBytes(TableName, RecordKey, fields);
-            using (var sha = SHA256.Create()) hashBytes = sha.ComputeHash(canonicalBytes);
+            byte[] bytes = TypedStateEncoding.RecordBytes(TableName, RecordKey, fields);
+            using (var sha = SHA256.Create()) hashBytes = sha.ComputeHash(bytes);
+            if (!hasBlob) canonicalBytes = bytes;
         }
 
         internal TypedStateField[] Fields() => (TypedStateField[])fields.Clone();
         internal object[] SqlValues() => fields.Select(field => field.SqlValue()).ToArray();
-        internal byte[] CanonicalBytes() => (byte[])canonicalBytes.Clone();
+        internal byte[] CanonicalBytes() => canonicalBytes == null
+            ? TypedStateEncoding.RecordBytes(TableName, RecordKey, fields)
+            : (byte[])canonicalBytes.Clone();
         internal byte[] HashBytes() => (byte[])hashBytes.Clone();
         internal string HashHex() => TypedStateEncoding.ToLowerHex(hashBytes);
 
@@ -215,6 +249,13 @@ namespace DragLab.Infrastructure
             if (field == null) throw new KeyNotFoundException("Missing typed field: " + name);
             if (field.Kind != TypedStateValueKind.Text) throw new InvalidOperationException("Typed field is not text: " + name);
             return field.TextValue;
+        }
+
+        internal byte[] ReadBlob(string name)
+        {
+            var field = fields.FirstOrDefault(value => string.Equals(value.Name, name, StringComparison.Ordinal));
+            if (field == null) throw new KeyNotFoundException("Missing typed field: " + name);
+            return field.BlobCopy();
         }
     }
 }

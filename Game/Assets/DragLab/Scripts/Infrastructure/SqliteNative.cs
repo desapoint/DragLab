@@ -7,7 +7,11 @@ namespace DragLab.Infrastructure
 {
     internal sealed class SqliteNative : IDisposable
     {
+        enum StorageClass { Integer = 1, Real = 2, Text = 3, Blob = 4, Null = 5 }
+
         const string Library="draglab_sqlite3";
+        static readonly IntPtr Transient = new IntPtr(-1);
+        static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
         IntPtr handle;
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_open_v2(byte[] path,out IntPtr db,int flags,IntPtr vfs);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_close_v2(IntPtr db);
@@ -21,9 +25,14 @@ namespace DragLab.Infrastructure
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_clear_bindings(IntPtr stmt);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_bind_text(IntPtr stmt,int index,byte[] value,int length,IntPtr destroy);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_bind_int64(IntPtr stmt,int index,long value);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_bind_blob(IntPtr stmt,int index,byte[] value,int length,IntPtr destroy);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_bind_zeroblob(IntPtr stmt,int index,int length);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_bind_null(IntPtr stmt,int index);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_column_count(IntPtr stmt);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_column_type(IntPtr stmt,int index);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern long sqlite3_column_int64(IntPtr stmt,int index);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern IntPtr sqlite3_column_text(IntPtr stmt,int index);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern IntPtr sqlite3_column_blob(IntPtr stmt,int index);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_column_bytes(IntPtr stmt,int index);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern IntPtr sqlite3_backup_init(IntPtr destination,byte[] destName,IntPtr source,byte[] sourceName);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_backup_step(IntPtr backup,int pages);
@@ -43,6 +52,15 @@ namespace DragLab.Infrastructure
         public void Exec(string sql)=>Check(sqlite3_exec(handle,Utf8(sql),IntPtr.Zero,IntPtr.Zero,IntPtr.Zero));
         public Statement Prepare(string sql)=>new Statement(this,sql);
         public List<string[]> Query(string sql,params object[] values){using(var statement=Prepare(sql)){statement.Bind(values);return statement.Rows();}}
+        public List<object[]> QueryValues(string sql, int maximumBlobBytes, params object[] parameters)
+        {
+            if (maximumBlobBytes < 0) throw new ArgumentOutOfRangeException(nameof(maximumBlobBytes));
+            using (var statement = Prepare(sql))
+            {
+                statement.Bind(parameters);
+                return statement.ReadValues(maximumBlobBytes);
+            }
+        }
         public string Scalar(string sql,params object[] values){var rows=Query(sql,values);return rows.Count==0?null:rows[0][0];}
         public void Backup(string path)
         {
@@ -53,9 +71,86 @@ namespace DragLab.Infrastructure
         {
             readonly SqliteNative owner;IntPtr stmt;
             public Statement(SqliteNative owner,string sql){this.owner=owner;byte[] data=Utf8(sql);owner.Check(sqlite3_prepare_v2(owner.handle,data,data.Length-1,out stmt,IntPtr.Zero));}
-            public void Bind(params object[] values){sqlite3_reset(stmt);owner.Check(sqlite3_clear_bindings(stmt));for(int i=0;i<values.Length;i++){var value=values[i];if(value==null)owner.Check(sqlite3_bind_null(stmt,i+1));else if(value is string text){byte[] data=Utf8(text);owner.Check(sqlite3_bind_text(stmt,i+1,data,data.Length-1,new IntPtr(-1)));}else owner.Check(sqlite3_bind_int64(stmt,i+1,Convert.ToInt64(value,System.Globalization.CultureInfo.InvariantCulture)));}}
+            public void Bind(params object[] values)
+            {
+                sqlite3_reset(stmt);
+                owner.Check(sqlite3_clear_bindings(stmt));
+                for (int i = 0; i < values.Length; i++)
+                {
+                    int parameter = i + 1;
+                    switch (values[i])
+                    {
+                        case null:
+                            owner.Check(sqlite3_bind_null(stmt, parameter));
+                            break;
+                        case string text:
+                            byte[] data = Utf8(text);
+                            owner.Check(sqlite3_bind_text(stmt, parameter, data, data.Length - 1, Transient));
+                            break;
+                        case byte[] blob:
+                            owner.Check(blob.Length == 0
+                                ? sqlite3_bind_zeroblob(stmt, parameter, 0)
+                                : sqlite3_bind_blob(stmt, parameter, blob, blob.Length, Transient));
+                            break;
+                        default:
+                            owner.Check(sqlite3_bind_int64(stmt, parameter,
+                                Convert.ToInt64(values[i], System.Globalization.CultureInfo.InvariantCulture)));
+                            break;
+                    }
+                }
+            }
             public void Execute(params object[] values){Bind(values);int code=sqlite3_step(stmt);if(code!=101)owner.Check(code);}
             public List<string[]> Rows(){var rows=new List<string[]>();int code;while((code=sqlite3_step(stmt))==100){var row=new string[sqlite3_column_count(stmt)];for(int i=0;i<row.Length;i++)row[i]=String(sqlite3_column_text(stmt,i),sqlite3_column_bytes(stmt,i));rows.Add(row);}if(code!=101)owner.Check(code);return rows;}
+            public List<object[]> ReadValues(int maximumBlobBytes)
+            {
+                if (maximumBlobBytes < 0) throw new ArgumentOutOfRangeException(nameof(maximumBlobBytes));
+                var rows = new List<object[]>();
+                int code;
+                while ((code = sqlite3_step(stmt)) == 100)
+                {
+                    var row = new object[sqlite3_column_count(stmt)];
+                    for (int i = 0; i < row.Length; i++)
+                        row[i] = ReadValue(i, maximumBlobBytes);
+                    rows.Add(row);
+                }
+                if (code != 101) owner.Check(code);
+                return rows;
+            }
+
+            object ReadValue(int index, int maximumBlobBytes)
+            {
+                var type = (StorageClass)sqlite3_column_type(stmt, index);
+                switch (type)
+                {
+                    case StorageClass.Null:
+                        return null;
+                    case StorageClass.Integer:
+                        return sqlite3_column_int64(stmt, index);
+                    case StorageClass.Text:
+                    {
+                        IntPtr pointer = sqlite3_column_text(stmt, index);
+                        if (pointer == IntPtr.Zero) throw new InvalidDataException("SQLite returned a null pointer for TEXT.");
+                        var data = new byte[sqlite3_column_bytes(stmt, index)];
+                        Marshal.Copy(pointer, data, 0, data.Length);
+                        return StrictUtf8.GetString(data);
+                    }
+                    case StorageClass.Blob:
+                    {
+                        // Check the bound before requesting a pointer, which may materialize a zeroblob.
+                        int length = sqlite3_column_bytes(stmt, index);
+                        if (length < 0 || length > maximumBlobBytes)
+                            throw new InvalidDataException("SQLite BLOB length is outside the configured byte limit.");
+                        if (length == 0) return Array.Empty<byte>();
+                        IntPtr pointer = sqlite3_column_blob(stmt, index);
+                        if (pointer == IntPtr.Zero) throw new InvalidDataException("SQLite returned a null pointer for a nonempty BLOB.");
+                        var data = new byte[length];
+                        Marshal.Copy(pointer, data, 0, length);
+                        return data;
+                    }
+                    default:
+                        throw new InvalidDataException("SQLite returned an unsupported storage class: " + type + ".");
+                }
+            }
             public void Dispose(){if(stmt!=IntPtr.Zero){sqlite3_finalize(stmt);stmt=IntPtr.Zero;}}
         }
     }
