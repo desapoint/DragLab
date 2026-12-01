@@ -1,6 +1,6 @@
 # Save/state refactor execution ledger
 
-**Current checkpoint.** The [S06 Windows pilot](#s06-windows-pilot-acceptance-evidence) passed independent technical review. The [S07 schema authority proposal](S07_SCHEMA4_AUTHORITY.md) and [isolated payable baseline](S07_PAYABLE_ORACLE.md#isolated-editor-baseline-evidence) passed independent high review. The final Unity Editor baseline passed 29 vectors on frozen sources. S07 continues with the exact schema, codec and hydrate/write authority, plus the live freshness and command handoff freeze before production checkout.
+**Current checkpoint.** The [S06 Windows pilot](#s06-windows-pilot-acceptance-evidence), [S07 isolated payable baseline](S07_PAYABLE_ORACLE.md#isolated-editor-baseline-evidence) and [S07 executable DDL](S07_SCHEMA4_AUTHORITY.md#executable-ddl-checkpoint) passed independent high review. The baseline passed 29 Unity Editor vectors on frozen sources. The isolated 18-table DDL passed Python and bundled Windows SQLite checks and preserved all original rows in three in-memory copies of schema 3 fixtures. S07 continues with the exact row codecs and hydrate/write authority, plus the live freshness and command handoff freeze before production checkout.
 
 ## Cart query caller activation
 

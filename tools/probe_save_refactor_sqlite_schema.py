@@ -1,4 +1,4 @@
-"""Validate documented S05p or actual migration003 DDL in SQLite :memory: only.
+"""Validate the S05p, migration003, or S07 checkout DDL in SQLite :memory: only.
 
 This is a proposal syntax/index/constraint probe, not a production migration,
 managed-wrapper test, transaction implementation or performance benchmark.
@@ -11,12 +11,35 @@ from pathlib import Path
 import re
 
 
+def probe_checkout(sql, root, version):
+    migrations = root / "Game/Assets/DragLab/Resources/Persistence/Migrations"
+    ddl_path = root / "tools/fixtures/save-refactor-s07/004-checkout-authority.sql"
+    sql("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
+    for name in ("001-records", "002-ownership", "003-typed-economy-fluids-integrity"):
+        sql((migrations / (name + ".sql.txt")).read_text(encoding="utf-8-sig"))
+    ddl = ddl_path.read_text(encoding="utf-8-sig")
+    sql("BEGIN IMMEDIATE;\n" + ddl + "\nCOMMIT;")
+    tables = sql("PRAGMA table_list")
+    assert sum(row[4:6] == ("1", "1") for row in tables if row[0] == "main") == 18
+    sql("INSERT INTO parts_commerce_epoch VALUES(1,2,42,3,5,9)")
+    sql("INSERT INTO parts_commerce_epoch VALUES(2,2,42,3,5,9)", rejected=True)
+    sql("INSERT INTO parts_cart_hold VALUES(1,'fixture-car',1,0,9,0)")
+    sql("INSERT INTO parts_cart_lines VALUES(1,0,5,1,0,0,NULL,NULL,NULL,NULL,777,NULL)")
+    sql("INSERT INTO parts_cart_lines VALUES(1,1,5,100,0,0,NULL,NULL,NULL,NULL,777,NULL)", rejected=True)
+    assert sql("PRAGMA foreign_key_check") == []
+    print(f"PASS bundled Windows SQLite {version}: exact 001 through 004 DDL and sampled checkout constraints")
+
+
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--asset", action="store_true", help="Probe the actual new migration003 asset, still only in :memory:")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--asset", action="store_true", help="Probe migration003 in memory.")
+    source.add_argument("--checkout-draft", action="store_true", help="Probe the 004 checkout draft in memory.")
     options = parser.parse_args()
-    if options.asset:
+    if options.checkout_draft:
+        ddl = None
+    elif options.asset:
         ddl = (root / "Game/Assets/DragLab/Resources/Persistence/Migrations/003-typed-economy-fluids-integrity.sql.txt").read_text(encoding="utf-8-sig")
     else:
         proposal = (root / "docs/save-refactor/S05P_TYPED_STORAGE_PROPOSAL.md").read_text(encoding="utf-8-sig")
@@ -60,6 +83,9 @@ def main() -> None:
         return rows
 
     try:
+        if options.checkout_draft:
+            probe_checkout(sql, root, version().decode("utf-8"))
+            return
         sql("PRAGMA foreign_keys=ON; CREATE TABLE owners(id TEXT PRIMARY KEY, kind TEXT NOT NULL, definition_id TEXT NOT NULL) WITHOUT ROWID;")
         sql(ddl)
         expected = {"owners", "profile_economy", "fluid_states", "economy_receipts", "economy_receipt_items", "operation_receipts", "fluid_refill_results", "record_integrity"}
