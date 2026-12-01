@@ -982,6 +982,8 @@ namespace DragLab.Runtime
             PartActionLastRejectedReasonForChecks=reason;
 #endif
             if(acceptedPartFacts!=null)InvalidateAcceptedPartData(reason);else{partActionsEnabled=false;SetPartCardsEnabled(false);ShowPartsPending("Parts changed. Updating…");}
+            // Keep invalidation immediate and leave recovery preparation to the next frame.
+            partPreparationFrame=Time.frameCount;
         }
         void RenderLegacyPartGrid()
         {
