@@ -48,6 +48,8 @@ The schema 3 document's root `references` record also contains the actual `Seria
 
 Read-only inspection of the named S06 schema 3 fixtures for 1 car/0 spares, 5 cars/24 spares and 20 cars/96 spares found 6,642 positive entries reachable from retained cold rows in each save. The converted-only counts were 160, 744 and 2,239 respectively, with no shared positive entries in those fixtures. Each registry has a null sentinel. Checking the exact typed rows, restored cold references and last-bit member values is required for migration and legacy-writer coexistence.
 
+The composed projection backfills the 16 profile families from a validated schema 3 model. It consumes the typed families together on restore, validates physical ownership before assigning converted fields, and applies car and engine placement before the existing economy and fluid overlay. It preserves historical hold identity, installed headers and the cold engine and dealership offer collections. Backfill assigns dense ordinals. Restoring sparse owned-part, loose-unit and dealer ordinals preserves logical order. The later write bridge must retain the stored keys of rows that survive an update.
+
 ## Direct writer
 
 The checkout planner supplies the accepted live facts, expected durable facts and prepared result effects separately. In particular, edited existing holds and released used listings can differ in owner memory since the last successful save. A pairing of known durable values at that commit with the confirmed live values is required. Pin that pairing and the exact allowed difference in the payable contract before activation.

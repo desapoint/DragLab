@@ -51,6 +51,8 @@ namespace DragLab.Infrastructure
             });
         }
 
+        internal static string ParentId(TypedStateRecord row) => new SqlitePhysicalPartRow(row, Table, Columns).Text(1, true);
+
         internal static EngineElement Restore(TypedStateRecord row, out string partId, out long? memberOrder)
         {
             var data = new SqlitePhysicalPartRow(row, Table, Columns);
