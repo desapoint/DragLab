@@ -1,9 +1,10 @@
 using System;
+using System.Globalization;
 using System.IO;
 
 namespace DragLab.Infrastructure
 {
-    /// <summary>Strict positional reads for physical part and ownership rows.</summary>
+    /// <summary>Strict positional reads for the typed checkout rows.</summary>
     internal readonly struct SqlitePhysicalPartRow
     {
         readonly TypedStateField[] fields;
@@ -12,28 +13,62 @@ namespace DragLab.Infrastructure
             : this(row, table, false, columns) { }
 
         internal SqlitePhysicalPartRow(TypedStateRecord row, string table, bool keyIncludesSlot, params string[] columns)
+            : this(row, table, keyIncludesSlot, 0, columns) { }
+
+        internal static SqlitePhysicalPartRow IntegerKey(TypedStateRecord row, string table, int keyCount, params string[] columns)
+        {
+            if (keyCount < 1 || keyCount > columns.Length) throw new ArgumentOutOfRangeException(nameof(keyCount));
+            return new SqlitePhysicalPartRow(row, table, false, keyCount, columns);
+        }
+
+        SqlitePhysicalPartRow(TypedStateRecord row, string table, bool keyIncludesSlot, int integerKeyCount, string[] columns)
         {
             if (row == null) throw new ArgumentNullException(nameof(row));
             if (!string.Equals(row.TableName, table, StringComparison.Ordinal))
-                throw new InvalidDataException("Unexpected physical part table.");
+                throw new InvalidDataException("Unexpected typed checkout table.");
             fields = row.Fields();
             if (fields.Length != columns.Length)
                 throw new InvalidDataException("Unexpected field count in " + table + ".");
             for (int i = 0; i < fields.Length; i++)
                 if (!string.Equals(fields[i].Name, columns[i], StringComparison.Ordinal))
                     throw new InvalidDataException("Unexpected field order in " + table + ".");
-            string id = Text(0);
-            if (string.IsNullOrEmpty(id))
-                throw new InvalidDataException("Missing physical part row identity.");
-            string key = id;
-            if (keyIncludesSlot)
+            string key;
+            if (integerKeyCount != 0)
             {
-                if (string.IsNullOrEmpty(Text(1)))
-                    throw new InvalidDataException("Missing physical part row slot.");
-                key = TypedStateEncoding.CompositeKey(fields[0], fields[1]);
+                var keyFields = new TypedStateField[integerKeyCount];
+                for (int i = 0; i < keyFields.Length; i++)
+                {
+                    if (fields[i].Kind != TypedStateValueKind.Int64) throw InvalidType(i, "INTEGER");
+                    keyFields[i] = fields[i];
+                }
+                key = MakeIntegerKey(keyFields);
+            }
+            else
+            {
+                key = Text(0);
+                if (string.IsNullOrEmpty(key))
+                    throw new InvalidDataException("Missing physical part row identity.");
+                if (keyIncludesSlot)
+                {
+                    if (string.IsNullOrEmpty(Text(1)))
+                        throw new InvalidDataException("Missing physical part row slot.");
+                    key = TypedStateEncoding.CompositeKey(fields[0], fields[1]);
+                }
             }
             if (!string.Equals(key, row.RecordKey, StringComparison.Ordinal))
-                throw new InvalidDataException("Physical part row key does not match its identity.");
+                throw new InvalidDataException("Typed checkout row key does not match its fields.");
+        }
+
+        internal static string MakeIntegerKey(params TypedStateField[] keyFields)
+        {
+            if (keyFields == null) throw new ArgumentNullException(nameof(keyFields));
+            if (keyFields.Length == 0) throw new ArgumentException("An INTEGER row key needs at least one field.", nameof(keyFields));
+            foreach (var field in keyFields)
+                if (field == null || field.Kind != TypedStateValueKind.Int64)
+                    throw new ArgumentException("Every INTEGER key field must have INTEGER storage.", nameof(keyFields));
+            return keyFields.Length == 1
+                ? keyFields[0].Int64Value.ToString(CultureInfo.InvariantCulture)
+                : TypedStateEncoding.CompositeKey(keyFields);
         }
 
         internal string Text(int index, bool nullable = false)
@@ -60,7 +95,7 @@ namespace DragLab.Infrastructure
         {
             long value = Long(index);
             if (value < int.MinValue || value > int.MaxValue)
-                throw new InvalidDataException("Physical part INTEGER is outside signed 32-bit range: " + fields[index].Name);
+                throw new InvalidDataException("Typed checkout INTEGER is outside signed 32-bit range: " + fields[index].Name);
             return (int)value;
         }
 
@@ -68,7 +103,7 @@ namespace DragLab.Infrastructure
         {
             long tag = Long(index);
             if (tag != 0 && tag != 1)
-                throw new InvalidDataException("Invalid physical part flag: " + fields[index].Name);
+                throw new InvalidDataException("Invalid typed checkout flag: " + fields[index].Name);
             return tag == 1;
         }
 
@@ -76,7 +111,7 @@ namespace DragLab.Infrastructure
         internal double Double(int index) => BitConverter.Int64BitsToDouble(Long(index));
 
         InvalidDataException InvalidType(int index, string type)
-            => new InvalidDataException("Expected " + type + " in physical part field " + fields[index].Name + ".");
+            => new InvalidDataException("Expected " + type + " in typed checkout field " + fields[index].Name + ".");
 
         internal static TypedStateField TextField(string name, string value)
             => value == null ? TypedStateField.Null(name) : TypedStateField.Text(name, value);
