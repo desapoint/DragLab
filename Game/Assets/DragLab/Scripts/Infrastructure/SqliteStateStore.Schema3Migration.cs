@@ -111,7 +111,7 @@ namespace DragLab.Infrastructure
             {
                 try
                 {
-                    if (IsSelfContainedSchema3Backup(backup))
+                    if (IsSelfContainedBackup(backup))
                     {
                         using (var prior = new SqliteNative(backup, true))
                         {
@@ -151,7 +151,7 @@ namespace DragLab.Infrastructure
             }
         }
 
-        static bool IsSelfContainedSchema3Backup(string path)
+        static bool IsSelfContainedBackup(string path)
         {
             // The writer publishes only DELETE-mode backups. Opening a suspect WAL
             // recovery set for verification can rebuild SHM before we archive it.

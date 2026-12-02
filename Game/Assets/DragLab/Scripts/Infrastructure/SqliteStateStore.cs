@@ -25,7 +25,7 @@ namespace DragLab.Infrastructure
             internal void Elapsed(string name,long start)
                 =>Value(name,(Stamp()-start)*1000.0/System.Diagnostics.Stopwatch.Frequency);
         }
-        internal sealed class Snapshot {public List<StateRows.Row> rows;public List<string[]> owners,components,slots;public SqliteTypedProfileData typedData;public long revision,expectedCommit,committed;public string build,content,physics,saveVersion;public SaveTrace trace;internal SqliteStateOwnerReceipt OwnerReceipt;}
+        internal sealed class Snapshot {public List<StateRows.Row> rows;public List<string[]> owners,components,slots;public SqliteTypedProfileData typedData;public long revision,expectedCommit,committed;public string build,content,physics,saveVersion;public SaveTrace trace;internal SqliteStateOwnerReceipt OwnerReceipt;internal TypedStateRecord[] Schema4Rows;}
         static readonly object gate=new object();
         static Migration[] migrations;
         static string cachedPath;static long cachedCommit=-1;static Dictionary<string,StateRows.Row> cachedRows;
@@ -494,11 +494,12 @@ namespace DragLab.Infrastructure
             string sql="INSERT INTO "+row.TableName+"("+names+") VALUES("+placeholders+") ON CONFLICT("+conflict+") DO UPDATE SET "+updates;
             using(var statement=db.Prepare(sql))statement.Execute(row.SqlValues());
         }
-        static TypedStateRecord[] SyncTypedProfileState(SqliteNative db,SqliteTypedProfileData source)
+        static TypedStateRecord[] SyncTypedProfileState(SqliteNative db,SqliteTypedProfileData source,bool preserveReceiptOrder=false)
         {
             var tables=new HashSet<string>(new[]{"profile_economy","fluid_states","economy_receipts","economy_receipt_items"},StringComparer.Ordinal);
             var old=ReadAllTypedRecords(db).Where(row=>tables.Contains(row.TableName)).ToArray();
             var next=source.StateRecords();
+            if(preserveReceiptOrder)PreserveSchema4EconomyOrder(old,next);
             var after=next.ToDictionary(row=>row.TableName+"\n"+row.RecordKey,StringComparer.Ordinal);
             foreach(var row in old.Where(row=>!after.ContainsKey(row.TableName+"\n"+row.RecordKey))
                 .OrderBy(row=>row.TableName=="economy_receipt_items"?0:row.TableName=="fluid_states"?1:2))DeleteTypedRecord(db,row);
@@ -810,8 +811,11 @@ namespace DragLab.Infrastructure
         }
         internal static void WriteLegacy(string path,Snapshot snapshot,bool reset=false)=>Write(path,snapshot,reset);
         internal static void Write(string path,Snapshot snapshot,bool reset=false)
+            =>WriteProfile(path,snapshot,reset,false);
+        static void WriteProfile(string path,Snapshot snapshot,bool reset,bool schema4)
         {
             if(snapshot==null)throw new ArgumentNullException(nameof(snapshot));
+            if(schema4!=(snapshot.Schema4Rows!=null))throw new InvalidOperationException("Save capture does not match the writer schema.");
             snapshot.OwnerReceipt=null;
             snapshot.committed=0;
             long gateStart=Stamp();
@@ -825,20 +829,42 @@ namespace DragLab.Infrastructure
                 if(snapshot.trace!=null)
                     snapshot.trace.Value("market chunk records",snapshot.rows.Count(row=>StateRows.MarketChunkPath(row.path)));
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
-                using(var db=Open(path))
+                using(var db=schema4?OpenSchema4LegacyWriter(path):Open(path))
                 {
                     SaveMeasured(snapshot,"open + schema checks",ref timing);
                     db.Exec("BEGIN IMMEDIATE");
-                    long oldCommit=long.Parse(Meta(db,"commit_id")??"0",CultureInfo.InvariantCulture);
+                    if(schema4)
+                    {
+                        VerifySchema4Identity(db);
+                        RequireSupportedSchema4History(db);
+                    }
+                    else if(db.Scalar("PRAGMA user_version")!=SchemaVersion.ToString(CultureInfo.InvariantCulture))
+                        throw new NotSupportedException("Save schema changed before acquiring the writer lock.");
+                    bool populated=schema4&&db.Scalar("SELECT 1 FROM profile_economy LIMIT 1")!=null;
+                    if(schema4)
+                    {
+                        string contract=MechanicsOwnership.SaveVersion.ToString(CultureInfo.InvariantCulture);
+                        if(snapshot.saveVersion!=contract||populated&&Meta(db,"profile_contract")!=contract)
+                            throw new NotSupportedException("Schema 4 logical save contract is unsupported.");
+                    }
+                    long oldCommit=schema4?VerifyMigrationClock(db,"commit_id",populated):long.Parse(Meta(db,"commit_id")??"0",CultureInfo.InvariantCulture);
                     if(oldCommit<0)throw new InvalidDataException("Saved commit fence is negative.");
                     long nextCommit=checked(oldCommit+1);
-                    if(snapshot.expectedCommit!=oldCommit||cachedPath==path&&cachedCommit>=0&&cachedCommit!=oldCommit)
+                    if(snapshot.expectedCommit!=oldCommit||!schema4&&cachedPath==path&&cachedCommit>=0&&cachedCommit!=oldCommit)
                         throw new InvalidOperationException("Save changed in another writer; reload before saving.");
-                    long savedRevision=long.Parse(Meta(db,"ledger_revision")??"-1",CultureInfo.InvariantCulture);
+                    long savedRevision=schema4&&populated?VerifyMigrationClock(db,"ledger_revision",true):long.Parse(Meta(db,"ledger_revision")??"-1",CultureInfo.InvariantCulture);
                     if(snapshot.revision<savedRevision)throw new InvalidOperationException("Stale ledger revision cannot overwrite a newer save.");
-                    var before=cachedPath==path&&cachedRows!=null?cachedRows:Rows(db);
+                    var before=!schema4&&cachedPath==path&&cachedRows!=null?cachedRows:Rows(db);
                     var after=snapshot.rows.ToDictionary(r=>r.Id,StringComparer.Ordinal);
-                    long generation=long.Parse(Meta(db,"reset_generation")??"0",CultureInfo.InvariantCulture);
+                    long generation=schema4?VerifyMigrationClock(db,"reset_generation",populated):long.Parse(Meta(db,"reset_generation")??"0",CultureInfo.InvariantCulture);
+                    var priorCheckout=schema4?Schema4CheckoutTables.Read(db):null;
+                    var storedIntegrity=schema4?VerifySchema4LegacyIntegrity(db,before,priorCheckout,oldCommit,generation,savedRevision):null;
+                    var desiredCheckout=schema4?Schema4CheckoutOrder.Preserve(priorCheckout,snapshot.Schema4Rows):null;
+                    if(schema4)
+                    {
+                        ResolveResetIntent(path,generation,oldCommit);
+                        if(generation<ResetFloor(path))throw new NotSupportedException("Save database predates the committed reset.");
+                    }
                     SaveMeasured(snapshot,"delta index",ref timing);
                     snapshot.trace?.Value("previous state records",before.Count);
                     if(reset)
@@ -876,24 +902,36 @@ namespace DragLab.Infrastructure
                         snapshot.trace?.Value("removed state records",removed);
                         snapshot.trace?.Value("unchanged state records",unchanged);
                         snapshot.trace?.Value("changed market chunk records",marketChanged);
+                        if(schema4)Schema4CheckoutTables.Reconcile(db,priorCheckout,desiredCheckout);
                         Sync(db,"owners",new[]{"id","kind","definition_id"},snapshot.owners,1);
                         Sync(db,"components",new[]{"id","definition_id","owner_id","location"},snapshot.components,1);
-                        Sync(db,"installed_slots",new[]{"owner_id","slot","part_id"},snapshot.slots,2);
+                        Sync(db,"installed_slots",new[]{"owner_id","slot","part_id"},snapshot.slots,2,schema4);
                         if(snapshot.typedData.Economy.Revision!=snapshot.revision)
                             throw new InvalidOperationException("Typed economy and legacy transaction revision disagree.");
                         if(snapshot.revision<0||!long.TryParse(snapshot.content,NumberStyles.Integer,CultureInfo.InvariantCulture,out long contentRevision)||
                             contentRevision<0||string.IsNullOrEmpty(snapshot.physics))
                             throw new InvalidDataException("Legacy save is missing valid durable owner metadata.");
                         if(reset)db.Exec("DELETE FROM operation_receipts");
-                        var typedRows=SyncTypedProfileState(db,snapshot.typedData);
+                        var typedRows=SyncTypedProfileState(db,snapshot.typedData,schema4&&!reset);
                         SaveMeasured(snapshot,"ownership delta SQL",ref timing);
                         // Preserve the pre-existing aggregate measurement label
                         // for SQLite domain verifier and historical comparisons.
                         if(Measurement!=null)Measurement("row and ownership delta SQL",
                             (Stamp()-rowAndOwnershipStart)*1000.0/System.Diagnostics.Stopwatch.Frequency);
-                        RebuildIntegrity(db,snapshot.rows,typedRows);
                         SetMeta(db,"digest_algorithm","xor-sha256-records-v2");
-                        SetMeta(db,"records_digest",AggregateV2(snapshot.rows,typedRows));
+                        if(schema4)
+                        {
+                            if(db.Query("PRAGMA foreign_key_check").Count!=0)
+                                throw new InvalidDataException("Schema 4 save has invalid ownership references.");
+                            var persistedCheckout=Schema4CheckoutTables.Read(db);
+                            VerifyCheckoutHashes(desiredCheckout,persistedCheckout);
+                            SetMeta(db,"records_digest",SyncSchema4LegacyIntegrity(db,storedIntegrity,snapshot.rows,typedRows.Concat(persistedCheckout)));
+                        }
+                        else
+                        {
+                            RebuildIntegrity(db,snapshot.rows,typedRows);
+                            SetMeta(db,"records_digest",AggregateV2(snapshot.rows,typedRows));
+                        }
                         SaveMeasured(snapshot,"integrity digest",ref timing);
                         SetMeta(db,"commit_id",nextCommit.ToString(CultureInfo.InvariantCulture));
                         SetMeta(db,"ledger_revision",snapshot.revision.ToString(CultureInfo.InvariantCulture));
@@ -909,6 +947,8 @@ namespace DragLab.Infrastructure
                         db.Exec("DELETE FROM pending_checkpoints");
                         long preCommit=Stamp();
                         FailureInjection?.Invoke("before-commit");
+                        if(schema4&&generation<ResetFloor(path))
+                            throw new NotSupportedException("Schema 4 save would cross a newer reset floor.");
                         snapshot.trace?.Elapsed("precommit injection wait",preCommit);
                         timing=Stamp();
                         db.Exec("COMMIT");
@@ -919,21 +959,33 @@ namespace DragLab.Infrastructure
                     }
                     catch
                     {
-                        db.Exec("ROLLBACK");
-                        if(reset&&File.Exists(path+".reset-intent"))File.Delete(path+".reset-intent");
+                        if(schema4)RollbackSchema4LegacyWrite(db,path,reset,generation,oldCommit);
+                        else
+                        {
+                            db.Exec("ROLLBACK");
+                            if(reset&&File.Exists(path+".reset-intent"))File.Delete(path+".reset-intent");
+                        }
                         throw;
                     }
                     if(reset)
                     {
-                        try{AtomicText(path+".reset-generation",generation.ToString(CultureInfo.InvariantCulture));File.Delete(path+".reset-intent");}
+                        try
+                        {
+                            if(schema4)FinalizeSchema4Reset(db,path,generation,nextCommit);
+                            else{AtomicText(path+".reset-generation",generation.ToString(CultureInfo.InvariantCulture));File.Delete(path+".reset-intent");}
+                        }
                         catch(Exception e){backupWarning="Reset is committed; recovery intent retained: "+e.Message;}
                     }
                     InvalidateRowsAfterTypedCommit(path,nextCommit);
                     snapshot.committed=cachedCommit;LastChangedRows=changed;
                     try
                     {
-                        if(oldCommit==0||reset)db.Backup(path+".bak");
-                        else ScheduleBackup(path);
+                        if(oldCommit==0||reset)
+                        {
+                            if(schema4)CreateSchema4RecoveryCopy(path,db);
+                            else db.Backup(path+".bak");
+                        }
+                        else ScheduleBackup(path,schema4?4:SchemaVersion);
                     }
                     catch(Exception e){backupWarning="Save is committed; recovery copy scheduling failed: "+e.Message;}
                     try{SaveMeasured(snapshot,"backup scheduling",ref timing);}
@@ -941,17 +993,51 @@ namespace DragLab.Infrastructure
                 }
             }
         }
-        static void Sync(SqliteNative db,string table,string[] columns,List<string[]> values,int keyCount)
+        static void Sync(SqliteNative db,string table,string[] columns,List<string[]> values,int keyCount,bool releaseChangedKeys=false)
         {
             string Key(string[] r)=>string.Join("\n",r.Take(keyCount));var old=db.Query("SELECT "+string.Join(",",columns)+" FROM "+table).ToDictionary(Key,StringComparer.Ordinal);var next=values.ToDictionary(Key,StringComparer.Ordinal);
-            using(var delete=db.Prepare("DELETE FROM "+table+" WHERE "+string.Join(" AND ",columns.Take(keyCount).Select(c=>c+"=?"))))foreach(var row in old.Where(p=>!next.ContainsKey(p.Key)))delete.Execute(row.Value.Take(keyCount).Cast<object>().ToArray());
+            using(var delete=db.Prepare("DELETE FROM "+table+" WHERE "+string.Join(" AND ",columns.Take(keyCount).Select(c=>c+"=?"))))foreach(var row in old.Where(p=>!next.TryGetValue(p.Key,out var replacement)||releaseChangedKeys&&!p.Value.SequenceEqual(replacement)))delete.Execute(row.Value.Take(keyCount).Cast<object>().ToArray());
             using(var upsert=db.Prepare("INSERT INTO "+table+"("+string.Join(",",columns)+") VALUES("+string.Join(",",columns.Select(c=>"?"))+") ON CONFLICT("+string.Join(",",columns.Take(keyCount))+") DO UPDATE SET "+string.Join(",",columns.Skip(keyCount).Select(c=>c+"=excluded."+c))))foreach(var row in values)if(!old.TryGetValue(Key(row),out var prior)||!row.SequenceEqual(prior))upsert.Execute(row.Cast<object>().ToArray());
         }
         static readonly object backupGate=new object();
-        static System.Threading.Tasks.Task backupWorker;static string pendingBackup;
+        static System.Threading.Tasks.Task backupWorker;static string pendingBackup;static int pendingBackupSchema;
         static volatile string backupWarning;internal static string BackupWarning=>backupWarning;
-        static void ScheduleBackup(string path){lock(backupGate){pendingBackup=path;if(backupWorker==null||backupWorker.IsCompleted)backupWorker=System.Threading.Tasks.Task.Run((Action)BackupLoop);}}
-        static void BackupLoop(){while(true){string path;lock(backupGate){path=pendingBackup;pendingBackup=null;if(path==null){backupWorker=null;return;}}try{string temp=path+".backup-next";if(File.Exists(temp))File.Delete(temp);using(var source=new SqliteNative(path,true)){if(source.Scalar("PRAGMA user_version")!=SchemaVersion.ToString(CultureInfo.InvariantCulture))continue;source.Backup(temp);}using(var result=new SqliteNative(temp,true)){if(result.Scalar("PRAGMA user_version")!=SchemaVersion.ToString(CultureInfo.InvariantCulture)||long.Parse(Meta(result,"reset_generation")??"0",CultureInfo.InvariantCulture)<ResetFloor(path))continue;}if(File.Exists(path+".bak"))File.Replace(temp,path+".bak",null);else File.Move(temp,path+".bak");backupWarning=null;}catch(Exception error){backupWarning="Recovery copy refresh failed; durable primary is retained: "+error.Message;}}}
+        static void ScheduleBackup(string path,int schema=SchemaVersion){lock(backupGate){pendingBackup=path;pendingBackupSchema=schema;if(backupWorker==null||backupWorker.IsCompleted)backupWorker=System.Threading.Tasks.Task.Run((Action)BackupLoop);}}
+        static void BackupLoop()
+        {
+            while(true)
+            {
+                string path;
+                int schema;
+                lock(backupGate)
+                {
+                    path=pendingBackup;
+                    schema=pendingBackupSchema;
+                    pendingBackup=null;
+                    if(path==null){backupWorker=null;return;}
+                }
+                try
+                {
+                    if(schema==4)
+                    {
+                        using(var source=new SqliteNative(path,true))CreateSchema4RecoveryCopy(path,source);
+                        continue;
+                    }
+                    string version=schema.ToString(CultureInfo.InvariantCulture), temp=path+".backup-next";
+                    if(File.Exists(temp))File.Delete(temp);
+                    using(var source=new SqliteNative(path,true))
+                    {
+                        if(source.Scalar("PRAGMA user_version")!=version)continue;
+                        source.Backup(temp);
+                    }
+                    using(var result=new SqliteNative(temp,true))
+                        if(result.Scalar("PRAGMA user_version")!=version||long.Parse(Meta(result,"reset_generation")??"0",CultureInfo.InvariantCulture)<ResetFloor(path))continue;
+                    if(File.Exists(path+".bak"))File.Replace(temp,path+".bak",null);else File.Move(temp,path+".bak");
+                    backupWarning=null;
+                }
+                catch(Exception error){backupWarning="Recovery copy refresh failed; durable primary is retained: "+error.Message;}
+            }
+        }
         internal static void DrainBackups(){System.Threading.Tasks.Task worker;lock(backupGate)worker=backupWorker;worker?.GetAwaiter().GetResult();}
         internal static void WriteCheckpoint(string path,string run,string json){lock(gate){using(var db=Open(path,false)){db.Exec("BEGIN IMMEDIATE");try{using(var s=db.Prepare("INSERT INTO pending_checkpoints(run_id,payload) VALUES(?,?) ON CONFLICT(run_id) DO UPDATE SET payload=excluded.payload"))s.Execute(run,json);db.Exec("COMMIT");}catch{db.Exec("ROLLBACK");throw;}}}}
         internal static string[] Checkpoints(string path){lock(gate){if(!File.Exists(path))return Array.Empty<string>();using(var db=Open(path,false))return db.Query("SELECT payload FROM pending_checkpoints ORDER BY run_id").Select(r=>r[0]).ToArray();}}

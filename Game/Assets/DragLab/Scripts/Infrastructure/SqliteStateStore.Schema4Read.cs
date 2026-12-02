@@ -47,13 +47,7 @@ namespace DragLab.Infrastructure
             if (catalog == null) throw new ArgumentNullException(nameof(catalog));
             if (!db.IsInTransaction) throw new InvalidOperationException("Schema 4 reads require a caller-owned transaction.");
             VerifySchema4Identity(db);
-            // Checkout command receipt shapes are not yet authorized by the writer contract.
-            // Do not guess bounds or reinterpret opaque result bodies during reopen.
-            foreach (string table in new[] { "cart_checkout_intents", "cart_checkout_results" })
-                if (db.Scalar("SELECT COUNT(*) FROM " + table) != "0")
-                    throw new NotSupportedException("Schema 4 checkout receipts cannot be reopened until their bounded read contract is implemented.");
-            if (db.Scalar("SELECT COUNT(*) FROM operation_receipts WHERE command_kind=?", TypedCheckoutReceiptRecords.CommandKind) != "0")
-                throw new NotSupportedException("CartCheckout operation receipts cannot be reopened until their bounded read contract is implemented.");
+            RequireSupportedSchema4History(db);
 
             TypedStateRecord[] checkoutRows = Schema4CheckoutTables.Read(db);
             var coldRows = Rows(db);
@@ -105,6 +99,16 @@ namespace DragLab.Infrastructure
             if (history[3][0] != "4" || history[3][1] != Schema4MigrationName || history[3][2] != Schema4MigrationChecksum)
                 throw new NotSupportedException("Schema 4 checkout-authority migration history does not match this build.");
             RequireTriggerFreeMigrationSchema(db);
+        }
+
+        static void RequireSupportedSchema4History(SqliteNative db)
+        {
+            // The complete checkout contract will supply bounds for the opaque receipts.
+            foreach (string table in new[] { "cart_checkout_intents", "cart_checkout_results" })
+                if (db.Scalar("SELECT 1 FROM " + table + " LIMIT 1") != null)
+                    throw new NotSupportedException("Schema 4 checkout receipts require their bounded read contract.");
+            if (db.Scalar("SELECT 1 FROM operation_receipts WHERE command_kind=? LIMIT 1", TypedCheckoutReceiptRecords.CommandKind) != null)
+                throw new NotSupportedException("CartCheckout operation receipts require their bounded read contract.");
         }
     }
 }

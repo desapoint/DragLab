@@ -1,0 +1,233 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using DragLab.Domain;
+
+namespace DragLab.Infrastructure
+{
+    internal static partial class SqliteStateStore
+    {
+        // Only unconverted commands use this bridge. Capture completes on the
+        // owner thread. The database worker sees owned values and cold rows only.
+        internal static Snapshot CaptureSchema4Legacy(PlayerProfile profile, string build, SaveTrace trace = null)
+        {
+            if (profile == null) throw new ArgumentNullException(nameof(profile));
+            Prepare();
+            var snapshot = LegacyCaptureManaged(profile, build, trace);
+            snapshot.Schema4Rows = Schema4CheckoutProfile.Capture(profile);
+            snapshot.rows = Schema4ColdProjection.Strip(snapshot.rows);
+            return snapshot;
+        }
+
+        internal static void WriteSchema4Legacy(string path, Snapshot snapshot, bool reset = false)
+            => WriteProfile(path, snapshot, reset, true);
+
+        static SqliteNative OpenSchema4LegacyWriter(string path)
+        {
+            if (migrations == null) throw new InvalidOperationException("Prepare schema 4 save capture on its owner thread.");
+            if (!File.Exists(path)) throw new FileNotFoundException("Schema 4 save database is missing.", path);
+            return new SqliteNative(path);
+        }
+
+        static void CreateSchema4RecoveryCopy(string path, SqliteNative source)
+        {
+            if (source.Scalar("PRAGMA user_version") != "4") return;
+            string temporary = path + ".backup-next-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                source.Backup(temporary);
+                long generation, commit;
+                using (var copy = new SqliteNative(temporary))
+                {
+                    if (copy.Scalar("PRAGMA journal_mode=DELETE") != "delete")
+                        throw new IOException("Schema 4 recovery copy is not self-contained.");
+                    copy.Exec("BEGIN");
+                    VerifySchema4Identity(copy);
+                    RequireSupportedSchema4History(copy);
+                    generation = VerifyMigrationClock(copy, "reset_generation", true);
+                    commit = VerifyMigrationClock(copy, "commit_id", true);
+                    long revision = VerifyMigrationClock(copy, "ledger_revision", true);
+                    if (copy.Scalar("PRAGMA quick_check") != "ok" || copy.Query("PRAGMA foreign_key_check").Count != 0)
+                        throw new InvalidDataException("Schema 4 recovery copy has invalid structure or ownership references.");
+                    VerifySchema4LegacyIntegrity(copy, Rows(copy), Schema4CheckoutTables.Read(copy), commit, generation, revision);
+                    copy.Exec("COMMIT");
+                }
+                lock (gate)
+                {
+                    // Ordinary backup work can finish after a newer reset. Only
+                    // publish a copy from the current generation for this path.
+                    using (var current = new SqliteNative(path))
+                    {
+                        current.Exec("BEGIN IMMEDIATE");
+                        if (current.Scalar("PRAGMA user_version") != "4" ||
+                            generation != VerifyMigrationClock(current, "reset_generation", true) ||
+                            generation < ResetFloor(path))
+                            return;
+                        string recovery = path + ".bak";
+                        if (File.Exists(recovery) && IsSelfContainedBackup(recovery))
+                        {
+                            if (RecoveryCopyIsNewer(recovery, generation, commit)) return;
+                            File.Replace(temporary, recovery, null);
+                        }
+                        else
+                            PublishOriginalVersionBackup(recovery, temporary);
+                        current.Exec("COMMIT");
+                    }
+                    backupWarning = null;
+                }
+            }
+            finally
+            {
+                if (File.Exists(temporary)) File.Delete(temporary);
+            }
+        }
+
+        static bool RecoveryCopyIsNewer(string path, long generation, long commit)
+        {
+            try
+            {
+                using (var db = new SqliteNative(path, true))
+                    return db.Scalar("PRAGMA user_version") == "4" &&
+                        VerifyMigrationClock(db, "reset_generation", true) == generation &&
+                        VerifyMigrationClock(db, "commit_id", true) > commit;
+            }
+            catch (Exception error) when (error is IOException || error is InvalidDataException)
+            {
+                return false;
+            }
+        }
+
+        static void RollbackSchema4LegacyWrite(SqliteNative db, string path, bool reset, long generation, long previousCommit)
+        {
+            if (!db.IsInTransaction) return;
+            try
+            {
+                if (reset) DeleteExactSchema4ResetIntent(path, generation, previousCommit);
+            }
+            finally { db.Exec("ROLLBACK"); }
+        }
+
+        static void FinalizeSchema4Reset(SqliteNative db, string path, long generation, long commit)
+        {
+            db.Exec("BEGIN IMMEDIATE");
+            try
+            {
+                if (db.Scalar("PRAGMA user_version") == "4" &&
+                    VerifyMigrationClock(db, "reset_generation", true) == generation &&
+                    VerifyMigrationClock(db, "commit_id", true) >= commit && ResetFloor(path) <= generation)
+                {
+                    AtomicText(path + ".reset-generation", generation.ToString(CultureInfo.InvariantCulture));
+                    DeleteExactSchema4ResetIntent(path, generation, commit - 1);
+                }
+                db.Exec("COMMIT");
+            }
+            catch
+            {
+                try { db.Exec("ROLLBACK"); } catch { }
+                throw;
+            }
+        }
+
+        static void DeleteExactSchema4ResetIntent(string path, long generation, long previousCommit)
+        {
+            string marker = path + ".reset-intent";
+            if (File.Exists(marker) && File.ReadAllText(marker, System.Text.Encoding.UTF8) ==
+                generation.ToString(CultureInfo.InvariantCulture) + "|" + previousCommit.ToString(CultureInfo.InvariantCulture))
+                File.Delete(marker);
+        }
+
+        static Dictionary<(string Family, string Key), string> VerifySchema4LegacyIntegrity(SqliteNative db,
+            IReadOnlyDictionary<string, StateRows.Row> legacy, IReadOnlyList<TypedStateRecord> checkout,
+            long commit, long generation, long ledgerRevision)
+        {
+            var stored = db.Query("SELECT family,record_key,row_hash_hex FROM record_integrity")
+                .ToDictionary(row => (row[0], row[1]), row => row[2]);
+            var sum = new byte[32];
+            int expected = 0;
+            foreach (var row in legacy.Values)
+            {
+                row.digest = LegacyHash(row);
+                VerifyBridgeHash(stored, "legacy", row.Id, row.digest, sum);
+                expected++;
+            }
+            var typed = ReadAllTypedRecords(db);
+            var economy = SqliteTypedProfileData.FromStateRecords(typed).Economy;
+            if (economy == null ? checkout.Count != 0 || !EmptyTypedBootstrap(db, legacy.Count, commit, generation)
+                : economy.Revision != ledgerRevision)
+                throw new InvalidDataException("Schema 4 save economy disagrees with its stored clock.");
+            foreach (var row in typed.Concat(checkout))
+            {
+                VerifyBridgeHash(stored, row.TableName, row.RecordKey, row.HashBytes(), sum);
+                expected++;
+            }
+            if (stored.Count != expected || Meta(db, "digest_algorithm") != "xor-sha256-records-v2" ||
+                Meta(db, "records_digest") != Hex(sum))
+                throw new InvalidDataException("Schema 4 save integrity disagrees with its stored digest.");
+            return stored;
+        }
+
+        static void VerifyBridgeHash(Dictionary<(string Family, string Key), string> stored,
+            string family, string key, byte[] hash, byte[] sum)
+        {
+            if (!stored.TryGetValue((family, key), out string saved) || saved != Hex(hash))
+                throw new InvalidDataException("Schema 4 save integrity does not match " + family + "/" + key + ".");
+            Xor(sum, hash);
+        }
+
+        static void PreserveSchema4EconomyOrder(IReadOnlyList<TypedStateRecord> prior, TypedStateRecord[] desired)
+        {
+            var oldOrders = prior.Where(row => row.TableName == SqliteEconomyReceipt.Table)
+                .ToDictionary(row => row.RecordKey, row => row.ReadInt64("receipt_order"), StringComparer.Ordinal);
+            if (oldOrders.Count == 0) return;
+            long? offset = null;
+            const string orderColumn = "receipt_order";
+            foreach (var row in desired)
+            {
+                if (row.TableName != SqliteEconomyReceipt.Table || !oldOrders.TryGetValue(row.RecordKey, out long existing)) continue;
+                long candidate = existing - row.ReadInt64(orderColumn);
+                if (candidate < 0 || offset.HasValue && offset.Value != candidate)
+                    throw new InvalidDataException("Schema 4 economy receipts changed their durable sequence.");
+                offset = candidate;
+            }
+            for (int i = 0; i < desired.Length; i++)
+            {
+                var row = desired[i];
+                if (row.TableName != SqliteEconomyReceipt.Table) continue;
+                long start = offset ?? checked(oldOrders.Values.Max() + 1);
+                if (start == 0) continue;
+                long ordinal = checked(start + row.ReadInt64(orderColumn));
+                desired[i] = new TypedStateRecord(row.TableName, row.RecordKey,
+                    row.Fields().Select(field => field.Name == orderColumn ? TypedStateField.Int64(orderColumn, ordinal) : field));
+                offset = start;
+            }
+        }
+
+        static string SyncSchema4LegacyIntegrity(SqliteNative db, Dictionary<(string Family, string Key), string> stored,
+            IEnumerable<StateRows.Row> legacy, IEnumerable<TypedStateRecord> typed)
+        {
+            var sum = new byte[32];
+            using (var upsert = db.Prepare("INSERT INTO record_integrity(family,record_key,row_hash_hex) VALUES(?,?,?) " +
+                "ON CONFLICT(family,record_key) DO UPDATE SET row_hash_hex=excluded.row_hash_hex"))
+            using (var delete = db.Prepare("DELETE FROM record_integrity WHERE family=? AND record_key=?"))
+            {
+                void Apply(string family, string key, byte[] hash)
+                {
+                    string hex = Hex(hash);
+                    if (!stored.TryGetValue((family, key), out string prior) || hex != prior)
+                        upsert.Execute(family, key, hex);
+                    stored.Remove((family, key));
+                    Xor(sum, hash);
+                }
+                foreach (var row in legacy)
+                    Apply("legacy", row.Id, row.digest ?? LegacyHash(row));
+                foreach (var row in typed)
+                    Apply(row.TableName, row.RecordKey, row.HashBytes());
+                foreach (var key in stored.Keys)
+                    delete.Execute(key.Family, key.Key);
+            }
+            return Hex(sum);
+        }
+    }
+}

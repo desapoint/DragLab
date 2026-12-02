@@ -35,7 +35,7 @@ namespace DragLab.Infrastructure
                     {
                         VerifySchema3Identity(db);
                         string backup = path + ".schema-3.bak";
-                        if (!IsSelfContainedSchema3Backup(backup))
+                        if (!IsSelfContainedBackup(backup))
                             throw new InvalidDataException("Schema-3 original backup is not self-contained.");
                         using (var original = new SqliteNative(backup, true))
                         {
@@ -129,7 +129,7 @@ namespace DragLab.Infrastructure
             var left = expected.ToDictionary(row => row.TableName + "\n" + row.RecordKey, row => row.HashHex(), StringComparer.Ordinal);
             var right = actual.ToDictionary(row => row.TableName + "\n" + row.RecordKey, row => row.HashHex(), StringComparer.Ordinal);
             if (left.Count != right.Count || left.Any(pair => !right.TryGetValue(pair.Key, out string hash) || hash != pair.Value))
-                throw new InvalidDataException("Schema-4 checkout rows differ from the authenticated migration backfill.");
+                throw new InvalidDataException("Schema 4 checkout rows disagree with the expected authority.");
         }
     }
 }

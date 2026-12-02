@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 
 namespace DragLab.Infrastructure
 {
@@ -29,6 +30,22 @@ namespace DragLab.Infrastructure
                 SelectSql = "SELECT " + list + " FROM " + name + " ORDER BY " + string.Join(",", Key.Select(i => Columns[i]));
                 InsertSql = "INSERT INTO " + name + "(" + list + ") VALUES(" + string.Join(",", Columns.Select(_ => "?")) + ")";
             }
+        }
+
+        sealed class UniqueIndex
+        {
+            internal readonly string[] Columns;
+            internal UniqueIndex(string[] columns) { Columns = columns; }
+        }
+
+        sealed class ForeignKey
+        {
+            internal readonly string ChildTable;
+            internal readonly string ParentTable;
+            internal readonly string[] ChildColumns;
+            internal readonly string[] ParentColumns;
+            internal ForeignKey(string childTable, string parentTable, string[] childColumns, string[] parentColumns)
+            { ChildTable = childTable; ParentTable = parentTable; ChildColumns = childColumns; ParentColumns = parentColumns; }
         }
 
         // Kind codes: T=text, I=64-bit INTEGER, B=bounded BLOB; lowercase is nullable.
@@ -98,6 +115,194 @@ namespace DragLab.Infrastructure
                 if (!validated.TryGetValue(table, out var group)) continue;
                 using (var statement = db.Prepare(table.InsertSql))
                     foreach (var row in group) statement.Execute(row.SqlValues());
+            }
+        }
+
+        /// <summary>Reconcile these profile tables in-place. The caller owns the transaction.</summary>
+        internal static void Reconcile(SqliteNative db, IReadOnlyList<TypedStateRecord> prior, IReadOnlyList<TypedStateRecord> desired)
+        {
+            if (db == null) throw new ArgumentNullException(nameof(db));
+            if (prior == null) throw new ArgumentNullException(nameof(prior));
+            if (desired == null) throw new ArgumentNullException(nameof(desired));
+            if (!db.IsInTransaction) throw new InvalidOperationException("Schema 4 checkout reconciliation requires a caller-owned transaction.");
+
+            var oldRows = IndexRows(prior, "prior");
+            var newRows = IndexRows(desired, "desired");
+            var uniqueIndexes = ReadUniqueIndexes(db);
+            // Free unique tuples before moving rows or inserting their new claimants.
+            var deleteSet = FindUniqueHoldersToStage(oldRows, newRows, uniqueIndexes);
+            foreach (var key in oldRows.Keys)
+                if (!newRows.ContainsKey(key)) deleteSet.Add(key);
+            if (deleteSet.Count != 0) ExpandCascadeClosure(oldRows, deleteSet, ReadCascadeForeignKeys(db));
+
+            // Delete the explicit affected closure child-first. Foreign keys stay ON;
+            // deferred constraints permit owner/parent swaps within this transaction.
+            foreach (var table in Tables.Reverse())
+                using (var statement = db.Prepare(DeleteSql(table)))
+                    foreach (var key in deleteSet.Where(k => k.Table == table.Name))
+                        if (oldRows.TryGetValue(key, out var row)) statement.Execute(KeyValues(table, row));
+
+            // Apply non-staged changes by key, then reinsert only additions and rows
+            // removed as part of the cascade closure. Table order is parent-first.
+            foreach (var table in Tables)
+            {
+                string updateSql = UpdateSql(table);
+                using (var update = db.Prepare(updateSql))
+                using (var insert = db.Prepare(table.InsertSql))
+                {
+                    foreach (var pair in newRows.Where(p => p.Key.Table == table.Name))
+                    {
+                        if (!oldRows.TryGetValue(pair.Key, out var before) || deleteSet.Contains(pair.Key))
+                            insert.Execute(pair.Value.SqlValues());
+                        else if (!Same(before, pair.Value))
+                        {
+                            var values = pair.Value.SqlValues();
+                            var args = new object[values.Length];
+                            int n = 0;
+                            for (int i = 0; i < values.Length; i++) if (!table.Key.Contains(i)) args[n++] = values[i];
+                            foreach (int index in table.Key) args[n++] = values[index];
+                            update.Execute(args);
+                        }
+                    }
+                }
+            }
+        }
+
+        static Dictionary<(string Table, string Key), TypedStateRecord> IndexRows(IReadOnlyList<TypedStateRecord> rows, string label)
+        {
+            var result = new Dictionary<(string Table, string Key), TypedStateRecord>();
+            foreach (var row in rows)
+            {
+                if (row == null || !ByName.TryGetValue(row.TableName, out var table)) throw new InvalidDataException("Invalid " + label + " schema 4 row.");
+                Validate(table, row);
+                var key = (row.TableName, row.RecordKey);
+                if (result.ContainsKey(key)) throw new InvalidDataException("Duplicate " + label + " schema 4 row key: " + row.TableName + ".");
+                result.Add(key, row);
+            }
+            return result;
+        }
+
+        static bool Same(TypedStateRecord left, TypedStateRecord right) =>
+            string.Equals(left.HashHex(), right.HashHex(), StringComparison.Ordinal);
+
+        static string DeleteSql(Table table) => "DELETE FROM " + table.Name + " WHERE " +
+            string.Join(" AND ", table.Key.Select((column, i) => table.Columns[column] + "=?" + (i + 1).ToString(CultureInfo.InvariantCulture)));
+
+        static object[] KeyValues(Table table, TypedStateRecord row)
+        {
+            var fields = row.Fields();
+            return table.Key.Select(index => fields[index].SqlValue()).ToArray();
+        }
+
+        static string UpdateSql(Table table)
+        {
+            var updates = Enumerable.Range(0, table.Columns.Length).Where(i => !table.Key.Contains(i)).ToArray();
+            return "UPDATE " + table.Name + " SET " + string.Join(",", updates.Select((column, i) => table.Columns[column] + "=?" + (i + 1).ToString(CultureInfo.InvariantCulture))) +
+                " WHERE " + string.Join(" AND ", table.Key.Select((column, i) => table.Columns[column] + "=?" + (updates.Length + i + 1).ToString(CultureInfo.InvariantCulture)));
+        }
+
+        static Dictionary<string, UniqueIndex[]> ReadUniqueIndexes(SqliteNative db)
+        {
+            var result = new Dictionary<string, UniqueIndex[]>(StringComparer.Ordinal);
+            foreach (var table in Tables)
+            {
+                var indexes = new List<UniqueIndex>();
+                foreach (var index in db.Query("PRAGMA index_list('" + table.Name + "')"))
+                {
+                    if (index.Length < 4 || index[2] != "1" || index[3] == "pk") continue;
+                    var columns = db.Query("PRAGMA index_info('" + index[1].Replace("'", "''") + "')").OrderBy(r => int.Parse(r[0], CultureInfo.InvariantCulture)).Select(r => r[2]).ToArray();
+                    if (columns.Length > 0) indexes.Add(new UniqueIndex(columns));
+                }
+                result.Add(table.Name, indexes.ToArray());
+            }
+            return result;
+        }
+
+        static HashSet<(string Table, string Key)> FindUniqueHoldersToStage(
+            Dictionary<(string Table, string Key), TypedStateRecord> oldRows,
+            Dictionary<(string Table, string Key), TypedStateRecord> newRows,
+            Dictionary<string, UniqueIndex[]> uniqueIndexes)
+        {
+            var staged = new HashSet<(string Table, string Key)>();
+            foreach (var table in Tables)
+            foreach (var index in uniqueIndexes[table.Name])
+            {
+                var holders = new Dictionary<string, (string Table, string Key)> (StringComparer.Ordinal);
+                foreach (var old in oldRows.Where(p => p.Key.Table == table.Name))
+                {
+                    var signature = UniqueSignature(old.Value, index.Columns);
+                    if (signature != null) holders[signature] = old.Key;
+                }
+                foreach (var incoming in newRows.Where(p => p.Key.Table == table.Name))
+                {
+                    var signature = UniqueSignature(incoming.Value, index.Columns);
+                    if (signature == null || !holders.TryGetValue(signature, out var holder) || holder == incoming.Key) continue;
+                    // The current holder must be removed before an incoming row can
+                    // claim its tuple, including when that incoming row has a new PK.
+                    if (!newRows.TryGetValue(holder, out var final) || UniqueSignature(final, index.Columns) != signature)
+                        staged.Add(holder);
+                }
+            }
+            return staged;
+        }
+
+        static string UniqueSignature(TypedStateRecord row, string[] columns)
+        {
+            var fields = row.Fields();
+            var signature = new StringBuilder();
+            foreach (string name in columns)
+            {
+                object value = fields.First(f => f.Name == name).SqlValue();
+                if (value == null) return null;
+                string text;
+                char kind;
+                if (value is string stringValue) { kind = 'T'; text = stringValue; }
+                else if (value is long integer) { kind = 'I'; text = integer.ToString(CultureInfo.InvariantCulture); }
+                else if (value is byte[] bytes) { kind = 'B'; text = Convert.ToBase64String(bytes); }
+                else throw new InvalidDataException("Unsupported unique index value.");
+                signature.Append(kind).Append(text.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(text);
+            }
+            return signature.ToString();
+        }
+
+        static List<ForeignKey> ReadCascadeForeignKeys(SqliteNative db)
+        {
+            var result = new List<ForeignKey>();
+            foreach (var child in Tables)
+            {
+                var rows = db.Query("PRAGMA foreign_key_list('" + child.Name + "')");
+                foreach (var group in rows.Where(r => r.Length >= 7 && string.Equals(r[6], "CASCADE", StringComparison.OrdinalIgnoreCase)).GroupBy(r => r[0]))
+                {
+                    var ordered = group.OrderBy(r => int.Parse(r[1], CultureInfo.InvariantCulture)).ToArray();
+                    string parentTable = ordered[0][2];
+                    if (!ByName.ContainsKey(parentTable)) continue;
+                    var parentColumns = ordered.Select((row, i) => string.IsNullOrEmpty(row[4])
+                        ? ByName[parentTable].Columns[ByName[parentTable].Key[i]] : row[4]).ToArray();
+                    result.Add(new ForeignKey(child.Name, parentTable, ordered.Select(row => row[3]).ToArray(), parentColumns));
+                }
+            }
+            return result;
+        }
+
+        static void ExpandCascadeClosure(Dictionary<(string Table, string Key), TypedStateRecord> oldRows,
+            HashSet<(string Table, string Key)> deleteSet, List<ForeignKey> foreignKeys)
+        {
+            var byParent = foreignKeys.ToLookup(fk => fk.ParentTable, StringComparer.Ordinal);
+            var children = foreignKeys.ToDictionary(fk => fk,
+                fk => oldRows.Where(pair => pair.Key.Table == fk.ChildTable)
+                    .ToLookup(pair => UniqueSignature(pair.Value, fk.ChildColumns), pair => pair.Key));
+            var queue = new Queue<(string Table, string Key)>(deleteSet);
+            while (queue.Count > 0)
+            {
+                var parentKey = queue.Dequeue();
+                if (!oldRows.TryGetValue(parentKey, out var parent)) continue;
+                foreach (var foreignKey in byParent[parentKey.Table])
+                {
+                    string signature = UniqueSignature(parent, foreignKey.ParentColumns);
+                    if (signature == null) continue;
+                    foreach (var child in children[foreignKey][signature])
+                        if (deleteSet.Add(child)) queue.Enqueue(child);
+                }
             }
         }
 
