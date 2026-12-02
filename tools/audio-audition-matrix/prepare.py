@@ -1,8 +1,11 @@
 """Create a local, isolated audio review matrix. Never writes Game/ or player state."""
 from pathlib import Path
-import argparse, copy, hashlib, json, re, subprocess
+import argparse, copy, hashlib, json, re, subprocess, sys
 
 ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+from repository_discovery import source_files
+
 DOMAIN=ROOT/'Game/Assets/DragLab/Scripts/Domain'
 LABELS=['Naturally aspirated','Single turbo','Supercharger','Twin turbo','Twin supercharger','Twincharged']
 VALVES=['Factory','Recirculated','Hiss','Chirp','Flutter']
@@ -18,9 +21,13 @@ def extract(text, declaration):
 def scalar(section, indent):
     return {k:float(v) for k,v in re.findall(r'^'+' '*indent+r'(\w+):\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*$',section,re.M)}
 
-def assets():
+def vehicle_sources():
+    return source_files(ROOT, ROOT / 'Game/Assets/DragLab/Resources/Data/Vehicles', '.asset')
+
+
+def assets(paths):
     result=[]
-    for path in sorted((ROOT/'Game/Assets/DragLab/Resources/Data/Vehicles').glob('*.asset')):
+    for path in paths:
         text=path.read_text(encoding='utf-8-sig');p=scalar(text,4)
         p['key']=path.stem;p['name']=re.search(r'^    displayName: (.+)$',text,re.M)[1]
         for key in ['sound','induction','engineBehavior','combustion']:
@@ -92,6 +99,7 @@ ADAPTER=r'''
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--output',type=Path,default=ROOT/'reports/audio-matrix-20261015');args=parser.parse_args()
+    vehicle_paths=vehicle_sources()
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
     assert out.is_relative_to(ROOT/'reports'),'Audition output must stay under reports/.'
     # Preserve the reviewed before/after reference after the approved voice is integrated.
@@ -110,7 +118,7 @@ def main():
     (out/'Program.cs').write_bytes((Path(__file__).parent/'Renderer.cs').read_bytes())
     (out/'Preview.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>disable</Nullable></PropertyGroup></Project>',encoding='utf-8')
     (out/'NuGet.Config').write_text('<configuration><packageSources><clear /></packageSources></configuration>',encoding='utf-8')
-    rows=[];seen=set();vehicles=assets()
+    rows=[];seen=set();vehicles=assets(vehicle_paths)
     def add(p,fuel,topology,exhaust,group='Engine combinations',size=1,pulley=1,valve=1,boost=1):
         key=(p['key'],fuel,topology,exhaust,size,pulley,valve,boost)
         if key in seen:return
@@ -156,7 +164,7 @@ def main():
         assert {r['exhaust'] for r in own}==set(EXHAUSTS)
         if p['engineBehavior']['fueling']==2:assert {r['fuelKind'] for r in own}=={'Diesel'} and {r['valve'] for r in own}=={'Not applicable'}
     (out/'cases.json').write_text(json.dumps(rows,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
-    paths=[DOMAIN/'EngineSound.cs',DOMAIN/'ExhaustAcoustics.cs',DOMAIN/'ExhaustPopSynth.cs',DOMAIN/'EngineElements.cs',DOMAIN/'FuelingHardware.cs',DOMAIN/'CatalogVariants.cs']+sorted((ROOT/'Game/Assets/DragLab/Resources/Data/Vehicles').glob('*.asset'))
+    paths=[DOMAIN/'EngineSound.cs',DOMAIN/'ExhaustAcoustics.cs',DOMAIN/'ExhaustPopSynth.cs',DOMAIN/'EngineElements.cs',DOMAIN/'FuelingHardware.cs',DOMAIN/'CatalogVariants.cs']+vehicle_paths
     hashes={str(p.relative_to(ROOT)).replace('\\','/'):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     (out/'source-hashes.json').write_text(json.dumps(hashes,indent=2),encoding='utf-8')
     print(json.dumps({'cases':len(rows),'authored_engines':len(vehicles),'groups':{g:sum(r['group']==g for r in rows) for g in sorted({r['group'] for r in rows})}},indent=2))

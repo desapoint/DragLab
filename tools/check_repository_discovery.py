@@ -4,6 +4,9 @@ from pathlib import Path
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from repository_discovery import source_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,10 +26,20 @@ GENERATED_DIRS = (
     "reports/copied-run/Game/Logs",
     "reports/copied-run/Game/UserSettings",
     "reports/copied-run/Game/Builds",
+    "reports/copied-run/Game/MemoryCaptures",
+    "reports/copied-run/Game/Recordings",
+    "reports/copied-run/Game/.utmp",
+    "reports/copied-run/Game/.gradle",
+    "reports/copied-run/Game/Library/Bee/Il2CppOutputProject",
+    "reports/copied-run/Player/Il2CppOutputProject",
+    "reports/copied-run/TestResults",
+    "reports/copied-run/viewer/node_modules",
     "reports/save-refactor/S07ReceiptProbe",
 )
 REQUIRED_PATHS = (
     "Game/Assets/TestFixture.cs",
+    "Game/Assets/Vehicle.asset",
+    "Game/Assets/Tests/NestedFixture.cs",
     "Game/Packages/manifest.json",
     "Game/ProjectSettings/ProjectVersion.txt",
     "reports/phases/2a/before/legacy-earned-profile-v1.json",
@@ -70,19 +83,42 @@ def main():
             sentinel.write_text("Required test input or evidence\n", encoding="utf-8")
         for directory in GENERATED_DIRS:
             sentinel = fixture / directory / "run" / "sentinel.txt"
-            sentinel.parent.mkdir(parents=True)
+            sentinel.parent.mkdir(parents=True, exist_ok=True)
             sentinel.write_text("Generated test output\n", encoding="utf-8")
 
         visible, trace = discover(fixture, debug=True)
         for directory in GENERATED_DIRS:
-            if f"ignoring ./{directory}: Ignore(" not in trace:
+            if not any(f"ignoring ./{parent.as_posix()}: Ignore(" in trace
+                       for parent in (Path(directory), *Path(directory).parents)):
                 raise SystemExit(f"rg did not prune generated directory: {directory}")
+            if f"ignoring ./{directory}/run/" in trace:
+                raise SystemExit(f"rg visited files inside generated directory: {directory}")
         expected = {".gitignore", ".rgignore", *REQUIRED_PATHS}
         if visible != expected:
             raise SystemExit(
                 "Missing fixture paths:\n" + "\n".join(sorted(expected - visible))
                 + "\nUnexpected fixture paths:\n" + "\n".join(sorted(visible - expected))
             )
+
+        assets = fixture / "Game/Assets"
+        ignored_source = assets / "Ignored.cs"
+        ignored_folder = assets / "Generated/nested"
+        ignored_folder.mkdir(parents=True)
+        (ignored_folder / "Generated.cs").write_text("Generated C# source\n", encoding="utf-8")
+        ignored_source.write_text("Generated C# source\n", encoding="utf-8")
+        config = fixture / "personal-rg-config"
+        config.write_text("--no-ignore\n--glob=*.cs\n", encoding="utf-8")
+        with (fixture / ".rgignore").open("a", encoding="utf-8") as rules:
+            rules.write("\n/Game/Assets/Ignored.cs\n/Game/Assets/Generated/\n")
+        with patch.dict("os.environ", {"RIPGREP_CONFIG_PATH": str(config)}):
+            direct = source_files(fixture, assets, ".cs")
+            nested = source_files(fixture, assets, ".cs", recursive=True)
+            vehicles = source_files(fixture, assets, ".asset")
+            ignored = source_files(fixture, ignored_folder, ".cs", recursive=True)
+        expected_nested = sorted([assets / "TestFixture.cs", assets / "Tests/NestedFixture.cs"])
+        if (direct != [assets / "TestFixture.cs"] or nested != expected_nested
+                or vehicles != [assets / "Vehicle.asset"] or ignored):
+            raise SystemExit("Scoped source discovery ignored the repository rules or included the wrong paths.")
 
     print(f"PASS: {len(tracked)} tracked paths visible, {len(GENERATED_DIRS)} generated directories pruned")
 

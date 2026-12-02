@@ -12,9 +12,11 @@ def main():
     ap=argparse.ArgumentParser();ap.add_argument('--output',type=Path,required=True);args=ap.parse_args();out=args.output.resolve()
     assert out.is_relative_to(ROOT/'reports')
     if out.exists():raise RuntimeError('Use a fresh output directory.')
-    out.mkdir(parents=True);spec=importlib.util.spec_from_file_location('prepare',HERE/'prepare.py');helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
+    spec=importlib.util.spec_from_file_location('prepare',HERE/'prepare.py');helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
+    vehicle_paths=helper.vehicle_sources()
+    out.mkdir(parents=True)
     watched=[DOMAIN/n for n in ['EngineSound.cs','PressureCombustionCore.cs','TurboAcoustics.cs','ExhaustAcoustics.cs','ExhaustPopSynth.cs','EngineElements.cs','InductionDynamics.cs','EngineAcoustics.cs']]
-    watched+=sorted((ROOT/'Game/Assets/DragLab/Resources/Data/Vehicles').glob('*.asset'));hashes={str(p.relative_to(ROOT)).replace('\\','/'):sha(p) for p in watched}
+    watched+=vehicle_paths;hashes={str(p.relative_to(ROOT)).replace('\\','/'):sha(p) for p in watched}
     engine=watched[0].read_text(encoding='utf-8-sig');prefix=helper.extract(engine,'    public sealed class EngineSoundProfile').split('        public EngineSoundProfile(')[0]
     adapter=helper.ADAPTER.replace('            cylinders=', '            turboSize=N(o,"size",1);\n            cylinders=')
     adapter=adapter.replace('            exhaust=(int)', '            turboFlowCapacityKgS=N(d,"turboUnitFlowKgS",.22)*turboSize*Math.Max(1,turboCount);\n            exhaust=(int)')
@@ -42,7 +44,7 @@ def main():
     for name in ['PressureCombustionCore.cs','TurboAcoustics.cs','ExhaustAcoustics.cs','ExhaustPopSynth.cs','EngineAcoustics.cs']:(out/name).write_bytes((DOMAIN/name).read_bytes())
     for name,target in [('PressureEventCore.cs','PressureEventCore.cs'),('PressureLiveRenderer.cs','Program.cs')]:(out/target).write_bytes((HERE/name).read_bytes())
     cases=[]
-    for path in sorted((ROOT/'Game/Assets/DragLab/Resources/Data/Vehicles').glob('*.asset')):
+    for path in vehicle_paths:
         text=path.read_text(encoding='utf-8-sig');p=helper.scalar(text,4)
         for key in ['sound','induction','engineBehavior']:
             section=re.search(r'^    '+key+r':\n(.*?)(?=^    [^ \n]|\Z)',text,re.M|re.S)[1];p[key]=helper.scalar(section,6)

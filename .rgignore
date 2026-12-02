@@ -141,10 +141,17 @@ __pycache__/
 /reports/**/[Ll]ogs/
 /reports/**/UserSettings/
 /reports/**/Builds/
+/reports/**/MemoryCaptures/
+/reports/**/Recordings/
+/reports/**/.utmp/
+/reports/**/.gradle/
+/reports/**/Il2CppOutputProject/
 /reports/**/.dotnet/
 /reports/**/DragLab_Data/
 /reports/**/[Bb]in/
 /reports/**/[Oo]bj/
+/reports/**/TestResults/
+/reports/**/node_modules/
 
 # Large generated artifacts in report directories with mixed contents.
 /reports/**/*.log

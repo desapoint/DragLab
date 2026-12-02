@@ -5,7 +5,7 @@ import argparse
 import hashlib
 import json
 import re
-import subprocess
+from repository_discovery import source_files
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "docs/ui/4a"
@@ -90,17 +90,9 @@ def semantics(area, api):
         return {'action': 'race selection/live input/pause/result action; see source expression', 'owner': 'race; held pedals independent from shift edges', 'persistence': 'existing entry/result/lifecycle saves and in-run journal', 'permission': 'phase, eligibility, hardware and pause rules'}
     return {'action': 'navigation/inspection; see source expression', 'owner': 'presentation', 'persistence': 'none for presentation; routed command retains its contract', 'permission': 'existing route/state gates'}
 
-def source_files(folder):
-    paths = subprocess.check_output(
-        ["rg", "--files", "--null", "--", str(folder.relative_to(ROOT))],
-        cwd=ROOT,
-    )
-    return sorted(ROOT / path.decode("utf-8") for path in paths.split(b"\0") if path.endswith(b".cs"))
-
-
 def domain_fields():
     result, enums = {}, set()
-    for path in source_files(DOMAIN):
+    for path in source_files(ROOT, DOMAIN, ".cs", recursive=True):
         text = path.read_text(encoding='utf-8-sig'); masked = mask(text)
         enums.update(re.findall(r'\benum\s+(\w+)', masked))
         for m in re.finditer(r'\b(?:class|struct)\s+(\w+)[^{]*\{', masked):
@@ -124,7 +116,7 @@ def domain_fields():
 def inventory():
     records, sources, reflect = [], {}, []
     field_types, enums = domain_fields()
-    runtime_sources = [path for path in source_files(RUNTIME) if path.parent == RUNTIME]
+    runtime_sources = source_files(ROOT, RUNTIME, ".cs")
     for path in runtime_sources:
         if any(s in path.stem for s in ['Verification', 'Probe']): continue
         text = path.read_text(encoding='utf-8-sig'); masked = mask(text)
