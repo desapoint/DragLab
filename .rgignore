@@ -34,17 +34,17 @@ __pycache__/
 
 # Generated test runs. Keep the tracked plans, fixtures and evidence searchable.
 /Game/reports/
-/reports/player-fixtures/
-/reports/scene-fixtures/
+/reports/**/player-fixtures/
+/reports/**/scene-fixtures/
 /reports/interface-screenshots/
 /reports/interface-comparison/
 /reports/screenshot-tool-fixture/
 # Manifests, status files, Unity logs and CSVs for each validation run.
-/reports/validation-batches/
+/reports/**/validation-batches/
 # Compatibility for CSVs left by the old runner layout.
 /reports/validation-*-20*.csv
 /reports/visual-validator-temp/
-/reports/audio-settings-fixtures/
+/reports/**/audio-settings-fixtures/
 /reports/phases/*/validation-*/
 /reports/phases/*/save-fixture-*/
 /reports/phases/2c/contract-fixture/
@@ -123,6 +123,7 @@ __pycache__/
 /reports/branch-audit/generated-output/
 /reports/branch-audit/commerce-generated-output/
 /reports/branch-audit/pricing-generated-output/
+/reports/branch-audit/pricing/
 /reports/branch-audit/local-*-raw/
 /reports/branch-audit/local-*-before/
 /reports/branch-audit/local-before/

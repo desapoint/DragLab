@@ -33,6 +33,8 @@ The full Slice 2 audit is expensive. When only its fixture setup changes, retain
 
 The runner prints its `reports/validation-batches/<run>/` output path. Each batch writes PASS/FAIL, elapsed time and encoded exceptions to `batchNN.tsv.results.tsv` alongside its manifest and Unity log. The run's `summary.csv` links to those logs by repository-relative path. Diagnostics mark completed actions as COMPLETED. Batching saves Editor startup time while each simulation check runs in full.
 
+Run `python tools/check_repository_discovery.py` after changing `.rgignore` or a test output location. It compares ripgrep discovery with Git's tracked paths and checks directory pruning for generated test outputs. Read generated inputs and results through the runner's exact path or manifest.
+
 Do not execute asset-authoring actions as verification prerequisites without an explicit content change. `Open`, `Prepare`, `VehicleVarietyPrepare`, `TireSoundBaseline`, `BuildWindows` and `BuildPlayerOnly` are not tests. A successful build is separate from test success.
 
 For packaged UI coverage use isolated `Test-NativeMenu.ps1` fixtures and `Test-WindowsSlice.ps1`. They preserve player assets and export normal-resolution screenshots at `reports/interface-screenshots`, with alternate resolutions in `resolution-tests`. Failed focus/input is a failed check, not a visual pass.
