@@ -15,6 +15,7 @@ namespace DragLab.Infrastructure
         IntPtr handle;
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_open_v2(byte[] path,out IntPtr db,int flags,IntPtr vfs);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_close_v2(IntPtr db);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_get_autocommit(IntPtr db);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern IntPtr sqlite3_errmsg(IntPtr db);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_busy_timeout(IntPtr db,int ms);
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_exec(IntPtr db,byte[] sql,IntPtr callback,IntPtr arg,IntPtr error);
@@ -41,6 +42,9 @@ namespace DragLab.Infrastructure
         static byte[] Utf8(string text)=>Encoding.UTF8.GetBytes(text+"\0");
         static string String(IntPtr pointer,int length=-1){if(pointer==IntPtr.Zero)return null;if(length<0){length=0;while(Marshal.ReadByte(pointer,length)!=0)length++;}var data=new byte[length];Marshal.Copy(pointer,data,0,length);return Encoding.UTF8.GetString(data);}
         public static string Version=>String(sqlite3_libversion());
+        internal bool IsInTransaction => handle == IntPtr.Zero
+            ? throw new ObjectDisposedException(nameof(SqliteNative))
+            : sqlite3_get_autocommit(handle) == 0;
         public SqliteNative(string path,bool readOnly=false)
         {
             int result=sqlite3_open_v2(Utf8(path),out handle,readOnly?1|0x10000:2|4|0x10000,IntPtr.Zero);
