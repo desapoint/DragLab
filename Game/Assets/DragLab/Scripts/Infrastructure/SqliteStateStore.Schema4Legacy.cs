@@ -45,13 +45,13 @@ namespace DragLab.Infrastructure
                         throw new IOException("Schema 4 recovery copy is not self-contained.");
                     copy.Exec("BEGIN");
                     VerifySchema4Identity(copy);
-                    RequireSupportedSchema4History(copy);
                     generation = VerifyMigrationClock(copy, "reset_generation", true);
                     commit = VerifyMigrationClock(copy, "commit_id", true);
                     long revision = VerifyMigrationClock(copy, "ledger_revision", true);
                     if (copy.Scalar("PRAGMA quick_check") != "ok" || copy.Query("PRAGMA foreign_key_check").Count != 0)
                         throw new InvalidDataException("Schema 4 recovery copy has invalid structure or ownership references.");
-                    VerifySchema4LegacyIntegrity(copy, Rows(copy), Schema4CheckoutTables.Read(copy), commit, generation, revision);
+                    var history = TypedCheckoutReceiptStorage.ReadCanonicalHistory(copy, generation, commit, revision);
+                    VerifySchema4LegacyIntegrity(copy, Rows(copy), Schema4CheckoutTables.Read(copy), commit, generation, revision, history);
                     copy.Exec("COMMIT");
                 }
                 lock (gate)
@@ -140,7 +140,7 @@ namespace DragLab.Infrastructure
 
         static Dictionary<(string Family, string Key), string> VerifySchema4LegacyIntegrity(SqliteNative db,
             IReadOnlyDictionary<string, StateRows.Row> legacy, IReadOnlyList<TypedStateRecord> checkout,
-            long commit, long generation, long ledgerRevision)
+            long commit, long generation, long ledgerRevision, IReadOnlyList<CheckoutReceiptDigest> receipts)
         {
             var stored = db.Query("SELECT family,record_key,row_hash_hex FROM record_integrity")
                 .ToDictionary(row => (row[0], row[1]), row => row[2]);
@@ -160,6 +160,13 @@ namespace DragLab.Infrastructure
             foreach (var row in typed.Concat(checkout))
             {
                 VerifyBridgeHash(stored, row.TableName, row.RecordKey, row.HashBytes(), sum);
+                expected++;
+            }
+            foreach (var receipt in receipts)
+            {
+                if (!stored.TryGetValue((receipt.Family, receipt.Key), out string saved) || saved != receipt.Hex)
+                    throw new InvalidDataException("Schema 4 save integrity does not match its checkout receipt.");
+                Xor(sum, receipt.Hash);
                 expected++;
             }
             if (stored.Count != expected || Meta(db, "digest_algorithm") != "xor-sha256-records-v2" ||
@@ -204,26 +211,54 @@ namespace DragLab.Infrastructure
             }
         }
 
+        static void PreserveCheckoutEconomyEvidence(IEnumerable<TypedStateRecord> prior, IEnumerable<TypedStateRecord> desired,
+            IReadOnlyList<CheckoutReceiptDigest> history)
+        {
+            static string ReceiptId(TypedStateRecord row)
+            {
+                if (row.TableName == SqliteEconomyReceipt.Table) return row.RecordKey;
+                if (row.TableName == "economy_receipt_items") return row.ReadText("receipt_id");
+                return null;
+            }
+            var before = prior.ToLookup(ReceiptId, StringComparer.Ordinal);
+            var after = desired.ToLookup(ReceiptId, StringComparer.Ordinal);
+            foreach (string id in history.Select(receipt => receipt.DomainReceiptId).Distinct(StringComparer.Ordinal))
+            {
+                // Eviction is allowed. A surviving checkout's economy evidence
+                // must match the same bytes authenticated before this write.
+                if (!after.Contains(id)) continue;
+                var expected = before[id].ToDictionary(row => (row.TableName, row.RecordKey), row => row.HashHex());
+                var actual = after[id].ToArray();
+                if (actual.Length != expected.Count || actual.Any(row =>
+                    !expected.TryGetValue((row.TableName, row.RecordKey), out string hash) || hash != row.HashHex()))
+                    throw new InvalidDataException("Legacy save would alter retained checkout economy evidence.");
+            }
+        }
+
         static string SyncSchema4LegacyIntegrity(SqliteNative db, Dictionary<(string Family, string Key), string> stored,
-            IEnumerable<StateRows.Row> legacy, IEnumerable<TypedStateRecord> typed)
+            IEnumerable<StateRows.Row> legacy, IEnumerable<TypedStateRecord> typed, IReadOnlyList<CheckoutReceiptDigest> receipts)
         {
             var sum = new byte[32];
             using (var upsert = db.Prepare("INSERT INTO record_integrity(family,record_key,row_hash_hex) VALUES(?,?,?) " +
                 "ON CONFLICT(family,record_key) DO UPDATE SET row_hash_hex=excluded.row_hash_hex"))
             using (var delete = db.Prepare("DELETE FROM record_integrity WHERE family=? AND record_key=?"))
             {
-                void Apply(string family, string key, byte[] hash)
+                void Apply(string family, string key, string hex, ReadOnlySpan<byte> hash)
                 {
-                    string hex = Hex(hash);
                     if (!stored.TryGetValue((family, key), out string prior) || hex != prior)
                         upsert.Execute(family, key, hex);
                     stored.Remove((family, key));
                     Xor(sum, hash);
                 }
                 foreach (var row in legacy)
-                    Apply("legacy", row.Id, row.digest ?? LegacyHash(row));
+                {
+                    byte[] hash = row.digest ?? LegacyHash(row);
+                    Apply("legacy", row.Id, Hex(hash), hash);
+                }
                 foreach (var row in typed)
-                    Apply(row.TableName, row.RecordKey, row.HashBytes());
+                    Apply(row.TableName, row.RecordKey, row.HashHex(), row.HashBytes());
+                foreach (var receipt in receipts)
+                    Apply(receipt.Family, receipt.Key, receipt.Hex, receipt.Hash);
                 foreach (var key in stored.Keys)
                     delete.Execute(key.Family, key.Key);
             }

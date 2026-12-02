@@ -1,10 +1,32 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using DragLab.Domain.Mechanics;
 
 namespace DragLab.Infrastructure
 {
+    // Full-save validation only keeps hashes for operation bodies already checked.
+    // A long checkout history must not retain all decoded carts or BLOBs in memory.
+    internal sealed class CheckoutReceiptDigest
+    {
+        internal readonly string Family, Key, Hex, DomainReceiptId;
+        internal readonly long AcceptedTick;
+        readonly byte[] hash;
+        internal ReadOnlySpan<byte> Hash => hash;
+
+        internal CheckoutReceiptDigest(TypedStateRecord row, string domainReceiptId, long acceptedTick)
+        {
+            Family = row.TableName;
+            Key = row.RecordKey;
+            DomainReceiptId = domainReceiptId;
+            AcceptedTick = acceptedTick;
+            hash = row.HashBytes();
+            Hex = TypedStateEncoding.ToLowerHex(hash);
+        }
+    }
+
     internal enum CheckoutReceiptStatus
     {
         Absent,
@@ -44,6 +66,13 @@ namespace DragLab.Infrastructure
 
         internal static CheckoutReceiptObservation Read(SqliteNative db, TypedCheckoutReceiptIntent request,
             int maximumIntentBytes, int maximumResultBytes)
+            => ReadCore(db, request, maximumIntentBytes, maximumResultBytes, false);
+
+        internal static CheckoutReceiptObservation ReadCanonical(SqliteNative db, TypedCheckoutReceiptIntent request)
+            => ReadCore(db, request, CheckoutReceiptIntentCodec.MaximumBytes, CheckoutReceiptResultCodec.MaximumBytes, true);
+
+        static CheckoutReceiptObservation ReadCore(SqliteNative db, TypedCheckoutReceiptIntent request,
+            int maximumIntentBytes, int maximumResultBytes, bool canonical)
         {
             RequireTransaction(db);
             if (request == null) throw new ArgumentNullException(nameof(request));
@@ -56,9 +85,10 @@ namespace DragLab.Infrastructure
                 ReadOnlySpan<byte> requestedBody = TypedCheckoutReceiptRecords.Body(request.IntentRecord);
                 if (requestedBody.Length > maximumIntentBytes)
                     return Unknown("Requested checkout intent exceeds the configured read bound.");
+                if (canonical) CheckoutReceiptIntentCodec.Decode(requestedBody);
                 object[] key = { identity.SaveSlot, identity.ResetGeneration, identity.OperationId };
                 string operationColumns = TypedCheckoutReceiptRecords.Columns(TypedCheckoutReceiptRecords.OperationTable);
-                var parentRows = db.QueryValues("SELECT " + operationColumns + " FROM operation_receipts" + WhereIdentity, 0, key);
+                var parentRows = db.QueryValues("SELECT " + operationColumns + " FROM operation_receipts" + WhereIdentity + " LIMIT 2", 0, key);
                 if (parentRows.Count == 0)
                 {
                     if (HasUnparentedEvidence(db, identity))
@@ -80,6 +110,7 @@ namespace DragLab.Infrastructure
                 var result = ReadChild(db, TypedCheckoutReceiptRecords.ResultTable, identity, maximumResultBytes);
                 if (intent == null || result == null) throw new InvalidDataException("Checkout envelope is missing a durable intent or result.");
                 TypedCheckoutReceiptRecords.VerifyCheckoutBodies(envelope, intent, result);
+                if (canonical) ValidateCanonicalBodies(db, envelope, intent, result);
                 ReadOnlySpan<byte> storedBody = TypedCheckoutReceiptRecords.Body(intent);
                 if (!requestedBody.SequenceEqual(storedBody) || !envelope.Versions.Equals(request.Versions) ||
                     !string.Equals(envelope.PhysicsIdentity, request.PhysicsIdentity, StringComparison.Ordinal) ||
@@ -119,6 +150,140 @@ namespace DragLab.Infrastructure
             return nextAggregate;
         }
 
+        internal static byte[] InsertCanonical(SqliteNative db, TypedCheckoutReceiptIntent request,
+            CheckoutReceiptResultBody receipt, byte[] aggregateBefore)
+        {
+            RequireTransaction(db);
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            if (receipt == null) throw new ArgumentNullException(nameof(receipt));
+            var intent = CheckoutReceiptIntentCodec.Decode(TypedCheckoutReceiptRecords.Body(request.IntentRecord));
+            ValidateCanonicalPair(intent, receipt, request.Versions, request.AcceptedTick, receipt.ReceiptId);
+            ValidatePresentEconomyReceipt(db, intent, receipt, request.AcceptedTick);
+            return Insert(db, request, receipt.ReceiptId, CheckoutReceiptResultCodec.Encode(receipt), aggregateBefore);
+        }
+
+        internal static CheckoutReceiptDigest[] ReadCanonicalHistory(SqliteNative db,
+            long generation, long storageCommit, long ledgerRevision)
+        {
+            RequireTransaction(db);
+            var parents = db.QueryValues("SELECT " + TypedCheckoutReceiptRecords.Columns(TypedCheckoutReceiptRecords.OperationTable) +
+                " FROM operation_receipts WHERE command_kind=? ORDER BY save_slot,reset_generation,operation_id",
+                0, TypedCheckoutReceiptRecords.CommandKind);
+            if (db.Scalar("SELECT COUNT(*) FROM cart_checkout_intents") != parents.Count.ToString(CultureInfo.InvariantCulture) ||
+                db.Scalar("SELECT COUNT(*) FROM cart_checkout_results") != parents.Count.ToString(CultureInfo.InvariantCulture))
+                throw new InvalidDataException("Checkout history has missing or unparented bodies.");
+            if (parents.Count == 0) return Array.Empty<CheckoutReceiptDigest>();
+            if (!long.TryParse(db.Scalar("SELECT last_economy_utc_ticks FROM profile_economy WHERE singleton=1"),
+                NumberStyles.None, CultureInfo.InvariantCulture, out long economyTick))
+                throw new InvalidDataException("Checkout history has no durable economy clock.");
+            var hashes = new List<CheckoutReceiptDigest>();
+            foreach (var parent in parents)
+            {
+                if (!(parent[0] is string slot) || !(parent[1] is long reset) || !(parent[2] is string operation))
+                    throw new InvalidDataException("Checkout history has an invalid identity shape.");
+                StateCommandIdentity identity;
+                try { identity = new StateCommandIdentity(slot, reset, operation); }
+                catch (ArgumentException error) { throw new InvalidDataException("Checkout history has an invalid identity.", error); }
+                var record = TypedCheckoutReceiptRecords.Materialize(TypedCheckoutReceiptRecords.OperationTable, identity, parent);
+                VerifyIntegrity(db, record);
+                var envelope = TypedCheckoutReceiptRecords.ReadOperation(record);
+                if (reset != generation || envelope.CommitAfter > storageCommit || envelope.LedgerAfter > ledgerRevision ||
+                    envelope.AcceptedTick > economyTick)
+                    throw new InvalidDataException("Checkout receipt is outside the durable owner clocks.");
+                var intent = ReadChild(db, TypedCheckoutReceiptRecords.IntentTable, identity, CheckoutReceiptIntentCodec.MaximumBytes);
+                var result = ReadChild(db, TypedCheckoutReceiptRecords.ResultTable, identity, CheckoutReceiptResultCodec.MaximumBytes);
+                if (intent == null || result == null)
+                    throw new InvalidDataException("Checkout operation is missing its required bodies.");
+                TypedCheckoutReceiptRecords.VerifyCheckoutBodies(envelope, intent, result);
+                ValidateCanonicalBodies(db, envelope, intent, result);
+                hashes.Add(new CheckoutReceiptDigest(intent, envelope.ReceiptId, envelope.AcceptedTick));
+                hashes.Add(new CheckoutReceiptDigest(result, envelope.ReceiptId, envelope.AcceptedTick));
+            }
+            return hashes.ToArray();
+        }
+
+        static void ValidateCanonicalBodies(SqliteNative db, CheckoutReceiptEnvelope envelope, TypedStateRecord intent, TypedStateRecord result)
+        {
+            var accepted = CheckoutReceiptIntentCodec.Decode(TypedCheckoutReceiptRecords.Body(intent));
+            var outcome = CheckoutReceiptResultCodec.Decode(TypedCheckoutReceiptRecords.Body(result));
+            ValidateCanonicalPair(accepted, outcome, envelope.Versions, envelope.AcceptedTick, envelope.ReceiptId);
+            ValidatePresentEconomyReceipt(db, accepted, outcome, envelope.AcceptedTick);
+        }
+
+        static void ValidatePresentEconomyReceipt(SqliteNative db, CheckoutReceiptIntentBody intent,
+            CheckoutReceiptResultBody result, long tick)
+        {
+            var rows = db.QueryValues("SELECT operation,target,revision,utc_ticks,cash_before,cash_after FROM economy_receipts WHERE id=? LIMIT 2", 0, result.ReceiptId);
+            if (rows.Count == 0) return; // The shorter economy window can evict this receipt.
+            var row = rows[0];
+            if (rows.Count != 1 || !Equals(row[0], "Parts cart") || !Equals(row[1], result.CarId) ||
+                !Equals(row[2], result.LedgerAfter) || !Equals(row[3], tick) ||
+                !Equals(row[4], (long)result.CashBefore) || !Equals(row[5], (long)result.CashAfter))
+                throw new InvalidDataException("Checkout result differs from its retained economy receipt.");
+            string[] Items(string kind) => db.Query(
+                "SELECT item_id FROM economy_receipt_items WHERE receipt_id=? AND item_kind=? ORDER BY item_order",
+                result.ReceiptId, kind).Select(item => item[0]).ToArray();
+            var disposed = result.Lines.SelectMany(line => line.Disposed);
+            var moved = Enumerable.Range(0, intent.Rows.Count).Select(intent.Rows.GetRow)
+                .Where(line => line.Action == CartAction.Move).Select(line => line.AssetId);
+            if (!Items("disposed").SequenceEqual(disposed, StringComparer.Ordinal) ||
+                !Items("retained").SequenceEqual(moved, StringComparer.Ordinal))
+                throw new InvalidDataException("Checkout asset evidence differs from its retained economy receipt.");
+        }
+
+        static void ValidateCanonicalPair(CheckoutReceiptIntentBody intent, CheckoutReceiptResultBody result,
+            StateCommandVersionFence versions, long acceptedTick, string receiptId)
+        {
+            if (acceptedTick < intent.IssuedTick || acceptedTick >= intent.ExpiresTick ||
+                intent.CarId != result.CarId || intent.QuoteId != receiptId || result.ReceiptId != receiptId ||
+                result.LedgerBefore != versions.ExpectedLedgerRevision || result.LedgerAfter != result.LedgerBefore + 1 ||
+                result.CommitBefore != versions.ExpectedStorageCommit || result.CommitAfter != result.CommitBefore + 1 ||
+                (long)result.CashBefore - result.CashAfter != intent.NetTotal || intent.Rows.Count != result.Lines.Count)
+                throw new InvalidDataException("Checkout receipt disagrees with the confirmed quote or durable versions.");
+            for (int i = 0; i < intent.Rows.Count; i++)
+            {
+                var line = intent.Rows.GetRow(i);
+                var outcome = result.Lines[i];
+                if (line.Action != outcome.Action)
+                    throw new InvalidDataException("Checkout receipt row action differs from the accepted cart.");
+                switch (line.Action)
+                {
+                    case CartAction.NewSet:
+                    case CartAction.NewUnits:
+                        int supplied = outcome.LocalUnits + outcome.HeldUnits + outcome.ExpressUnits;
+                        if (string.IsNullOrWhiteSpace(line.DefinitionId) || outcome.Acquired.Count != line.Quantity ||
+                            (line.Action == CartAction.NewUnits ? supplied != line.Quantity :
+                                supplied < line.Quantity || supplied > 256 * line.Quantity || supplied % line.Quantity != 0))
+                            throw new InvalidDataException("Checkout receipt disagrees with the accepted purchase quantities.");
+                        if (line.Action == CartAction.NewUnits && line.Install)
+                        {
+                            var positions = line.CopyPositions();
+                            if (positions.Length == 0 || positions.Length > line.Quantity ||
+                                positions.Any(string.IsNullOrWhiteSpace) || positions.Distinct(StringComparer.Ordinal).Count() != positions.Length)
+                                throw new InvalidDataException("Checkout receipt has invalid installed unit positions.");
+                        }
+                        break;
+                    case CartAction.BuyUsed:
+                        if (line.Quantity != 1 || outcome.Acquired.Count != 1 || outcome.Acquired[0] != line.AssetId ||
+                            string.IsNullOrWhiteSpace(line.DefinitionId) ||
+                            outcome.LocalUnits != 0 || outcome.HeldUnits != 0 || outcome.ExpressUnits != 0)
+                            throw new InvalidDataException("Checkout receipt disagrees with the accepted used part.");
+                        break;
+                    case CartAction.SellPart:
+                    case CartAction.SellUnit:
+                        if (line.Quantity != 1 || outcome.Disposed.Count == 0 || outcome.Disposed[0] != line.AssetId ||
+                            (line.Action == CartAction.SellUnit && outcome.Disposed.Count != 1))
+                            throw new InvalidDataException("Checkout receipt disagrees with the accepted sale.");
+                        break;
+                    case CartAction.Move:
+                        if (line.Quantity != 1 || outcome.Retained.Count == 0 || outcome.Retained[0] != line.AssetId ||
+                            line.Destination > InventoryKind.Engine || string.IsNullOrWhiteSpace(line.DestinationId))
+                            throw new InvalidDataException("Checkout receipt disagrees with the accepted move.");
+                        break;
+                }
+            }
+        }
+
         static void RequireTransaction(SqliteNative db)
         {
             if (db == null) throw new ArgumentNullException(nameof(db));
@@ -143,7 +308,7 @@ namespace DragLab.Infrastructure
         {
             object[] key = { identity.SaveSlot, identity.ResetGeneration, identity.OperationId };
             var rows = db.QueryValues("SELECT " + TypedCheckoutReceiptRecords.Columns(table) + " FROM " + table +
-                WhereIdentity, maximumBytes, key);
+                WhereIdentity + " LIMIT 2", maximumBytes, key);
             if (rows.Count == 0) return null;
             if (rows.Count != 1) throw new InvalidDataException("Checkout child identity has duplicate rows.");
             var record = TypedCheckoutReceiptRecords.Materialize(table, identity, rows[0]);

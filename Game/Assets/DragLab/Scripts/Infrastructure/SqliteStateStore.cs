@@ -447,14 +447,16 @@ namespace DragLab.Infrastructure
             if(value==null||value.Length!=64)throw new InvalidDataException("Invalid typed integrity hash length.");
             var bytes=new byte[32];for(int i=0;i<bytes.Length;i++)bytes[i]=byte.Parse(value.Substring(i*2,2),NumberStyles.HexNumber,CultureInfo.InvariantCulture);return bytes;
         }
-        static string AggregateV2(IEnumerable<StateRows.Row> legacy,IEnumerable<TypedStateRecord> typed)
+        static string AggregateV2(IEnumerable<StateRows.Row> legacy,IEnumerable<TypedStateRecord> typed,
+            IReadOnlyList<CheckoutReceiptDigest> receipts=null)
         {
             var sum=new byte[32];
             foreach(var row in legacy)Xor(sum,LegacyHash(row));
             foreach(var row in typed)Xor(sum,row.HashBytes());
+            if(receipts!=null)foreach(var receipt in receipts)Xor(sum,receipt.Hash);
             return Hex(sum);
         }
-        static void Xor(byte[] target,byte[] value){for(int i=0;i<target.Length;i++)target[i]^=value[i];}
+        static void Xor(byte[] target,ReadOnlySpan<byte> value){for(int i=0;i<target.Length;i++)target[i]^=value[i];}
         static void InsertTypedRecords(SqliteNative db,IEnumerable<TypedStateRecord> source)
         {
             foreach(var row in source)
@@ -494,12 +496,19 @@ namespace DragLab.Infrastructure
             string sql="INSERT INTO "+row.TableName+"("+names+") VALUES("+placeholders+") ON CONFLICT("+conflict+") DO UPDATE SET "+updates;
             using(var statement=db.Prepare(sql))statement.Execute(row.SqlValues());
         }
-        static TypedStateRecord[] SyncTypedProfileState(SqliteNative db,SqliteTypedProfileData source,bool preserveReceiptOrder=false)
+        static TypedStateRecord[] SyncTypedProfileState(SqliteNative db,SqliteTypedProfileData source,bool preserveReceiptOrder=false,
+            IReadOnlyList<CheckoutReceiptDigest> checkoutHistory=null)
         {
             var tables=new HashSet<string>(new[]{"profile_economy","fluid_states","economy_receipts","economy_receipt_items"},StringComparer.Ordinal);
             var old=ReadAllTypedRecords(db).Where(row=>tables.Contains(row.TableName)).ToArray();
             var next=source.StateRecords();
             if(preserveReceiptOrder)PreserveSchema4EconomyOrder(old,next);
+            if(checkoutHistory!=null&&checkoutHistory.Count!=0)
+            {
+                if(source.Economy.LastEconomyUtcTicks<checkoutHistory.Max(receipt=>receipt.AcceptedTick))
+                    throw new InvalidDataException("Legacy save would put checkout history ahead of the economy clock.");
+                PreserveCheckoutEconomyEvidence(old,next,checkoutHistory);
+            }
             var after=next.ToDictionary(row=>row.TableName+"\n"+row.RecordKey,StringComparer.Ordinal);
             foreach(var row in old.Where(row=>!after.ContainsKey(row.TableName+"\n"+row.RecordKey))
                 .OrderBy(row=>row.TableName=="economy_receipt_items"?0:row.TableName=="fluid_states"?1:2))DeleteTypedRecord(db,row);
@@ -580,11 +589,13 @@ namespace DragLab.Infrastructure
                 foreach(var row in typed)insert.Execute(row.TableName,row.RecordKey,row.HashHex());
             }
         }
-        static void VerifyV3Integrity(SqliteNative db,IEnumerable<StateRows.Row> source,IEnumerable<TypedStateRecord> typedRecords=null)
+        static void VerifyV3Integrity(SqliteNative db,IEnumerable<StateRows.Row> source,IEnumerable<TypedStateRecord> typedRecords=null,
+            IReadOnlyList<CheckoutReceiptDigest> receipts=null)
         {
             var expected=new Dictionary<string,string>(StringComparer.Ordinal);
             foreach(var row in source)expected.Add("legacy\n"+row.Id,Hex(LegacyHash(row)));
             foreach(var row in typedRecords??ReadAllTypedRecords(db))expected.Add(row.TableName+"\n"+row.RecordKey,row.HashHex());
+            if(receipts!=null)foreach(var receipt in receipts)expected.Add(receipt.Family+"\n"+receipt.Key,receipt.Hex);
             var actual=db.Query("SELECT family,record_key,row_hash_hex FROM record_integrity");
             if(actual.Count!=expected.Count)throw new InvalidDataException("Typed row integrity index has missing or extra records.");
             foreach(var row in actual)
@@ -722,7 +733,7 @@ namespace DragLab.Infrastructure
                 }
             }
         }
-        static SqliteStateLoadResult ReadStateSnapshot(SqliteNative db,PlayerProfile migratedProfile,Func<SqliteStateLoadResult,PlayerProfile> materializeLoaded,out Dictionary<string,StateRows.Row> legacyRows,bool allowEmptyNull=false,bool verifyV3Relations=false,TypedStateRecord[] schema4Rows=null)
+        static SqliteStateLoadResult ReadStateSnapshot(SqliteNative db,PlayerProfile migratedProfile,Func<SqliteStateLoadResult,PlayerProfile> materializeLoaded,out Dictionary<string,StateRows.Row> legacyRows,bool allowEmptyNull=false,bool verifyV3Relations=false,TypedStateRecord[] schema4Rows=null,IReadOnlyList<CheckoutReceiptDigest> receiptIntegrity=null)
         {
             if(int.TryParse(Meta(db,"profile_contract"),out int contract)&&contract>MechanicsOwnership.SaveVersion)
                 throw new NotSupportedException("Newer logical save contract; writes blocked.");
@@ -734,10 +745,10 @@ namespace DragLab.Infrastructure
             if(generation<0||commit<0)throw new InvalidDataException("Saved commit or reset generation is negative.");
             legacyRows=Rows(db);var typedRows=ReadAllTypedRecords(db);
             var integrityRows=schema4Rows==null||schema4Rows.Length==0?typedRows:typedRows.Concat(schema4Rows).ToArray();
-            VerifyV3Integrity(db,legacyRows.Values,integrityRows);
+            VerifyV3Integrity(db,legacyRows.Values,integrityRows,receiptIntegrity);
             if(verifyV3Relations)VerifyV3Relations(db,typedRows);
             string digest=Meta(db,"records_digest");
-            if(digest==null||digest!=AggregateV2(legacyRows.Values,integrityRows))throw new InvalidDataException("Database record digest mismatch.");
+            if(digest==null||digest!=AggregateV2(legacyRows.Values,integrityRows,receiptIntegrity))throw new InvalidDataException("Database record digest mismatch.");
             var typedData=SqliteTypedProfileData.FromStateRecords(typedRows);
             if(typedData.Economy==null)
             {
@@ -836,7 +847,6 @@ namespace DragLab.Infrastructure
                     if(schema4)
                     {
                         VerifySchema4Identity(db);
-                        RequireSupportedSchema4History(db);
                     }
                     else if(db.Scalar("PRAGMA user_version")!=SchemaVersion.ToString(CultureInfo.InvariantCulture))
                         throw new NotSupportedException("Save schema changed before acquiring the writer lock.");
@@ -858,7 +868,8 @@ namespace DragLab.Infrastructure
                     var after=snapshot.rows.ToDictionary(r=>r.Id,StringComparer.Ordinal);
                     long generation=schema4?VerifyMigrationClock(db,"reset_generation",populated):long.Parse(Meta(db,"reset_generation")??"0",CultureInfo.InvariantCulture);
                     var priorCheckout=schema4?Schema4CheckoutTables.Read(db):null;
-                    var storedIntegrity=schema4?VerifySchema4LegacyIntegrity(db,before,priorCheckout,oldCommit,generation,savedRevision):null;
+                    var receiptHistory=schema4?TypedCheckoutReceiptStorage.ReadCanonicalHistory(db,generation,oldCommit,savedRevision):null;
+                    var storedIntegrity=schema4?VerifySchema4LegacyIntegrity(db,before,priorCheckout,oldCommit,generation,savedRevision,receiptHistory):null;
                     var desiredCheckout=schema4?Schema4CheckoutOrder.Preserve(priorCheckout,snapshot.Schema4Rows):null;
                     if(schema4)
                     {
@@ -912,7 +923,7 @@ namespace DragLab.Infrastructure
                             contentRevision<0||string.IsNullOrEmpty(snapshot.physics))
                             throw new InvalidDataException("Legacy save is missing valid durable owner metadata.");
                         if(reset)db.Exec("DELETE FROM operation_receipts");
-                        var typedRows=SyncTypedProfileState(db,snapshot.typedData,schema4&&!reset);
+                        var typedRows=SyncTypedProfileState(db,snapshot.typedData,schema4&&!reset,reset?null:receiptHistory);
                         SaveMeasured(snapshot,"ownership delta SQL",ref timing);
                         // Preserve the pre-existing aggregate measurement label
                         // for SQLite domain verifier and historical comparisons.
@@ -925,7 +936,8 @@ namespace DragLab.Infrastructure
                                 throw new InvalidDataException("Schema 4 save has invalid ownership references.");
                             var persistedCheckout=Schema4CheckoutTables.Read(db);
                             VerifyCheckoutHashes(desiredCheckout,persistedCheckout);
-                            SetMeta(db,"records_digest",SyncSchema4LegacyIntegrity(db,storedIntegrity,snapshot.rows,typedRows.Concat(persistedCheckout)));
+                            SetMeta(db,"records_digest",SyncSchema4LegacyIntegrity(db,storedIntegrity,snapshot.rows,
+                                typedRows.Concat(persistedCheckout),reset?Array.Empty<CheckoutReceiptDigest>():receiptHistory));
                         }
                         else
                         {

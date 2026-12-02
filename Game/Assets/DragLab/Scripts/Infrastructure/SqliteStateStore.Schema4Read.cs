@@ -47,14 +47,15 @@ namespace DragLab.Infrastructure
             if (catalog == null) throw new ArgumentNullException(nameof(catalog));
             if (!db.IsInTransaction) throw new InvalidOperationException("Schema 4 reads require a caller-owned transaction.");
             VerifySchema4Identity(db);
-            RequireSupportedSchema4History(db);
 
             TypedStateRecord[] checkoutRows = Schema4CheckoutTables.Read(db);
             var coldRows = Rows(db);
             Schema4ColdProjection.VerifyCold(coldRows.Values);
             bool empty = db.Scalar("SELECT COUNT(*) FROM profile_economy") == "0";
-            VerifyMigrationClock(db, "reset_generation", !empty);
-            VerifyMigrationClock(db, "commit_id", !empty);
+            long generation = VerifyMigrationClock(db, "reset_generation", !empty);
+            long commit = VerifyMigrationClock(db, "commit_id", !empty);
+            long revision = VerifyMigrationClock(db, "ledger_revision", !empty);
+            var receiptIntegrity = TypedCheckoutReceiptStorage.ReadCanonicalHistory(db, generation, commit, revision);
             if (empty && checkoutRows.Length != 0)
                 throw new InvalidDataException("Empty bootstrap contains schema 4 profile authority rows.");
             return ReadStateSnapshot(db, null, loaded =>
@@ -69,7 +70,7 @@ namespace DragLab.Infrastructure
                 loaded.TypedData.ApplyTo(cold);
                 LegacyProfileDecoder.ValidateLoadedV12(cold, catalog);
                 return cold;
-            }, out _, true, true, checkoutRows);
+            }, out _, true, true, checkoutRows, receiptIntegrity);
         }
 
         static PlayerProfile MaterializeSchema3ForMigration(SqliteStateLoadResult input, MechanicalCatalog catalog)
@@ -101,14 +102,5 @@ namespace DragLab.Infrastructure
             RequireTriggerFreeMigrationSchema(db);
         }
 
-        static void RequireSupportedSchema4History(SqliteNative db)
-        {
-            // The complete checkout contract will supply bounds for the opaque receipts.
-            foreach (string table in new[] { "cart_checkout_intents", "cart_checkout_results" })
-                if (db.Scalar("SELECT 1 FROM " + table + " LIMIT 1") != null)
-                    throw new NotSupportedException("Schema 4 checkout receipts require their bounded read contract.");
-            if (db.Scalar("SELECT 1 FROM operation_receipts WHERE command_kind=? LIMIT 1", TypedCheckoutReceiptRecords.CommandKind) != null)
-                throw new NotSupportedException("CartCheckout operation receipts require their bounded read contract.");
-        }
     }
 }
