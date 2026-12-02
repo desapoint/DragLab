@@ -8,7 +8,7 @@ using System.Text;
 namespace DragLab.Infrastructure
 {
     /// <summary>Typed transport for the sixteen profile-owned schema 4 tables.</summary>
-    internal static class Schema4CheckoutTables
+    internal static partial class Schema4CheckoutTables
     {
         sealed class Table
         {
@@ -201,10 +201,10 @@ namespace DragLab.Infrastructure
                 " WHERE " + string.Join(" AND ", table.Key.Select((column, i) => table.Columns[column] + "=?" + (updates.Length + i + 1).ToString(CultureInfo.InvariantCulture)));
         }
 
-        static Dictionary<string, UniqueIndex[]> ReadUniqueIndexes(SqliteNative db)
+        static Dictionary<string, UniqueIndex[]> ReadUniqueIndexes(SqliteNative db, IEnumerable<Table> selected = null)
         {
             var result = new Dictionary<string, UniqueIndex[]>(StringComparer.Ordinal);
-            foreach (var table in Tables)
+            foreach (var table in selected ?? Tables)
             {
                 var indexes = new List<UniqueIndex>();
                 foreach (var index in db.Query("PRAGMA index_list('" + table.Name + "')"))
@@ -224,16 +224,16 @@ namespace DragLab.Infrastructure
             Dictionary<string, UniqueIndex[]> uniqueIndexes)
         {
             var staged = new HashSet<(string Table, string Key)>();
-            foreach (var table in Tables)
-            foreach (var index in uniqueIndexes[table.Name])
+            foreach (var table in uniqueIndexes)
+            foreach (var index in table.Value)
             {
                 var holders = new Dictionary<string, (string Table, string Key)> (StringComparer.Ordinal);
-                foreach (var old in oldRows.Where(p => p.Key.Table == table.Name))
+                foreach (var old in oldRows.Where(p => p.Key.Table == table.Key))
                 {
                     var signature = UniqueSignature(old.Value, index.Columns);
                     if (signature != null) holders[signature] = old.Key;
                 }
-                foreach (var incoming in newRows.Where(p => p.Key.Table == table.Name))
+                foreach (var incoming in newRows.Where(p => p.Key.Table == table.Key))
                 {
                     var signature = UniqueSignature(incoming.Value, index.Columns);
                     if (signature == null || !holders.TryGetValue(signature, out var holder) || holder == incoming.Key) continue;

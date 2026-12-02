@@ -1,0 +1,481 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using DragLab.Domain.Mechanics;
+
+namespace DragLab.Infrastructure
+{
+    internal static partial class SqliteStateStore
+    {
+        const int CheckoutSchema = 4;
+
+        internal static TypedCheckoutWriteOutcome CommitCheckout(TypedSaveSlotBinding binding, TypedCheckoutWriteCommand command)
+        {
+            if (command == null || !command.ExpectedBinding.Matches(binding))
+                return CheckoutWriteFailure(TypedCheckoutCommitStatus.Rejected, "Selected checkout save changed.");
+            try
+            {
+                lock (gate)
+                {
+                    string path = binding.CanonicalPath;
+                    if (path != Primary(path) || migrations == null || !IsDatabase(path))
+                        return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, "Selected checkout database is unavailable.");
+                    using var db = new SqliteNative(path);
+                    db.Exec("BEGIN IMMEDIATE");
+                    bool verifiedAbsent = false;
+                    try
+                    {
+                        FailureInjection?.Invoke("checkout:after-begin");
+                        VerifySchema4Identity(db);
+                        long generation = VerifyMigrationClock(db, "reset_generation", true);
+                        long commit = VerifyMigrationClock(db, "commit_id", true);
+                        ResolveResetIntent(path, generation, commit);
+                        if (generation != binding.ResetGeneration || generation < ResetFloor(path))
+                            return CheckoutWriteFailure(TypedCheckoutCommitStatus.Rejected, "Checkout save generation changed.");
+
+                        var observed = TypedCheckoutReceiptStorage.ReadCanonical(db, command.Intent);
+                        switch (observed.Status)
+                        {
+                            case CheckoutReceiptStatus.Replayed:
+                                if (observed.Envelope.CommitAfter > commit ||
+                                    observed.Envelope.LedgerAfter > VerifyMigrationClock(db, "ledger_revision", true))
+                                    throw new InvalidDataException("Checkout receipt is ahead of the durable owner.");
+                                var result = CheckoutReceiptResultCodec.Decode(TypedCheckoutReceiptRecords.Body(observed.Result));
+                                db.Exec("ROLLBACK");
+                                InvalidateRowsAfterTypedCommit(path, commit);
+                                return new TypedCheckoutWriteOutcome(TypedCheckoutCommitStatus.Replayed, result, null, commit);
+                            case CheckoutReceiptStatus.Conflict:
+                                return CheckoutWriteFailure(TypedCheckoutCommitStatus.IntentMismatch, observed.Error);
+                            case CheckoutReceiptStatus.OutcomeUnknown:
+                                return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, observed.Error);
+                            case CheckoutReceiptStatus.Absent:
+                                verifiedAbsent = true;
+                                break;
+                            default:
+                                throw new InvalidDataException("Unsupported checkout receipt observation.");
+                        }
+
+                        var intent = CheckoutReceiptIntentCodec.Decode(TypedCheckoutReceiptRecords.Body(command.Intent.IntentRecord));
+                        VerifyCheckoutOwner(db, command, intent, commit);
+                        VerifyCheckoutRows(db, command.Rows);
+                        VerifyCheckoutCommerce(db, command);
+                        TypedStateRecord economy = ReadCheckoutEconomy(db);
+                        VerifyCheckoutRow(db, command.ExpectedEconomy, economy, true);
+                        if (command.Intent.AcceptedTick < SqliteEconomyState.FromStateRecord(economy).LastEconomyUtcTicks)
+                            throw new InvalidDataException("Checkout was accepted before the economy clock.");
+                        long order = VerifyCheckoutReceiptWindow(db, command);
+                        byte[] aggregate = ReadCheckoutAggregate(db);
+                        FailureInjection?.Invoke("checkout:after-verify");
+
+                        Schema4CheckoutTables.ApplyScopedRows(db, command.Rows);
+                        ApplyCheckoutIntegrity(db, command.Rows, aggregate);
+                        VerifyCheckoutProjections(db, command.Rows);
+                        VerifyCheckoutAssets(db, command);
+                        var nextEconomy = new SqliteEconomyState(command.Result.CashAfter, command.Result.LedgerAfter,
+                            command.Intent.AcceptedTick).AsStateRecord();
+                        UpsertTypedRecord(db, nextEconomy);
+                        ReplaceCheckoutIntegrity(db, economy, nextEconomy, aggregate);
+                        FailureInjection?.Invoke("checkout:after-state-rows");
+
+                        if (command.ReceiptCount == FluidReceiptLimit)
+                            EvictCheckoutEconomyReceipt(db, command.OldestReceiptId, aggregate);
+                        InsertCheckoutEconomyReceipt(db, intent, command, order, aggregate);
+                        aggregate = TypedCheckoutReceiptStorage.InsertCanonical(db, command.Intent, command.Result, aggregate);
+                        SetMeta(db, "records_digest", Hex(aggregate));
+                        SetMeta(db, "commit_id", command.Result.CommitAfter.ToString(CultureInfo.InvariantCulture));
+                        SetMeta(db, "ledger_revision", command.Result.LedgerAfter.ToString(CultureInfo.InvariantCulture));
+                        FailureInjection?.Invoke("checkout:after-receipts");
+                        FailureInjection?.Invoke("checkout:before-commit");
+                        if (generation < ResetFloor(path))
+                            throw new InvalidDataException("Checkout was fenced by a newer reset.");
+                        db.Exec("COMMIT");
+                        InvalidateRowsAfterTypedCommit(path, command.Result.CommitAfter);
+                        ScheduleBackup(path, CheckoutSchema);
+                        FailureInjection?.Invoke("checkout:after-commit");
+                        return new TypedCheckoutWriteOutcome(TypedCheckoutCommitStatus.Committed, command.Result, null, command.Result.CommitAfter);
+                    }
+                    catch (Exception error)
+                    {
+                        if (db.IsInTransaction)
+                        {
+                            try { db.Exec("ROLLBACK"); }
+                            catch { return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, error.Message); }
+                            if (verifiedAbsent) return CheckoutWriteFailure(TypedCheckoutCommitStatus.Rejected, error.Message);
+                        }
+                        return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, error.Message);
+                    }
+                }
+            }
+            catch (Exception error) { return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, error.Message); }
+        }
+
+        static TypedCheckoutWriteOutcome CheckoutWriteFailure(TypedCheckoutCommitStatus status, string message)
+            => new TypedCheckoutWriteOutcome(status, null, message);
+
+        static void VerifyCheckoutOwner(SqliteNative db, TypedCheckoutWriteCommand command, CheckoutReceiptIntentBody intent, long commit)
+        {
+            var fence = command.Intent.Versions;
+            if (commit != fence.ExpectedStorageCommit || VerifyMigrationClock(db, "ledger_revision", true) != fence.ExpectedLedgerRevision ||
+                VerifyMigrationClock(db, "content_revision", true) != fence.ExpectedContentVersion ||
+                Meta(db, "physics_identity") != command.Intent.PhysicsIdentity ||
+                Meta(db, "profile_contract") != MechanicsOwnership.SaveVersion.ToString(CultureInfo.InvariantCulture))
+                throw new InvalidDataException("Checkout owner versions changed.");
+            if (db.Scalar("SELECT 1 FROM owners WHERE id=? AND kind='car'", intent.CarId) == null ||
+                db.Scalar("SELECT 1 FROM pending_checkpoints LIMIT 1") != null)
+                throw new InvalidDataException("Reconcile the current vehicle and race checkpoint before checking out.");
+        }
+
+        static readonly string[] CheckoutHoldTables = { "parts_cart_hold", "parts_cart_lines", "parts_cart_positions", "parts_cart_supply" };
+
+        static void VerifyCheckoutCommerce(SqliteNative db, TypedCheckoutWriteCommand command)
+        {
+            bool hasHold = db.Scalar("SELECT 1 FROM parts_cart_hold WHERE singleton=1") != null;
+            bool removes = command.Rows.Any(delta => delta.Key.TableName == "parts_cart_hold" && delta.After == null);
+            var disposition = hasHold ? removes ? CheckoutReceiptHoldDisposition.Released : CheckoutReceiptHoldDisposition.Retained
+                : CheckoutReceiptHoldDisposition.None;
+            if (disposition != command.Result.HoldDisposition)
+                throw new InvalidDataException("Checkout disposition disagrees with the durable reservation.");
+            var expectedDebits = new Dictionary<(long Generation, long Order), long>();
+            if (command.StockAllocations.Count != 0)
+            {
+                long epoch = long.Parse(db.Scalar("SELECT market_generation FROM parts_commerce_epoch WHERE singleton=1"), CultureInfo.InvariantCulture);
+                foreach (var allocation in command.StockAllocations)
+                {
+                    var alias = allocation.Alias;
+                    if (alias == null) continue;
+                    VerifyCheckoutRow(db, alias, Schema4CheckoutTables.ReadScopedRow(db, alias), true);
+                    var key = (alias.ReadInt64("market_generation"), alias.ReadInt64("stock_order"));
+                    if (key.Item1 != epoch) throw new InvalidDataException("Checkout stock allocation targets a stale epoch.");
+                    long debit = (long)command.Result.Lines[allocation.LineIndex].LocalUnits + allocation.CurrentGenerationHeldUnits;
+                    if (debit == 0) continue;
+                    expectedDebits.TryGetValue(key, out long prior);
+                    expectedDebits[key] = checked(prior + debit);
+                }
+            }
+            foreach (var delta in command.Rows)
+            {
+                if (CheckoutRowsEqual(delta.Before, delta.After)) continue;
+                if (CheckoutHoldTables.Contains(delta.Key.TableName, StringComparer.Ordinal) &&
+                    (disposition != CheckoutReceiptHoldDisposition.Released || delta.After != null))
+                    throw new InvalidDataException("Checkout can only remove the complete durable reservation.");
+                if (delta.Key.TableName == "owners" || delta.Key.TableName == "parts_commerce_epoch" || delta.Key.TableName == "new_part_aliases")
+                    throw new InvalidDataException("Checkout cannot change owner roots, market epochs or stock aliases.");
+                if (delta.Key.TableName == "new_part_stock")
+                {
+                    var key = (delta.Key.ReadInt64("market_generation"), delta.Key.ReadInt64("stock_order"));
+                    if (delta.Before == null || delta.After == null || !expectedDebits.TryGetValue(key, out long expectedDebit) ||
+                        delta.Before.ReadInt64("initial_units") != delta.After.ReadInt64("initial_units") ||
+                        delta.Before.ReadInt64("delivery_percent") != delta.After.ReadInt64("delivery_percent") ||
+                        delta.Before.ReadInt64("discovered") != delta.After.ReadInt64("discovered") ||
+                        checked(delta.Before.ReadInt64("units") - delta.After.ReadInt64("units")) != expectedDebit)
+                        throw new InvalidDataException("Checkout stock change is outside the accepted products and supply policy.");
+                    expectedDebits.Remove(key);
+                }
+            }
+            if (expectedDebits.Count != 0)
+                throw new InvalidDataException("Checkout stock debit disagrees with its supply receipt.");
+        }
+
+        static bool CheckoutRowsEqual(TypedStateRecord before, TypedStateRecord after)
+            => ReferenceEquals(before, after) || before != null && after != null &&
+                before.CanonicalBytes().AsSpan().SequenceEqual(after.CanonicalBytes());
+
+        static void VerifyCheckoutRows(SqliteNative db, IReadOnlyList<CheckoutRowDelta> rows)
+        {
+            foreach (var delta in rows)
+                VerifyCheckoutRow(db, delta.Key, Schema4CheckoutTables.ReadScopedRow(db, delta.Key),
+                    Schema4CheckoutTables.TracksIntegrity(delta.Key.TableName), delta.Before);
+        }
+
+        static void VerifyCheckoutRow(SqliteNative db, TypedStateRecord expected, TypedStateRecord actual, bool authenticated)
+            => VerifyCheckoutRow(db, expected, actual, authenticated, expected);
+
+        static void VerifyCheckoutRow(SqliteNative db, TypedStateRecord key, TypedStateRecord actual,
+            bool authenticated, TypedStateRecord expected)
+        {
+            if (!CheckoutRowsEqual(expected, actual))
+                throw new InvalidDataException("Checkout dependency changed: " + key.TableName + ".");
+            if (authenticated && db.Scalar("SELECT row_hash_hex FROM record_integrity WHERE family=? AND record_key=?",
+                key.TableName, key.RecordKey) != actual?.HashHex())
+                throw new InvalidDataException("Checkout dependency integrity changed: " + key.TableName + ".");
+        }
+
+        static TypedStateRecord ReadCheckoutEconomy(SqliteNative db)
+        {
+            var rows = db.Query("SELECT singleton,cash,revision,last_economy_utc_ticks FROM profile_economy WHERE singleton=1");
+            if (rows.Count != 1) throw new InvalidDataException("Checkout economy singleton is missing.");
+            return CreateTypedRecord(SqliteEconomyState.Table, rows[0]);
+        }
+
+        static long VerifyCheckoutReceiptWindow(SqliteNative db, TypedCheckoutWriteCommand command)
+        {
+            var rows = db.Query("SELECT id,receipt_order FROM economy_receipts ORDER BY receipt_order LIMIT 257");
+            if (rows.Count != command.ReceiptCount ||
+                (rows.Count == 0 ? null : rows[0][0]) != command.OldestReceiptId ||
+                (rows.Count == 0 ? -1L : long.Parse(rows[rows.Count - 1][1], CultureInfo.InvariantCulture)) != command.LatestReceiptOrder ||
+                rows.Any(row => row[0] == command.Result.ReceiptId))
+                throw new InvalidDataException("Checkout economy receipt window changed.");
+            return checked(command.LatestReceiptOrder + 1);
+        }
+
+        static byte[] ReadCheckoutAggregate(SqliteNative db)
+        {
+            if (Meta(db, "digest_algorithm") != "xor-sha256-records-v2")
+                throw new InvalidDataException("Unsupported checkout integrity aggregate.");
+            string text = Meta(db, "records_digest");
+            byte[] value = FromHex(text);
+            if (Hex(value) != text) throw new InvalidDataException("Noncanonical checkout integrity aggregate.");
+            return value;
+        }
+
+        static void ApplyCheckoutIntegrity(SqliteNative db, IReadOnlyList<CheckoutRowDelta> rows, byte[] aggregate)
+        {
+            foreach (var delta in rows)
+            {
+                if (!CheckoutRowsEqual(delta.After, Schema4CheckoutTables.ReadScopedRow(db, delta.Key)))
+                    throw new InvalidDataException("Persisted checkout row differs from the prepared effect.");
+                if (Schema4CheckoutTables.TracksIntegrity(delta.Key.TableName) && !CheckoutRowsEqual(delta.Before, delta.After))
+                    ReplaceCheckoutIntegrity(db, delta.Before, delta.After, aggregate);
+            }
+        }
+
+        static void ReplaceCheckoutIntegrity(SqliteNative db, TypedStateRecord before, TypedStateRecord after, byte[] aggregate)
+        {
+            if (before != null) Xor(aggregate, before.HashBytes());
+            if (after != null)
+            {
+                Xor(aggregate, after.HashBytes());
+                using var write = db.Prepare("INSERT INTO record_integrity(family,record_key,row_hash_hex) VALUES(?,?,?) " +
+                    "ON CONFLICT(family,record_key) DO UPDATE SET row_hash_hex=excluded.row_hash_hex");
+                write.Execute(after.TableName, after.RecordKey, after.HashHex());
+            }
+            else
+            {
+                using var remove = db.Prepare("DELETE FROM record_integrity WHERE family=? AND record_key=?");
+                remove.Execute(before.TableName, before.RecordKey);
+            }
+        }
+
+        static void EvictCheckoutEconomyReceipt(SqliteNative db, string id, byte[] aggregate)
+        {
+            var parentRows = db.Query("SELECT " + string.Join(",", TableColumns(SqliteEconomyReceipt.Table)) + " FROM economy_receipts WHERE id=?", id);
+            if (parentRows.Count != 1) throw new InvalidDataException("Checkout eviction receipt is missing.");
+            var parent = CreateTypedRecord(SqliteEconomyReceipt.Table, parentRows[0]);
+            var items = db.Query("SELECT receipt_id,item_kind,item_order,item_id FROM economy_receipt_items WHERE receipt_id=?", id)
+                .Select(row => CreateTypedRecord("economy_receipt_items", row)).ToArray();
+            VerifyCheckoutRow(db, parent, parent, true);
+            foreach (var item in items) VerifyCheckoutRow(db, item, item, true);
+            using var delete = db.Prepare("DELETE FROM economy_receipts WHERE id=?");
+            delete.Execute(id); // The foreign key deletes the already authenticated item rows.
+            foreach (var item in items) ReplaceCheckoutIntegrity(db, item, null, aggregate);
+            ReplaceCheckoutIntegrity(db, parent, null, aggregate);
+        }
+
+        static void InsertCheckoutEconomyReceipt(SqliteNative db, CheckoutReceiptIntentBody intent, TypedCheckoutWriteCommand command,
+            long order, byte[] aggregate)
+        {
+            var result = command.Result;
+            var moved = Enumerable.Range(0, intent.Rows.Count).Select(intent.Rows.GetRow)
+                .Where(row => row.Action == CartAction.Move).Select(row => row.AssetId);
+            var receipt = new SqliteEconomyReceipt(result.ReceiptId, order, "Parts cart", result.CarId, result.LedgerAfter,
+                command.Intent.AcceptedTick, result.CashBefore, result.CashAfter, 0, 0, 0,
+                result.Lines.SelectMany(line => line.Disposed), moved);
+            var rows = new[] { receipt.AsStateRecord() }.Concat(receipt.ItemStateRecords()).ToArray();
+            foreach (var row in rows) VerifyCheckoutRow(db, row, null, true, null);
+            InsertTypedRecords(db, rows);
+            foreach (var row in rows) ReplaceCheckoutIntegrity(db, null, row, aggregate);
+        }
+
+        static void VerifyCheckoutProjections(SqliteNative db, IReadOnlyList<CheckoutRowDelta> rows)
+        {
+            var changed = rows.Where(delta => !CheckoutRowsEqual(delta.Before, delta.After));
+            var parts = new HashSet<string>(StringComparer.Ordinal);
+            var members = new HashSet<string>(StringComparer.Ordinal);
+            var slots = new HashSet<(string Owner, string Slot)>();
+            var engines = new HashSet<string>(StringComparer.Ordinal);
+            var cars = new HashSet<string>(StringComparer.Ordinal);
+            void Add(HashSet<string> set, TypedStateRecord row, string name)
+            {
+                var field = row?.Fields().Single(value => value.Name == name);
+                if (field != null && field.Kind == TypedStateValueKind.Text && !string.IsNullOrEmpty(field.TextValue))
+                    set.Add(field.TextValue);
+            }
+            foreach (var delta in changed)
+            {
+                var row = delta.Key;
+                switch (row.TableName)
+                {
+                    case "part_hardware":
+                    case "part_conditions": parts.Add(row.ReadText("part_id")); break;
+                    case "part_members":
+                        members.Add(row.ReadText("member_id"));
+                        Add(parts, delta.Before, "part_id"); Add(parts, delta.After, "part_id"); break;
+                    case "loose_part_units": members.Add(row.ReadText("member_id")); break;
+                    case "parts_dealer_listings":
+                        Add(parts, delta.Before, "part_id"); Add(parts, delta.After, "part_id");
+                        Add(members, delta.Before, "member_id"); Add(members, delta.After, "member_id"); break;
+                    case "components": parts.Add(row.ReadText("id")); break;
+                    case "owner_slot_bindings":
+                    case "installed_slots":
+                        slots.Add((row.ReadText("owner_id"), row.ReadText("slot")));
+                        Add(parts, delta.Before, "part_id"); Add(parts, delta.After, "part_id"); break;
+                    case "engine_placements":
+                        engines.Add(row.ReadText("engine_id"));
+                        Add(cars, delta.Before, "parent_vehicle_id"); Add(cars, delta.After, "parent_vehicle_id"); break;
+                    case "car_engine_links":
+                        cars.Add(row.ReadText("car_id"));
+                        Add(engines, delta.Before, "engine_assembly_id"); Add(engines, delta.After, "engine_assembly_id"); break;
+                    case TypedActiveTuneRecord.Table:
+                        if (db.Scalar("SELECT 1 FROM owners WHERE id=? AND kind IN ('car','engine')", row.ReadText("owner_id")) == null)
+                            throw new InvalidDataException("Checkout tune refers to an invalid owner.");
+                        break;
+                    case "fluid_states":
+                        var owners = row.ReadText("owner_kind") == "car" ? cars : engines;
+                        owners.Add(row.ReadText("owner_id"));
+                        break;
+                }
+            }
+            foreach (string car in cars)
+            {
+                var links = db.Query("SELECT engine_assembly_id FROM car_engine_links WHERE car_id=?", car);
+                if (links.Count != 1 || db.Scalar("SELECT kind FROM owners WHERE id=?", car) != "car" ||
+                    db.Scalar("SELECT 1 FROM fluid_states WHERE owner_kind='car' AND owner_id=?", car) == null ||
+                    !string.IsNullOrEmpty(links[0][0]) && db.Scalar("SELECT parent_vehicle_id FROM engine_placements WHERE engine_id=?", links[0][0]) != car)
+                    throw new InvalidDataException("Checkout car engine link or fluid owner is incomplete.");
+            }
+            foreach (string engine in engines)
+            {
+                var placements = db.Query("SELECT parent_vehicle_id FROM engine_placements WHERE engine_id=?", engine);
+                if (placements.Count != 1 || db.Scalar("SELECT kind FROM owners WHERE id=?", engine) != "engine")
+                    throw new InvalidDataException("Checkout engine placement or owner is missing.");
+                string parent = placements[0][0];
+                bool attached = !string.IsNullOrEmpty(parent);
+                bool hasFluid = db.Scalar("SELECT 1 FROM fluid_states WHERE owner_kind='engine' AND owner_id=?", engine) != null;
+                if (hasFluid == attached ||
+                    attached && db.Scalar("SELECT engine_assembly_id FROM car_engine_links WHERE car_id=?", parent) != engine)
+                    throw new InvalidDataException("Checkout engine placement or fluid owner is incomplete.");
+                foreach (var owned in db.Query("SELECT id FROM components WHERE owner_id=?", engine)) parts.Add(owned[0]);
+            }
+            foreach (string id in parts)
+            {
+                var hardware = Schema4CheckoutTables.ReadScopedPart(db, id, out long? order);
+                VerifyCheckoutPartListing(db, id, hardware, order);
+                var active = order.HasValue ? hardware : null;
+                var expected = new List<string[]>();
+                if (active != null) expected.Add(new[] { active.definitionId, string.IsNullOrEmpty(active.ownerId) ? null : active.ownerId,
+                    ((int)active.location).ToString(CultureInfo.InvariantCulture) });
+                var projection = db.Query("SELECT definition_id,owner_id,location FROM components WHERE id=?", id);
+                if (!RowsEqual(expected, projection))
+                    throw new InvalidDataException("Checkout component projection differs from part ownership.");
+                var bindings = db.Query("SELECT owner_id,slot FROM owner_slot_bindings WHERE part_id=?", id);
+                var fitted = db.Query("SELECT owner_id,slot FROM installed_slots WHERE part_id=?", id);
+                bool needsBinding = active != null && active.location != PartLocation.Inventory;
+                if (!RowsEqual(bindings, fitted) || bindings.Count != (needsBinding ? 1 : 0))
+                    throw new InvalidDataException("Checkout fitted ownership is missing its declared binding.");
+                if (needsBinding)
+                {
+                    bool assembly = active.location == PartLocation.Assembly;
+                    string kind = assembly ? "engine" : "car";
+                    string owner = active.ownerId;
+                    if (db.Scalar("SELECT kind FROM owners WHERE id=?", owner) != kind)
+                        throw new InvalidDataException("Checkout part refers to the wrong owner kind.");
+                    if (assembly)
+                    {
+                        string parent = db.Scalar("SELECT parent_vehicle_id FROM engine_placements WHERE engine_id=?", owner);
+                        if (!string.IsNullOrEmpty(parent)) owner = parent;
+                    }
+                    if (bindings[0][0] != owner || bindings[0][1] != active.slot)
+                        throw new InvalidDataException("Checkout slot differs from its part hardware binding.");
+                }
+            }
+            foreach (string member in members) VerifyCheckoutLooseMember(db, member);
+            foreach (var key in slots)
+            {
+                var binding = db.Scalar("SELECT part_id FROM owner_slot_bindings WHERE owner_id=? AND slot=?", key.Owner, key.Slot);
+                var projection = db.Scalar("SELECT part_id FROM installed_slots WHERE owner_id=? AND slot=?", key.Owner, key.Slot);
+                if (binding != projection)
+                    throw new InvalidDataException("Checkout installation projection differs from slot authority.");
+            }
+            foreach (string owner in slots.Select(key => key.Owner).Distinct(StringComparer.Ordinal))
+                if (db.Scalar("SELECT CASE WHEN COUNT(*)=0 OR (MIN(binding_order)=0 AND MAX(binding_order)=COUNT(*)-1) " +
+                    "THEN 1 ELSE 0 END FROM owner_slot_bindings WHERE owner_id=?", owner) != "1")
+                    throw new InvalidDataException("Checkout slot orders must be dense for an affected owner.");
+        }
+
+        static void VerifyCheckoutPartListing(SqliteNative db, string id, PartInstance hardware, long? ownedOrder)
+        {
+            var listing = Schema4CheckoutTables.ReadScopedTextKey(db, TypedPartInventoryRecords.DealerTable, id);
+            if (hardware != null && !ownedOrder.HasValue)
+            {
+                if (listing == null) throw new InvalidDataException("Checkout dealer hardware is missing its listing.");
+                TypedPartInventoryRecords.RestoreDealer(listing, hardware, null, null, null, out _);
+            }
+            else if (listing != null && (hardware != null || listing.Fields().Any(field =>
+                field.Name == "part_id" && field.Kind != TypedStateValueKind.Null)))
+                throw new InvalidDataException("Checkout dealer listing has no unowned hardware.");
+        }
+
+        static void VerifyCheckoutLooseMember(SqliteNative db, string id)
+        {
+            var member = Schema4CheckoutTables.ReadScopedTextKey(db, "part_members", id);
+            var wrapper = Schema4CheckoutTables.ReadScopedTextKey(db, TypedPartInventoryRecords.LooseTable, id);
+            var listing = Schema4CheckoutTables.ReadScopedTextKey(db, TypedPartInventoryRecords.DealerTable, id);
+            bool attached = member != null && member.Fields().Any(field =>
+                field.Name == "part_id" && field.Kind != TypedStateValueKind.Null);
+            if (member == null || attached)
+            {
+                if (wrapper != null || listing != null && listing.Fields().Any(field =>
+                    field.Name == "member_id" && field.Kind != TypedStateValueKind.Null))
+                    throw new InvalidDataException("Checkout loose unit requires an unparented member.");
+                return;
+            }
+            if (wrapper == null) throw new InvalidDataException("Checkout detached member is missing its loose inventory wrapper.");
+            var unit = TypedPartInventoryRecords.RestoreLoose(wrapper, member, out long? ownedOrder);
+            if (ownedOrder.HasValue != (listing == null))
+                throw new InvalidDataException("Checkout loose unit must belong to inventory or the dealer.");
+            if (listing != null) TypedPartInventoryRecords.RestoreDealer(listing, null, null, unit, ownedOrder, out _);
+        }
+
+        static void VerifyCheckoutAssets(SqliteNative db, TypedCheckoutWriteCommand command)
+        {
+            var changed = command.Rows.Where(delta => !CheckoutRowsEqual(delta.Before, delta.After))
+                .ToDictionary(delta => (delta.Key.TableName, delta.Key.RecordKey));
+            static bool HasOwner(TypedStateRecord row, string column) =>
+                row != null && row.Fields().Single(field => field.Name == column).Kind != TypedStateValueKind.Null;
+            bool Acquired(string id)
+            {
+                if (changed.TryGetValue(("part_hardware", id), out var part) &&
+                    HasOwner(part.After, "owned_order") && !HasOwner(part.Before, "owned_order")) return true;
+                if (changed.TryGetValue(("loose_part_units", id), out var unit) &&
+                    HasOwner(unit.After, "owned_order") && !HasOwner(unit.Before, "owned_order")) return true;
+                return changed.TryGetValue(("part_members", id), out var member) &&
+                    HasOwner(member.After, "part_id") && !HasOwner(member.Before, "part_id");
+            }
+            foreach (var line in command.Result.Lines)
+            {
+                if (line.Acquired.Any(id => !Acquired(id)))
+                    throw new InvalidDataException("Checkout result lacks an affected-row acquisition.");
+                foreach (string id in line.Acquired.Concat(line.Retained))
+                    if (db.Scalar("SELECT EXISTS(SELECT 1 FROM components WHERE id=?1) OR " +
+                        "EXISTS(SELECT 1 FROM loose_part_units WHERE member_id=?1 AND owned_order IS NOT NULL) OR " +
+                        "EXISTS(SELECT 1 FROM part_members m JOIN part_hardware p ON p.part_id=m.part_id WHERE m.member_id=?1 AND p.owned_order IS NOT NULL) OR " +
+                        "EXISTS(SELECT 1 FROM owners WHERE id=?1 AND kind='engine')", id) != "1")
+                        throw new InvalidDataException("Checkout result identifies an asset that is not owned after purchase.");
+                for (int i = 0; i < line.Disposed.Count; i++)
+                {
+                    string id = line.Disposed[i];
+                    string root = line.Disposed[0];
+                    if (i == 0 && (!changed.TryGetValue(("parts_dealer_listings", root), out var listing) ||
+                        listing.Before != null || listing.After == null))
+                        throw new InvalidDataException("Checkout sale lacks a new dealer listing.");
+                    string exists = i == 0
+                        ? db.Scalar("SELECT 1 FROM parts_dealer_listings WHERE listing_id=?", id)
+                        : db.Scalar("SELECT 1 FROM part_members WHERE member_id=? AND part_id=?", id, root);
+                    if (exists == null) throw new InvalidDataException("Checkout result identifies a missing dealer asset.");
+                }
+            }
+        }
+    }
+}

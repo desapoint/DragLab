@@ -231,7 +231,7 @@ namespace DragLab.Infrastructure
                 throw new InvalidDataException("Checkout asset evidence differs from its retained economy receipt.");
         }
 
-        static void ValidateCanonicalPair(CheckoutReceiptIntentBody intent, CheckoutReceiptResultBody result,
+        internal static void ValidateCanonicalPair(CheckoutReceiptIntentBody intent, CheckoutReceiptResultBody result,
             StateCommandVersionFence versions, long acceptedTick, string receiptId)
         {
             if (acceptedTick < intent.IssuedTick || acceptedTick >= intent.ExpiresTick ||
