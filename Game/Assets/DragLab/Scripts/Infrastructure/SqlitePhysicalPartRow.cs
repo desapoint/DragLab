@@ -3,12 +3,15 @@ using System.IO;
 
 namespace DragLab.Infrastructure
 {
-    /// <summary>Strict positional reads for the physical part tables, each keyed by its first TEXT column.</summary>
+    /// <summary>Strict positional reads for physical part and ownership rows.</summary>
     internal readonly struct SqlitePhysicalPartRow
     {
         readonly TypedStateField[] fields;
 
         internal SqlitePhysicalPartRow(TypedStateRecord row, string table, params string[] columns)
+            : this(row, table, false, columns) { }
+
+        internal SqlitePhysicalPartRow(TypedStateRecord row, string table, bool keyIncludesSlot, params string[] columns)
         {
             if (row == null) throw new ArgumentNullException(nameof(row));
             if (!string.Equals(row.TableName, table, StringComparison.Ordinal))
@@ -20,7 +23,16 @@ namespace DragLab.Infrastructure
                 if (!string.Equals(fields[i].Name, columns[i], StringComparison.Ordinal))
                     throw new InvalidDataException("Unexpected field order in " + table + ".");
             string id = Text(0);
-            if (string.IsNullOrEmpty(id) || !string.Equals(id, row.RecordKey, StringComparison.Ordinal))
+            if (string.IsNullOrEmpty(id))
+                throw new InvalidDataException("Missing physical part row identity.");
+            string key = id;
+            if (keyIncludesSlot)
+            {
+                if (string.IsNullOrEmpty(Text(1)))
+                    throw new InvalidDataException("Missing physical part row slot.");
+                key = TypedStateEncoding.CompositeKey(fields[0], fields[1]);
+            }
+            if (!string.Equals(key, row.RecordKey, StringComparison.Ordinal))
                 throw new InvalidDataException("Physical part row key does not match its identity.");
         }
 
