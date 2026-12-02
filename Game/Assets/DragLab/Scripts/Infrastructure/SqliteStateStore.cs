@@ -721,7 +721,7 @@ namespace DragLab.Infrastructure
                 }
             }
         }
-        static SqliteStateLoadResult ReadStateSnapshot(SqliteNative db,PlayerProfile migratedProfile,Func<SqliteStateLoadResult,PlayerProfile> materializeLoaded,out Dictionary<string,StateRows.Row> legacyRows,bool allowEmptyNull=false,bool verifyV3Relations=false)
+        static SqliteStateLoadResult ReadStateSnapshot(SqliteNative db,PlayerProfile migratedProfile,Func<SqliteStateLoadResult,PlayerProfile> materializeLoaded,out Dictionary<string,StateRows.Row> legacyRows,bool allowEmptyNull=false,bool verifyV3Relations=false,TypedStateRecord[] schema4Rows=null)
         {
             if(int.TryParse(Meta(db,"profile_contract"),out int contract)&&contract>MechanicsOwnership.SaveVersion)
                 throw new NotSupportedException("Newer logical save contract; writes blocked.");
@@ -731,10 +731,12 @@ namespace DragLab.Infrastructure
             long generation=long.Parse(Meta(db,"reset_generation")??"0",CultureInfo.InvariantCulture);
             long commit=long.Parse(Meta(db,"commit_id")??"0",CultureInfo.InvariantCulture);
             if(generation<0||commit<0)throw new InvalidDataException("Saved commit or reset generation is negative.");
-            legacyRows=Rows(db);var typedRows=ReadAllTypedRecords(db);VerifyV3Integrity(db,legacyRows.Values,typedRows);
+            legacyRows=Rows(db);var typedRows=ReadAllTypedRecords(db);
+            var integrityRows=schema4Rows==null||schema4Rows.Length==0?typedRows:typedRows.Concat(schema4Rows).ToArray();
+            VerifyV3Integrity(db,legacyRows.Values,integrityRows);
             if(verifyV3Relations)VerifyV3Relations(db,typedRows);
             string digest=Meta(db,"records_digest");
-            if(digest==null||digest!=AggregateV2(legacyRows.Values,typedRows))throw new InvalidDataException("Database record digest mismatch.");
+            if(digest==null||digest!=AggregateV2(legacyRows.Values,integrityRows))throw new InvalidDataException("Database record digest mismatch.");
             var typedData=SqliteTypedProfileData.FromStateRecords(typedRows);
             if(typedData.Economy==null)
             {

@@ -27,15 +27,8 @@ namespace DragLab.Infrastructure
                     {
                         VerifySchema3Identity(source);
                         bool populated = source.Scalar("SELECT COUNT(*) FROM profile_economy") != "0";
-                        string generationText = Meta(source, "reset_generation"), commitText = Meta(source, "commit_id");
-                        if (populated && (generationText == null || commitText == null))
-                            throw new InvalidDataException("Populated schema-3 source is missing its commit/reset metadata.");
-                        long generation = long.Parse(generationText ?? "0", CultureInfo.InvariantCulture);
-                        long commit = long.Parse(commitText ?? "0", CultureInfo.InvariantCulture);
-                        if (generation < 0 || commit < 0) throw new InvalidDataException("Saved commit or reset generation is negative.");
-                        if (populated && (generationText != generation.ToString(CultureInfo.InvariantCulture) ||
-                            commitText != commit.ToString(CultureInfo.InvariantCulture)))
-                            throw new InvalidDataException("Populated schema-3 source has noncanonical commit/reset metadata.");
+                        long generation = VerifyMigrationClock(source, "reset_generation", populated);
+                        VerifyMigrationClock(source, "commit_id", populated);
                         SqliteStateLoadResult authenticated = ReadStateSnapshot(source, null, result =>
                         {
                             bool empty = result.TypedData == null || result.TypedData.Economy == null;
@@ -62,6 +55,16 @@ namespace DragLab.Infrastructure
             }
         }
 
+        static long VerifyMigrationClock(SqliteNative db, string key, bool required)
+        {
+            string text = Meta(db, key);
+            if (!required && text == null) return 0;
+            if (!long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value) ||
+                value < 0 || text != value.ToString(CultureInfo.InvariantCulture))
+                throw new InvalidDataException("Missing or noncanonical save clock: " + key);
+            return value;
+        }
+
         static void VerifySchema3Identity(SqliteNative db)
         {
             if (db.Scalar("PRAGMA user_version") != OriginalSchema3Version.ToString(CultureInfo.InvariantCulture) ||
@@ -80,6 +83,13 @@ namespace DragLab.Infrastructure
             var expected = new System.Collections.Generic.HashSet<string>(Schema3BackupTables.Select(entry => entry.Table), StringComparer.Ordinal);
             if (!expected.SetEquals(tables.Select(row => row[0])))
                 throw new InvalidDataException("Schema-3 migration source has an unexpected table layout.");
+            RequireTriggerFreeMigrationSchema(db);
+        }
+
+        static void RequireTriggerFreeMigrationSchema(SqliteNative db)
+        {
+            if (db.Scalar("SELECT name FROM sqlite_schema WHERE type='trigger' LIMIT 1") != null)
+                throw new InvalidDataException("Save database contains a trigger outside the approved migration scripts.");
         }
 
         static readonly (string Table, string Key)[] Schema3BackupTables =
