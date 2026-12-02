@@ -184,13 +184,18 @@ namespace DragLab.Infrastructure
             string temp=backup+".next-"+Guid.NewGuid().ToString("N");
             source.Backup(temp);
             using(var check=new SqliteNative(temp,true)){if(version==1)VerifySchema1State(check,path,false);else VerifySchema2State(check,path,false);}
-            if(new[]{"","-wal","-shm","-journal"}.Any(suffix=>File.Exists(backup+suffix)))
+            PublishOriginalVersionBackup(backup,temp);
+        }
+        static void PublishOriginalVersionBackup(string backup,string temp)
+        {
+            var suffixes=new[]{"","-wal","-shm","-journal"};
+            if(suffixes.Any(suffix=>File.Exists(backup+suffix)))
             {
                 string preserved=backup+".unverified-"+Guid.NewGuid().ToString("N");
                 var moved=new List<KeyValuePair<string,string>>();
                 try
                 {
-                    foreach(string suffix in new[]{"","-wal","-shm","-journal"})
+                    foreach(string suffix in suffixes)
                     {
                         string original=backup+suffix;
                         if(!File.Exists(original))continue;
@@ -574,11 +579,11 @@ namespace DragLab.Infrastructure
                 foreach(var row in typed)insert.Execute(row.TableName,row.RecordKey,row.HashHex());
             }
         }
-        static void VerifyV3Integrity(SqliteNative db,IEnumerable<StateRows.Row> source)
+        static void VerifyV3Integrity(SqliteNative db,IEnumerable<StateRows.Row> source,IEnumerable<TypedStateRecord> typedRecords=null)
         {
             var expected=new Dictionary<string,string>(StringComparer.Ordinal);
             foreach(var row in source)expected.Add("legacy\n"+row.Id,Hex(LegacyHash(row)));
-            foreach(var row in ReadAllTypedRecords(db))expected.Add(row.TableName+"\n"+row.RecordKey,row.HashHex());
+            foreach(var row in typedRecords??ReadAllTypedRecords(db))expected.Add(row.TableName+"\n"+row.RecordKey,row.HashHex());
             var actual=db.Query("SELECT family,record_key,row_hash_hex FROM record_integrity");
             if(actual.Count!=expected.Count)throw new InvalidDataException("Typed row integrity index has missing or extra records.");
             foreach(var row in actual)
@@ -705,63 +710,57 @@ namespace DragLab.Infrastructure
                     db.Exec("BEGIN");
                     try
                     {
-                        if(int.TryParse(Meta(db,"profile_contract"),out int contract)&&contract>MechanicsOwnership.SaveVersion)
-                            throw new NotSupportedException("Newer logical save contract; writes blocked.");
-                        if(Meta(db,"digest_algorithm")!="xor-sha256-records-v2")
-                            throw new NotSupportedException("Unsupported state integrity format.");
-                        if(db.Scalar("PRAGMA quick_check")!="ok")throw new InvalidDataException("SQLite integrity check failed.");
-                        if(db.Query("PRAGMA foreign_key_check").Count!=0)throw new InvalidDataException("SQLite ownership references are invalid.");
-                        long generation=long.Parse(Meta(db,"reset_generation")??"0",CultureInfo.InvariantCulture);
-                        long commit=long.Parse(Meta(db,"commit_id")??"0",CultureInfo.InvariantCulture);
-                        if(generation<0||commit<0)throw new InvalidDataException("Saved commit or reset generation is negative.");
-                        var legacyRows=Rows(db);
-                        var typedRows=ReadAllTypedRecords(db);
-                        VerifyV3Integrity(db,legacyRows.Values);
-                        string digest=Meta(db,"records_digest");
-                        if(digest==null||digest!=AggregateV2(legacyRows.Values,typedRows))throw new InvalidDataException("Database record digest mismatch.");
-                        var typedData=SqliteTypedProfileData.FromStateRecords(typedRows);
-                        if(typedData.Economy==null)
-                        {
-                            if(!EmptyTypedBootstrap(db,legacyRows.Count,commit,generation))
-                                throw new InvalidDataException("Database has no typed economy row outside the empty bootstrap state.");
-                        }
-                        else if(Meta(db,"ledger_revision")!=typedData.Economy.Revision.ToString(CultureInfo.InvariantCulture))
-                            throw new InvalidDataException("Typed economy revision disagrees with the saved ledger fence.");
-                        SqliteStateOwnerReceipt ownerReceipt=null;
-                        if(typedData.Economy!=null)
-                        {
-                            string ledgerText=Meta(db,"ledger_revision");
-                            string contentText=Meta(db,"content_revision");
-                            string physicsIdentity=Meta(db,"physics_identity");
-                            if(!long.TryParse(ledgerText,NumberStyles.Integer,CultureInfo.InvariantCulture,out long ledgerRevision)||
-                                ledgerRevision<0||
-                                !long.TryParse(contentText,NumberStyles.Integer,CultureInfo.InvariantCulture,out long contentRevision)||contentRevision<0||
-                                string.IsNullOrEmpty(physicsIdentity))
-                                throw new InvalidDataException("Validated profile is missing durable owner metadata.");
-                            ownerReceipt=new SqliteStateOwnerReceipt(commit,generation,ledgerRevision,contentRevision,physicsIdentity);
-                        }
-                        // The only rootless read allowed is the fully verified empty bootstrap:
-                        // no legacy rows, no typed economy, and EmptyTypedBootstrap already passed.
-                        // This supplies an empty JSON object to initialization without creating a player.
-                        string legacyJson=legacyRows.Count==0&&typedData.Economy==null
-                            ?"{}":StateRows.Restore(legacyRows.Values);
-                        var result=new SqliteStateLoadResult(legacyJson,typedData,commit,generation,ownerReceipt,migratedProfile);
-                        if(materializeLoaded!=null)
-                        {
-                            var profile=materializeLoaded(result);
-                            if(profile==null)throw new InvalidDataException("Typed profile materializer returned no profile.");
-                            VerifyProfileRelations(db,profile);
-                            result.LoadedProfile=profile;
-                        }
+                        var result=ReadStateSnapshot(db,migratedProfile,materializeLoaded,out var loadedRows);
                         db.Exec("COMMIT");
-                        ResolveResetIntent(path,generation,commit);
-                        if(generation<ResetFloor(path))throw new NotSupportedException("Recovery database predates the committed reset.");
-                        cachedPath=path;cachedRows=legacyRows;cachedCommit=commit;
+                        ResolveResetIntent(path,result.Generation,result.Commit);
+                        if(result.Generation<ResetFloor(path))throw new NotSupportedException("Recovery database predates the committed reset.");
+                        cachedPath=path;cachedRows=loadedRows;cachedCommit=result.Commit;
                         return result;
                     }
                     catch{try{db.Exec("ROLLBACK");}catch{}throw;}
                 }
             }
+        }
+        static SqliteStateLoadResult ReadStateSnapshot(SqliteNative db,PlayerProfile migratedProfile,Func<SqliteStateLoadResult,PlayerProfile> materializeLoaded,out Dictionary<string,StateRows.Row> legacyRows,bool allowEmptyNull=false,bool verifyV3Relations=false)
+        {
+            if(int.TryParse(Meta(db,"profile_contract"),out int contract)&&contract>MechanicsOwnership.SaveVersion)
+                throw new NotSupportedException("Newer logical save contract; writes blocked.");
+            if(Meta(db,"digest_algorithm")!="xor-sha256-records-v2")throw new NotSupportedException("Unsupported state integrity format.");
+            if(db.Scalar("PRAGMA quick_check")!="ok")throw new InvalidDataException("SQLite integrity check failed.");
+            if(db.Query("PRAGMA foreign_key_check").Count!=0)throw new InvalidDataException("SQLite ownership references are invalid.");
+            long generation=long.Parse(Meta(db,"reset_generation")??"0",CultureInfo.InvariantCulture);
+            long commit=long.Parse(Meta(db,"commit_id")??"0",CultureInfo.InvariantCulture);
+            if(generation<0||commit<0)throw new InvalidDataException("Saved commit or reset generation is negative.");
+            legacyRows=Rows(db);var typedRows=ReadAllTypedRecords(db);VerifyV3Integrity(db,legacyRows.Values,typedRows);
+            if(verifyV3Relations)VerifyV3Relations(db,typedRows);
+            string digest=Meta(db,"records_digest");
+            if(digest==null||digest!=AggregateV2(legacyRows.Values,typedRows))throw new InvalidDataException("Database record digest mismatch.");
+            var typedData=SqliteTypedProfileData.FromStateRecords(typedRows);
+            if(typedData.Economy==null)
+            {
+                if(!EmptyTypedBootstrap(db,legacyRows.Count,commit,generation))throw new InvalidDataException("Database has no typed economy row outside the empty bootstrap state.");
+            }
+            else if(Meta(db,"ledger_revision")!=typedData.Economy.Revision.ToString(CultureInfo.InvariantCulture))
+                throw new InvalidDataException("Typed economy revision disagrees with the saved ledger fence.");
+            SqliteStateOwnerReceipt ownerReceipt=null;
+            if(typedData.Economy!=null)
+            {
+                string ledgerText=Meta(db,"ledger_revision"),contentText=Meta(db,"content_revision"),physicsIdentity=Meta(db,"physics_identity");
+                if(!long.TryParse(ledgerText,NumberStyles.Integer,CultureInfo.InvariantCulture,out long ledgerRevision)||ledgerRevision<0||
+                    !long.TryParse(contentText,NumberStyles.Integer,CultureInfo.InvariantCulture,out long contentRevision)||contentRevision<0||string.IsNullOrEmpty(physicsIdentity))
+                    throw new InvalidDataException("Validated profile is missing durable owner metadata.");
+                ownerReceipt=new SqliteStateOwnerReceipt(commit,generation,ledgerRevision,contentRevision,physicsIdentity);
+            }
+            string legacyJson=legacyRows.Count==0&&typedData.Economy==null?"{}":StateRows.Restore(legacyRows.Values);
+            var result=new SqliteStateLoadResult(legacyJson,typedData,commit,generation,ownerReceipt,migratedProfile);
+            if(materializeLoaded!=null)
+            {
+                var profile=materializeLoaded(result);
+                if(profile==null&&!(allowEmptyNull&&typedData.Economy==null))throw new InvalidDataException("Typed profile materializer returned no profile.");
+                if(profile!=null)VerifyProfileRelations(db,profile);
+                result.LoadedProfile=profile;
+            }
+            return result;
         }
         static long[] ResetIntent(string path){string file=Primary(path)+".reset-intent";return File.Exists(file)?File.ReadAllText(file,Encoding.UTF8).Split('|').Select(v=>long.Parse(v,CultureInfo.InvariantCulture)).ToArray():null;}
         static long ResetFloor(string path){string marker=Primary(path)+".reset-generation";long floor=File.Exists(marker)?long.Parse(File.ReadAllText(marker,Encoding.UTF8),CultureInfo.InvariantCulture):0;var intent=ResetIntent(path);return intent==null?floor:Math.Max(floor,intent[0]);}
