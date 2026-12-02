@@ -135,6 +135,12 @@ __pycache__/
 /reports/slice-2-audit/baseline/
 /reports/slice-2-audit/pre-2j/
 /reports/audio-corrected-stats-20261021/reference/inputs/
+# Copied Unity projects can sit at any depth inside a validation run.
+/reports/**/Library/
+/reports/**/[Tt]emp/
+/reports/**/[Ll]ogs/
+/reports/**/UserSettings/
+/reports/**/Builds/
 /reports/**/.dotnet/
 /reports/**/DragLab_Data/
 /reports/**/[Bb]in/

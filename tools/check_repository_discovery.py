@@ -18,7 +18,21 @@ GENERATED_DIRS = (
     "reports/copied-run/reports/player-fixtures",
     "reports/copied-run/reports/scene-fixtures",
     "reports/copied-run/reports/validation-batches",
+    "reports/copied-run/Game/Library",
+    "reports/copied-run/Game/Temp",
+    "reports/copied-run/Game/Logs",
+    "reports/copied-run/Game/UserSettings",
+    "reports/copied-run/Game/Builds",
     "reports/save-refactor/S07ReceiptProbe",
+)
+REQUIRED_PATHS = (
+    "Game/Assets/TestFixture.cs",
+    "Game/Packages/manifest.json",
+    "Game/ProjectSettings/ProjectVersion.txt",
+    "reports/phases/2a/before/legacy-earned-profile-v1.json",
+    "reports/save-refactor/fixtures/cart-preview-legacy-trace-v1.txt",
+    "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv",
+    "reports/copied-run/verification.txt",
 )
 
 
@@ -47,6 +61,13 @@ def main():
     with TemporaryDirectory(prefix="draglab-discovery-") as temp:
         fixture = Path(temp)
         shutil.copyfile(ROOT / ".rgignore", fixture / ".rgignore")
+        # Use both rule sets, as rg does inside the repository.
+        shutil.copyfile(ROOT / ".gitignore", fixture / ".gitignore")
+        (fixture / ".git").mkdir()
+        for path in REQUIRED_PATHS:
+            sentinel = fixture / path
+            sentinel.parent.mkdir(parents=True, exist_ok=True)
+            sentinel.write_text("Required test input or evidence\n", encoding="utf-8")
         for directory in GENERATED_DIRS:
             sentinel = fixture / directory / "run" / "sentinel.txt"
             sentinel.parent.mkdir(parents=True)
@@ -56,8 +77,12 @@ def main():
         for directory in GENERATED_DIRS:
             if f"ignoring ./{directory}: Ignore(" not in trace:
                 raise SystemExit(f"rg did not prune generated directory: {directory}")
-        if visible != {".rgignore"}:
-            raise SystemExit("Unexpected fixture paths in rg discovery:\n" + "\n".join(sorted(visible)))
+        expected = {".gitignore", ".rgignore", *REQUIRED_PATHS}
+        if visible != expected:
+            raise SystemExit(
+                "Missing fixture paths:\n" + "\n".join(sorted(expected - visible))
+                + "\nUnexpected fixture paths:\n" + "\n".join(sorted(visible - expected))
+            )
 
     print(f"PASS: {len(tracked)} tracked paths visible, {len(GENERATED_DIRS)} generated directories pruned")
 
