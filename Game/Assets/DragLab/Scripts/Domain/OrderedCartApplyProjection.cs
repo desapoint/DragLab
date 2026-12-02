@@ -25,9 +25,7 @@ namespace DragLab.Domain.Mechanics
                     result=OrderedCartApplyResult.Failure(error,rows==null?-1:state.ErrorIndex);
                 }
                 if(result==null)
-                    result=new OrderedCartApplyResult(true,state.HasCashRead,state.CashBeforeValue,state.CashAfterValue,state.CashDeltaValue,
-                        state.Effects,state.ChangedPartSnapshots(),state.ChangedEngineSnapshots(),state.ChangedUnitSnapshots(),
-                        state.ChangedDealerSnapshots(),state.ChangedCarSnapshots(),state.ChangedOwnerSnapshots(),state.SupplyDeltas(),state.IdentityMap());
+                    result=state.CaptureChanges();
             }
             finally
             {

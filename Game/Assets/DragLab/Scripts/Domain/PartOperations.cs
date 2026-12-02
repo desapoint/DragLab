@@ -39,7 +39,14 @@ namespace DragLab.Domain.Mechanics
             EngineElements.Ensure(memberSpec,part,item);
             if(membersUninitialized&&state.MemberPolicy==PartMoveMemberPolicy.ProjectionRequireExisting&&item.condition.elements!=null)
                 for(int index=0;index<item.condition.elements.Length;index++)
-                    item.condition.elements[index].id=state.Identities.Allocate("element",rowIndex,quantityOrdinal,"part/elements/"+index).DomainFieldValue;
+                {
+                    var element = item.condition.elements[index];
+                    string path = "part/elements/" + index;
+                    if (state is CartApplyWorkingSet payable && payable.UsesPayableIdentities)
+                        payable.RecordPayableDerivedIdentity(element.id, "element", rowIndex, quantityOrdinal, path);
+                    else
+                        element.id = state.Identities.Allocate("element", rowIndex, quantityOrdinal, path).DomainFieldValue;
+                }
             var consumed=state.Supply.Consume(part,count,false);
             state.AppendPart(item);
             state.Cash=state.Cash-price;

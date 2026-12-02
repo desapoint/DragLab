@@ -128,6 +128,7 @@ namespace DragLab.Domain.Mechanics
         readonly Dictionary<int,PartInstance> virtualParts=new Dictionary<int,PartInstance>();readonly Dictionary<int,LooseEngineElement> virtualUnits=new Dictionary<int,LooseEngineElement>();
         readonly Dictionary<string,CartApplyIdentityRef> symbols=new Dictionary<string,CartApplyIdentityRef>(StringComparer.Ordinal);
         readonly Dictionary<CartApplyIdentityRef,CartApplyIdentity> identityInfo=new Dictionary<CartApplyIdentityRef,CartApplyIdentity>();
+        readonly List<string> identityFields = new List<string>();
         readonly List<CartApplyRowEffect> effects=new List<CartApplyRowEffect>();readonly List<CartApplyIdentity> identityList=new List<CartApplyIdentity>();
         readonly List<CartApplySupplyDelta> allDeltas=new List<CartApplySupplyDelta>();
         readonly CartApplyCaptureContext captureContext=new CartApplyCaptureContext();
@@ -139,10 +140,15 @@ namespace DragLab.Domain.Mechanics
         MechanicalCatalog catalogSource;ICartCatalogRead catalogRead;ScopedMarketReadSet market;ICartApplySupply supply;
         ICartCatalogRead borrowedCatalog;
         readonly bool ownsCatalogRead=true;
+        readonly bool payableIdentities;
         bool? usingCartReservationOverride;
         CandidateIdentityAllocator allocator;Func<int,string> symbolProposer;bool cashRead,hasCashScalar,disposed,sourceIdsCaptured,childScopesClosed,browserReservationCleared;int cashScalar,cashBefore,errorIndex,nextIdentity;
         HashSet<string> sourceIds;
         internal CartApplyWorkingSet(PlayerProfile owner,Func<int,string> symbolProposer=null):base(owner,true) { this.symbolProposer=symbolProposer; }
+        CartApplyWorkingSet(PlayerProfile owner, bool payableIdentities):base(owner,true)
+            => this.payableIdentities = payableIdentities;
+        internal static CartApplyWorkingSet OpenPayment(PlayerProfile owner) => new CartApplyWorkingSet(owner, true);
+        internal bool UsesPayableIdentities => payableIdentities;
         internal CartApplyWorkingSet(PlayerProfile owner,ICartCatalogRead borrowedCatalog,Func<int,string> symbolProposer=null):base(owner,true)
         {
             this.borrowedCatalog=borrowedCatalog??throw new ArgumentNullException(nameof(borrowedCatalog));
@@ -201,7 +207,7 @@ namespace DragLab.Domain.Mechanics
         internal bool ChildrenDisposed=>disposed&&childScopesClosed&&market==null&&catalogRead==null&&borrowedCatalog==null&&usingCartReservationOverride==null&&catalogSource==null&&supply==null&&allocator==null&&symbolProposer==null&&
             partWriteOrder.Count==0&&partWriteSet.Count==0&&unitWriteOrder.Count==0&&unitWriteSet.Count==0&&dealerWriteOrder.Count==0&&dealerWriteSet.Count==0&&
             partAdds.Count==0&&partDeletes.Count==0&&unitAdds.Count==0&&unitDeletes.Count==0&&dealerAdds.Count==0&&dealerDeletes.Count==0&&dealerHandles.Count==0&&
-            virtualParts.Count==0&&virtualUnits.Count==0&&symbols.Count==0&&identityInfo.Count==0&&identityList.Count==0&&effects.Count==0&&allDeltas.Count==0&&
+            virtualParts.Count==0&&virtualUnits.Count==0&&symbols.Count==0&&identityInfo.Count==0&&identityFields.Count==0&&identityList.Count==0&&effects.Count==0&&allDeltas.Count==0&&
             unitEdits.Count==0&&unitEditSourcesByCopy.Count==0&&sourceIds==null&&captureContext.Count==0&&SourceCachesCleared;
         internal int ActiveTokenCount=>symbols.Count;
         internal int? CashBeforeValue=>cashRead?(int?)cashBefore:null;
@@ -270,7 +276,11 @@ namespace DragLab.Domain.Mechanics
         void TouchDealer(DealerStock value){if(value!=null&&dealerWriteSet.Add(value))dealerWriteOrder.Add(value);}
         public CartApplyIdentityRef IdentityFromOwnedField(string id)=>id!=null&&symbols.TryGetValue(id,out var identity)?identity:CartApplyIdentityRef.Existing(id);
         public string OwnedFieldValue(CartApplyIdentityRef identity)
-        {if(!identity.IsVirtual)return identity.ExistingId;foreach(var pair in symbols)if(pair.Value==identity)return pair.Key;throw new InvalidOperationException("Unknown virtual identity.");}
+        {
+            if (!identity.IsVirtual) return identity.ExistingId;
+            if ((uint)identity.TokenOrdinal >= (uint)identityFields.Count) throw new InvalidOperationException("Unknown virtual identity.");
+            return identityFields[identity.TokenOrdinal];
+        }
         public void RemovePart(PartInstance source){if(source==null)return;var added=partAdds.FirstOrDefault(v=>ReferenceEquals(v,source));if(added!=null){TouchPart(added);partDeletes.Add(added);}else{var original=SourcePart(source);if(SourceProfile.parts.Any(v=>ReferenceEquals(v,original))){TouchPart(original);partDeletes.Add(original);}}}
         public void AppendPart(PartInstance value){if(value==null)throw new ArgumentNullException(nameof(value));partAdds.Add(value);TouchPart(value);var identity=IdentityFromOwnedField(value.instanceId);if(identity.IsVirtual)virtualParts[identity.TokenOrdinal]=value;}
         public void RemoveUnit(LooseEngineElement source){if(source==null)return;var added=unitAdds.FirstOrDefault(v=>ReferenceEquals(v,source));if(added!=null){TouchUnit(added);unitDeletes.Add(added);}else{var original=unitEditSourcesByCopy.TryGetValue(source,out var sourceUnit)?sourceUnit:source;if(SourceProfile.looseEngineElements.Any(v=>ReferenceEquals(v,original))){TouchUnit(original);unitDeletes.Add(original);}}}
@@ -282,10 +292,50 @@ namespace DragLab.Domain.Mechanics
         public void RecordEffect(CartApplyRowEffect effect){CheckAlive();effects.Add(effect);if(effect?.SupplyDeltas!=null)allDeltas.AddRange(effect.SupplyDeltas);}
         CartApplyAllocatedIdentity Allocate(string kind,int row,int quantity,string member)
         {
-            Check();if(!sourceIdsCaptured){sourceIds=CaptureSourceIds();sourceIdsCaptured=true;}
-            int token=nextIdentity++;string basis=symbolProposer==null?"__cart_projection_"+token+"__":symbolProposer(token);if(basis==null)basis="__cart_projection_"+token+"__";string symbol=basis;int collision=0;while(sourceIds.Contains(symbol)||symbols.ContainsKey(symbol))symbol=basis+"_"+(++collision);
-            var identity=CartApplyIdentityRef.Virtual(token);symbols.Add(symbol,identity);identityInfo.Add(identity,new CartApplyIdentity(token,row,quantity,member,kind));identityList.Add(identityInfo[identity]);return new CartApplyAllocatedIdentity(identity,symbol);
+            Check();
+            int token = nextIdentity++;
+            string symbol;
+            if (payableIdentities)
+            {
+                // A payable attempt owns its IDs before dispatch. Publication and the
+                // keyed writer validate the IDs against the current owner and save.
+                symbol = MechanicsOwnership.NewId(kind);
+            }
+            else
+            {
+                if(!sourceIdsCaptured){sourceIds=CaptureSourceIds();sourceIdsCaptured=true;}
+                string basis=symbolProposer==null?"__cart_projection_"+token+"__":symbolProposer(token);if(basis==null)basis="__cart_projection_"+token+"__";
+                symbol=basis;int collision=0;while(sourceIds.Contains(symbol)||symbols.ContainsKey(symbol))symbol=basis+"_"+(++collision);
+            }
+            return RecordIdentity(token, symbol, kind, row, quantity, member);
         }
+        internal void RecordPayableDerivedIdentity(string id, string kind, int row, int quantity, string path)
+        {
+            CheckAlive();
+            if (!payableIdentities) throw new InvalidOperationException("Derived payable identities require an open payment.");
+            RecordIdentity(nextIdentity++, id, kind, row, quantity, path);
+        }
+
+        CartApplyAllocatedIdentity RecordIdentity(int token, string id, string kind, int row, int quantity, string path)
+        {
+            var identity = CartApplyIdentityRef.Virtual(token);
+            var facts = new CartApplyIdentity(token, row, quantity, path, kind);
+            symbols.Add(id, identity);
+            identityFields.Add(id);
+            identityInfo.Add(identity, facts);
+            identityList.Add(facts);
+            return new CartApplyAllocatedIdentity(identity, id);
+        }
+        internal string[] CapturePayableIds()
+        {
+            CheckAlive();
+            if (!payableIdentities) throw new InvalidOperationException("Preview identities cannot be persisted.");
+            return identityFields.ToArray();
+        }
+        internal OrderedCartApplyResult CaptureChanges()
+            => new OrderedCartApplyResult(true, HasCashRead, CashBeforeValue, CashAfterValue, CashDeltaValue,
+                Effects, ChangedPartSnapshots(), ChangedEngineSnapshots(), ChangedUnitSnapshots(),
+                ChangedDealerSnapshots(), ChangedCarSnapshots(), ChangedOwnerSnapshots(), SupplyDeltas(), IdentityMap());
         HashSet<string> CaptureSourceIds()
         {
             var ids=new HashSet<string>(StringComparer.Ordinal);if(SourceProfile==null)return ids;
@@ -356,7 +406,7 @@ namespace DragLab.Domain.Mechanics
             =>bindings==null?null:bindings.Select(binding=>binding==null?(CartApplyIdentityRef?)null:map(binding.partInstanceId));
         void CheckAlive(){if(disposed)throw new ObjectDisposedException(nameof(CartApplyWorkingSet));}
         void Check(){CheckAlive();if(SourceProfile==null)throw new NullReferenceException();}
-        public override void Dispose(){if(disposed)return;disposed=true;market?.Dispose();bool marketClosed=market==null||market.IsDisposed;if(ownsCatalogRead)catalogRead?.Dispose();bool catalogClosed=!ownsCatalogRead||catalogRead==null||catalogRead is ScopedCartCatalogRead scoped&&scoped.IsDisposed;childScopesClosed=marketClosed&&catalogClosed;market=null;catalogRead=null;borrowedCatalog=null;usingCartReservationOverride=null;catalogSource=null;supply=null;allocator?.Close();allocator=null;symbolProposer=null;browserReservationCleared=false;partAdds.Clear();partDeletes.Clear();unitAdds.Clear();unitDeletes.Clear();dealerAdds.Clear();dealerDeletes.Clear();dealerHandles.Clear();virtualParts.Clear();virtualUnits.Clear();symbols.Clear();identityInfo.Clear();identityList.Clear();effects.Clear();allDeltas.Clear();unitEdits.Clear();unitEditSourcesByCopy.Clear();partWriteOrder.Clear();partWriteSet.Clear();unitWriteOrder.Clear();unitWriteSet.Clear();dealerWriteOrder.Clear();dealerWriteSet.Clear();sourceIds?.Clear();sourceIds=null;captureContext.Clear();base.Dispose();}
+        public override void Dispose(){if(disposed)return;disposed=true;market?.Dispose();bool marketClosed=market==null||market.IsDisposed;if(ownsCatalogRead)catalogRead?.Dispose();bool catalogClosed=!ownsCatalogRead||catalogRead==null||catalogRead is ScopedCartCatalogRead scoped&&scoped.IsDisposed;childScopesClosed=marketClosed&&catalogClosed;market=null;catalogRead=null;borrowedCatalog=null;usingCartReservationOverride=null;catalogSource=null;supply=null;allocator?.Close();allocator=null;symbolProposer=null;browserReservationCleared=false;partAdds.Clear();partDeletes.Clear();unitAdds.Clear();unitDeletes.Clear();dealerAdds.Clear();dealerDeletes.Clear();dealerHandles.Clear();virtualParts.Clear();virtualUnits.Clear();symbols.Clear();identityInfo.Clear();identityFields.Clear();identityList.Clear();effects.Clear();allDeltas.Clear();unitEdits.Clear();unitEditSourcesByCopy.Clear();partWriteOrder.Clear();partWriteSet.Clear();unitWriteOrder.Clear();unitWriteSet.Clear();dealerWriteOrder.Clear();dealerWriteSet.Clear();sourceIds?.Clear();sourceIds=null;captureContext.Clear();base.Dispose();}
         sealed class CandidateIdentityAllocator:ICartIdentityAllocator
         {CartApplyWorkingSet state;internal CandidateIdentityAllocator(CartApplyWorkingSet value){state=value;}public CartApplyAllocatedIdentity Allocate(string kind,int rowIndex,int quantityOrdinal,string memberPath)=>state.Allocate(kind,rowIndex,quantityOrdinal,memberPath);internal void Close(){state=null;}}
         internal sealed class ScopedCartCatalogRead:ICartCatalogRead
