@@ -1,4 +1,5 @@
-# Directory rules prune generated trees before ripgrep walks them.
+# Repository and test discovery rules. Run from the repository root with
+# inherited rules enabled. Prefer directory exclusions to prune before walking.
 # Keep tracked source, fixtures and review evidence visible in mixed directories.
 
 # Unity and IDE outputs. Keep Assets, Packages and ProjectSettings searchable.
@@ -31,6 +32,8 @@ __pycache__/
 
 # Local metadata, attachments and duplicate art exports.
 /.git/
+/.agents/
+/.codex/
 /.codex-remote-attachments/
 /art/packages/
 /art/revisions/
@@ -146,7 +149,12 @@ __pycache__/
 /reports/slice-2-audit/baseline/
 /reports/slice-2-audit/pre-2j/
 /reports/audio-corrected-stats-20261021/reference/inputs/
-# Copied Unity projects can sit at any depth inside a validation run.
+# Copied Unity projects can sit at any depth inside a validation run. Prune
+# their source as well as their caches. Test manifests come from the live tree.
+/reports/**/Game/
+/reports/**/Assets/
+/reports/**/Packages/
+/reports/**/ProjectSettings/
 /reports/**/Library/
 /reports/**/[Tt]emp/
 /reports/**/[Ll]ogs/

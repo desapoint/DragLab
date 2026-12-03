@@ -9,10 +9,10 @@ import subprocess
 CHECKPOINT_RECEIPT = Path("reports/phases/3h/checkpoint-integrity.txt")
 
 
-def repository_files(root, *starts):
-    # Start at a searchable ancestor. Filter the returned paths without rg include globs.
+def _repository_files(root, starts):
+    # Callers supply fixed searchable roots. Explicit children can bypass their ignore rules.
     result = subprocess.run(
-        ["rg", "--no-config", "--files", "--hidden", "--null", "--", *(starts or (".",))],
+        ["rg", "--no-config", "--files", "--hidden", "--null", "--", *starts],
         cwd=root,
         stdout=subprocess.PIPE,
     )
@@ -29,18 +29,21 @@ def source_files(root, folder, suffix, *, recursive=False):
 
     return sorted(
         root / path
-        for path in repository_files(root, "Game/Assets")
+        for path in _repository_files(root, ("Game",))
         if path.suffix == suffix
         and (path.is_relative_to(relative) if recursive else path.parent == relative)
     )
 
 
-def checkpoint_files(root, *starts):
+def checkpoint_files(root, *, small=False):
     # Git may ignore extra untracked files that .rgignore reopens for tracked evidence.
     # Check only paths rg already found, so Git never has to walk excluded outputs.
     # The integrity receipt stays outside the archive it verifies.
-    paths = sorted(path.as_posix() for path in repository_files(root, *starts)
+    starts = ("Game", "docs", "tools") if small else (".",)
+    paths = sorted(path.as_posix() for path in _repository_files(root, starts)
                    if path != CHECKPOINT_RECEIPT and (root / path).is_file())
+    if not paths:
+        return []
     result = subprocess.run(
         ["git", "check-ignore", "--stdin", "-z"],
         cwd=root,
@@ -56,5 +59,4 @@ def checkpoint_files(root, *starts):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Print the checkpoint source inventory as JSON.")
     parser.add_argument("--small", action="store_true", help="Only search the smaller phase archive roots.")
-    starts = ("Game", "docs", "tools") if parser.parse_args().small else ()
-    print(json.dumps(checkpoint_files(Path(__file__).resolve().parents[1], *starts)))
+    print(json.dumps(checkpoint_files(Path(__file__).resolve().parents[1], small=parser.parse_args().small)))

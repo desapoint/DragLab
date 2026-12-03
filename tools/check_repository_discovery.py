@@ -11,6 +11,8 @@ from repository_discovery import CHECKPOINT_RECEIPT, checkpoint_files, source_fi
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED_DIRS = (
+    ".agents",
+    ".codex",
     "Game/Builds",
     "Game/Library",
     "Game/.gradle",
@@ -36,17 +38,22 @@ GENERATED_DIRS = (
     "reports/copied-run/reports/save-refactor/S06D2B1L1D",
     "reports/copied-run/reports/save-refactor/s06-scaled-save-fixtures",
     "reports/copied-run/reports/save-refactor/diagnostic-reader",
-    "reports/copied-run/Game/Library",
-    "reports/copied-run/Game/Temp",
-    "reports/copied-run/Game/Logs",
-    "reports/copied-run/Game/UserSettings",
-    "reports/copied-run/Game/Builds",
-    "reports/copied-run/Game/build",
-    "reports/copied-run/Game/MemoryCaptures",
-    "reports/copied-run/Game/Recordings",
-    "reports/copied-run/Game/.utmp",
-    "reports/copied-run/Game/.gradle",
-    "reports/copied-run/Game/Library/Bee/Il2CppOutputProject",
+    "reports/copied-run/Game/Assets",
+    "reports/copied-run/Game/Packages",
+    "reports/copied-run/Game/ProjectSettings",
+    "reports/copied-run/renamed-project/Assets",
+    "reports/copied-run/renamed-project/Packages",
+    "reports/copied-run/renamed-project/ProjectSettings",
+    "reports/copied-run/renamed-project/Library/Bee/Il2CppOutputProject",
+    "reports/copied-run/renamed-project/Temp",
+    "reports/copied-run/renamed-project/Logs",
+    "reports/copied-run/renamed-project/UserSettings",
+    "reports/copied-run/renamed-project/Builds",
+    "reports/copied-run/renamed-project/build",
+    "reports/copied-run/renamed-project/MemoryCaptures",
+    "reports/copied-run/renamed-project/Recordings",
+    "reports/copied-run/renamed-project/.utmp",
+    "reports/copied-run/renamed-project/.gradle",
     "reports/copied-run/Player/Il2CppOutputProject",
     "reports/copied-run/tools/.test-bin",
     "reports/copied-run/TestResults",
@@ -61,6 +68,8 @@ REQUIRED_PATHS = (
     "Game/Assets/Tests/NestedFixture.cs",
     "Game/Packages/manifest.json",
     "Game/ProjectSettings/ProjectVersion.txt",
+    "docs/objective.md",
+    "tools/Test-Example.ps1",
     "reports/phases/2a/before/legacy-earned-profile-v1.json",
     "reports/save-refactor/fixtures/cart-preview-legacy-trace-v1.txt",
     VERSIONED_EVIDENCE,
@@ -144,12 +153,24 @@ def main():
             vehicles = source_files(fixture, assets, ".asset")
             ignored = source_files(fixture, ignored_folder, ".cs", recursive=True)
             snapshot_paths = set(checkpoint_files(fixture))
+            small_snapshot_paths = set(checkpoint_files(fixture, small=True))
         expected_nested = sorted([assets / "TestFixture.cs", assets / "Tests/NestedFixture.cs"])
         if (direct != [assets / "TestFixture.cs"] or nested != expected_nested
                 or vehicles != [assets / "Vehicle.asset"] or ignored):
             raise SystemExit("Scoped source discovery ignored the repository rules or included the wrong paths.")
         if snapshot_paths != expected | {config.name}:
             raise SystemExit("Checkpoint inputs lost required evidence or included ignored source/output.")
+        if small_snapshot_paths != {path for path in REQUIRED_PATHS
+                                    if path.startswith(("Game/", "docs/", "tools/"))}:
+            raise SystemExit("Small checkpoint inputs included paths outside its approved roots.")
+
+        with (fixture / ".rgignore").open("a", encoding="utf-8") as rules:
+            rules.write("\n/Game/Assets/\n")
+        if source_files(fixture, assets, ".cs", recursive=True):
+            raise SystemExit("Explicit asset root bypassed its repository ignore rule.")
+        expected_without_assets = {path for path in snapshot_paths if not path.startswith("Game/Assets/")}
+        if set(checkpoint_files(fixture)) != expected_without_assets:
+            raise SystemExit("Checkpoint inputs disagreed with the asset root exclusion.")
 
     print(f"PASS: {len(tracked)} tracked paths visible, {len(GENERATED_DIRS)} generated directories pruned")
 
