@@ -38,8 +38,7 @@ namespace DragLab.Infrastructure
 
         internal static byte[] Encode(CheckoutReceiptIntentBody value)
         {
-            ValidateHeader(value);
-            if (value.Rows.Count < 1 || value.Rows.Count > MaximumRows) throw new InvalidDataException("Checkout row count is invalid.");
+            ValidateCount(value);
             using (var writer = new CheckoutReceiptWireWriter(MaximumBytes))
             {
                 writer.WriteInt(Magic); writer.WriteText(value.CarId); writer.WriteText(value.QuoteId);
@@ -47,6 +46,25 @@ namespace DragLab.Infrastructure
                 writer.WriteInt(value.Rows.Count);
                 for (int i = 0; i < value.Rows.Count; i++) WriteRow(writer, value.Rows.GetRow(i));
                 return writer.Finish();
+            }
+        }
+
+        internal static void Validate(CheckoutReceiptIntentBody value)
+        {
+            ValidateCount(value);
+            CheckoutReceiptWireWriter.MeasureText(value.CarId);
+            CheckoutReceiptWireWriter.MeasureText(value.QuoteId);
+            for (int i = 0; i < value.Rows.Count; i++)
+            {
+                var row = value.Rows.GetRow(i);
+                ValidateRow(row);
+                CheckoutReceiptWireWriter.MeasureText(row.DefinitionId);
+                CheckoutReceiptWireWriter.MeasureText(row.PreparationOwner);
+                CheckoutReceiptWireWriter.MeasureText(row.AssetId);
+                CheckoutReceiptWireWriter.MeasureText(row.Role);
+                CheckoutReceiptWireWriter.MeasureText(row.DestinationId);
+                for (int position = 0; position < row.PositionCount; position++)
+                    CheckoutReceiptWireWriter.MeasureText(row.PositionAt(position));
             }
         }
 
@@ -67,20 +85,26 @@ namespace DragLab.Infrastructure
             return new CheckoutReceiptIntentBody(car, quote, issued, expires, total, CartRowsSnapshot.Capture(lines));
         }
 
-        static void ValidateHeader(CheckoutReceiptIntentBody value)
+        static void ValidateCount(CheckoutReceiptIntentBody value)
         {
             if (value == null) throw new ArgumentNullException(nameof(value));
             if (!StateCommandIdentity.ValidToken(value.CarId, 192) || !StateCommandIdentity.ValidToken(value.QuoteId, 192) ||
                 value.IssuedTick < 0 || value.ExpiresTick <= value.IssuedTick || value.ExpiresTick > DateTime.MaxValue.Ticks || value.Rows == null)
                 throw new InvalidDataException("Checkout intent metadata is invalid.");
+            if (value.Rows.Count < 1 || value.Rows.Count > MaximumRows) throw new InvalidDataException("Checkout row count is invalid.");
         }
 
-        static void WriteRow(CheckoutReceiptWireWriter writer, CartRowValue row)
+        static void ValidateRow(CartRowValue row)
         {
             if (row == null || row.IsNullRow) throw new InvalidDataException("Checkout intent contains an empty row.");
             if (row.Quantity < 1 || row.Quantity > 99 || !Enum.IsDefined(typeof(CartAction), row.Action) ||
                 !Enum.IsDefined(typeof(InventoryKind), row.Destination) || row.PositionCount > MaximumPositions)
                 throw new InvalidDataException("Checkout row action, destination, quantity, or positions are invalid.");
+        }
+
+        static void WriteRow(CheckoutReceiptWireWriter writer, CartRowValue row)
+        {
+            ValidateRow(row);
             writer.WriteFlag(false);
             writer.WriteText(row.DefinitionId); writer.WriteInt(row.Quantity); writer.WriteFlag(row.Install);
             writer.WriteFlag(row.PreparedBlock); writer.WriteText(row.PreparationOwner); writer.WriteInt((int)row.Action);
@@ -132,15 +156,21 @@ namespace DragLab.Infrastructure
         internal void WriteText(string value)
         {
             if (value == null) { WriteInt(-1); return; }
-            int size;
-            try { size = StrictUtf8.GetByteCount(value); }
-            catch (EncoderFallbackException e) { throw new InvalidDataException("Text contains invalid Unicode.", e); }
-            if (size > MaxTextBytes) throw new InvalidDataException("Text exceeds the wire byte limit.");
+            int size = MeasureText(value);
             Ensure(checked(4 + size)); WriteInt(size);
             byte[] encoded;
             try { encoded = StrictUtf8.GetBytes(value); }
             catch (EncoderFallbackException e) { throw new InvalidDataException("Text contains invalid Unicode.", e); }
             stream.Write(encoded, 0, encoded.Length);
+        }
+        internal static int MeasureText(string value)
+        {
+            if (value == null) return 0;
+            int size;
+            try { size = StrictUtf8.GetByteCount(value); }
+            catch (EncoderFallbackException e) { throw new InvalidDataException("Text contains invalid Unicode.", e); }
+            if (size > MaxTextBytes) throw new InvalidDataException("Text exceeds the wire byte limit.");
+            return size;
         }
         internal byte[] Finish() { if (finished) throw new InvalidOperationException("Writer is already finished."); finished = true; return stream.ToArray(); }
         void Ensure(int count) { if (finished) throw new InvalidOperationException("Writer is already finished."); if (count < 0 || stream.Length > maximumBytes - count) throw new InvalidDataException("Wire record exceeds its byte limit."); }

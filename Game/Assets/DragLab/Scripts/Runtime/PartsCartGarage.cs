@@ -31,19 +31,25 @@ namespace DragLab.Runtime
             readonly (int Version, int Start, int Generation, string Car) holdHeader;
             readonly (string Id, InventoryKind Kind, string Name)[] storage;
             readonly (WeakReference<OwnedCar> Car, string Id, string Model, string Engine, string Job, bool Rebuild, ReservedBuildValues Build)[] cars;
-            readonly (string Id, WeakReference<EngineAssemblyInstance> Engine, string Parent, string Model, string Storage, Tune Tune, (string Slot, string PartId)[] Slots, PartInstance[] Parts)[] engines;
+            readonly (string Id, WeakReference<EngineAssemblyInstance> Engine, string Parent, string Model, string Storage, Tune Tune, (string Slot, string PartId)[] Slots, PartInstance[] Parts, string CustomName, FluidState Fluids)[] engines;
+            readonly (string Id, WeakReference<OwnedCar> Car, string Name)[] checkoutCarNames;
             readonly (string Id, PartInstance Part, LooseEngineElement Unit, PartInstance DealerPart, LooseEngineElement DealerUnit, int? DealerPrice)[] assets;
             readonly (string Id, PartDefinition Definition)[] definitions;
-            readonly (string Id, WeakReference<NewPartStock> Row, int Units, int Delivery, int Source, string[] Aliases)[] stock;
+            readonly (string Id, PartDefinition Definition)[] checkoutAliasDefinitions;
+            readonly (string Id, WeakReference<NewPartStock> Row, int Units, int Initial, int Delivery, int Generation, bool Discovered, int Source, string[] Aliases)[] stock;
             readonly (WeakReference<NewPartStock> Row, int Units, int Initial, int Delivery, bool Discovered, string[] Aliases)[] unreadableShelf;
             readonly (WeakReference<AssignedGarageJob> Job, string Id, string Car, string Engine, string Hash, string Payload, string[] PartIds)[] jobs;
             readonly int stockCount;
             readonly int catalogRevision, marketGeneration, completedRuns, reputation, expires, cash;
             readonly long storageCommit, revision, economyClock;
             readonly bool unsettled, usesHold;
+            readonly bool forCheckout;
+            readonly string selectedOwnedVehicleId, selectedVehicleId;
 
-            internal CartPreviewSources(PlayerProfile owner, OwnedCar selected, IReadOnlyList<PartCartLine> lines)
+            internal CartPreviewSources(PlayerProfile owner, OwnedCar selected, IReadOnlyList<PartCartLine> lines,
+                bool forCheckout = false)
             {
+                this.forCheckout = forCheckout;
                 MechanicalCatalog authored = owner.catalog;
                 using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.SourceHeader))
                 {
@@ -68,6 +74,12 @@ namespace DragLab.Runtime
                     unsettled = owner.runCheckpoints.Any(run => run == null || !run.settled);
                     usesHold = owner.inventory.usingCartReservation;
                     storage = owner.inventory.storage.Select(s => (s.id, s.kind, s.name)).ToArray();
+                    if (forCheckout)
+                    {
+                        selectedOwnedVehicleId = owner.selectedOwnedVehicleId;
+                        selectedVehicleId = owner.selectedVehicleId;
+                        checkoutCarNames = owner.cars.Select(car => (car.instanceId, Weak(car), car.customName)).ToArray();
+                    }
                 }
                 string[] assetIds;
                 using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.SourceAssets))
@@ -101,10 +113,9 @@ namespace DragLab.Runtime
                         if (line.action == CartAction.Move && line.destination == InventoryKind.Car)
                             CaptureCar(owner.cars.Find(car => car.instanceId == line.destinationId));
                     CaptureCar(selected);
-                    cars = capturedCars.ToArray();
 
                     var capturedEngines = new List<(string, WeakReference<EngineAssemblyInstance>, string, string, string, Tune,
-                        (string, string)[], PartInstance[])>();
+                        (string, string)[], PartInstance[], string, FluidState)>();
                     var seenEngines = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var line in lines)
                         if (line.action == CartAction.Move && line.destination == InventoryKind.Engine)
@@ -112,6 +123,7 @@ namespace DragLab.Runtime
                     foreach (var asset in assets) CaptureEngine(asset.Part?.ownerId);
                     foreach (string id in assetIds) CaptureEngine(id);
                     engines = capturedEngines.ToArray();
+                    cars = capturedCars.ToArray();
 
                     void CaptureCar(OwnedCar car)
                     {
@@ -124,6 +136,8 @@ namespace DragLab.Runtime
                     {
                         if (id == null || !seenEngines.Add(id)) return;
                         var engine = owner.engines.Find(value => value.instanceId == id);
+                        if (forCheckout && engine != null && !string.IsNullOrEmpty(engine.parentVehicleId))
+                            CaptureCar(owner.cars.Find(car => car.instanceId == engine.parentVehicleId));
                         var tune = engine?.tune?.Copy();
                         var slots = engine?.slots;
                         (string, string)[] bindings = null;
@@ -141,7 +155,9 @@ namespace DragLab.Runtime
                             }
                         }
                         capturedEngines.Add((id, Weak(engine), engine?.parentVehicleId, engine?.vehicleDefinitionId,
-                            engine?.storageId, tune, bindings, parts));
+                            engine?.storageId, tune, bindings, parts,
+                            forCheckout ? engine?.customName : null,
+                            forCheckout ? engine?.fluids?.Copy() : null));
                     }
                 }
                 using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.SourceDefinitions))
@@ -175,7 +191,11 @@ namespace DragLab.Runtime
                     foreach (var line in lines)
                         if ((line.action == CartAction.NewSet || line.action == CartAction.NewUnits) && seen.Add(line.definitionId))
                             stockIds.Add(line.definitionId);
-                    stock = CaptureStock(owner, stockIds);
+                    stock = CaptureStock(owner, stockIds, forCheckout);
+                    checkoutAliasDefinitions = forCheckout && stock != null
+                        ? stock.SelectMany(row => row.Aliases ?? Array.Empty<string>()).Distinct(StringComparer.Ordinal)
+                            .Select(id => (id, authored.Find(id)?.Copy())).ToArray()
+                        : Array.Empty<(string Id, PartDefinition Definition)>();
                     var shelf = owner.inventory.market?.parts;
                     stockCount = shelf?.Count ?? 0;
                     if (stock == null)
@@ -195,17 +215,23 @@ namespace DragLab.Runtime
             static (string Id, int Units, int Generation)[] HoldSupply(CartReservationState state)
                 => state?.supply?.Select(s => (s?.definitionId, s?.units ?? -1, s?.generation ?? -1)).ToArray();
 
-            static (string Id, WeakReference<NewPartStock> Row, int Units, int Delivery, int Source, string[] Aliases)[] CaptureStock(PlayerProfile owner, IEnumerable<string> ids)
+            static (string Id, WeakReference<NewPartStock> Row, int Units, int Initial, int Delivery, int Generation, bool Discovered, int Source, string[] Aliases)[] CaptureStock(PlayerProfile owner, IEnumerable<string> ids, bool forCheckout)
             {
                 using var shelf = ScopedMarketReadSet.OpenBorrowed(owner);
-                var captured = new List<(string, WeakReference<NewPartStock>, int, int, int, string[])>();
+                var captured = new List<(string, WeakReference<NewPartStock>, int, int, int, int, bool, int, string[])>();
                 foreach (string id in ids)
                 {
                     var definition = owner.catalog.Find(id);
                     (int Ordinal, int Units, int DeliveryPercent) resolved = (-1, 0, 10);
-                    if (definition != null && !shelf.TryReadStockSource(definition, out resolved)) return null;
+                    if (definition != null && !shelf.TryReadStockSource(definition, out resolved,
+                        inspectLiveAliases: forCheckout)) return null;
                     var source = resolved.Ordinal >= 0 ? owner.inventory.market.parts[resolved.Ordinal] : null;
-                    captured.Add((id, Weak(source), resolved.Units, resolved.DeliveryPercent, resolved.Ordinal, source?.definitions?.ToArray()));
+                    captured.Add((id, Weak(source), resolved.Units,
+                        forCheckout ? source?.initialUnits ?? 0 : 0,
+                        resolved.DeliveryPercent,
+                        forCheckout ? owner.inventory.market.generation : 0,
+                        forCheckout && source?.discovered == true,
+                        resolved.Ordinal, source?.definitions?.ToArray()));
                 }
                 return captured.ToArray();
             }
@@ -218,6 +244,16 @@ namespace DragLab.Runtime
                     current.cash != cash || current.reputation != reputation || current.lastEconomyUtcTicks != economyClock ||
                     current.inventory.usingCartReservation != usesHold || !ReferenceEquals(reservations, CartReservationsForQuery(current)) ||
                     current.runCheckpoints.Any(run => run == null || !run.settled) != unsettled) return false;
+                if (forCheckout && (current.selectedOwnedVehicleId != selectedOwnedVehicleId ||
+                    current.selectedVehicleId != selectedVehicleId || current.cars.Count != checkoutCarNames.Length)) return false;
+                if (forCheckout)
+                    for (int i = 0; i < checkoutCarNames.Length; i++)
+                    {
+                        var item = checkoutCarNames[i];
+                        var live = current.cars[i];
+                        if (item.Id != live?.instanceId || item.Name != live?.customName ||
+                            !SameSource(item.Car, live)) return false;
+                    }
                 var currentHold = current.inventory.cart;
                 if (!SameSource(hold, currentHold) || currentHold != null &&
                     (holdHeader != (currentHold.version, currentHold.createdRun, currentHold.generation, currentHold.carId) || currentHold.expiresRun != expires ||
@@ -255,7 +291,9 @@ namespace DragLab.Runtime
                     if (!SameSource(item.Engine, engine)) return false;
                     if (engine == null) continue;
                     if (engine.parentVehicleId != item.Parent || engine.vehicleDefinitionId != item.Model || engine.storageId != item.Storage ||
-                        !ReservedBuildValues.SameTuneValues(item.Tune, engine.tune) || engine.slots?.Count != item.Slots?.Length) return false;
+                        !ReservedBuildValues.SameTuneValues(item.Tune, engine.tune) || engine.slots?.Count != item.Slots?.Length ||
+                        forCheckout && (engine.customName != item.CustomName ||
+                            !ReservedBuildValues.SameFluidValues(item.Fluids, engine.fluids))) return false;
                     for (int i = 0; i < (item.Slots?.Length ?? 0); i++)
                     {
                         var binding = engine.slots[i];
@@ -264,6 +302,11 @@ namespace DragLab.Runtime
                     }
                 }
                 foreach (var item in definitions)
+                {
+                    var definition = current.catalog.Find(item.Id);
+                    if (item.Definition == null ? definition != null : !MarketCatalogLayout.SameAuthoredDefinition(definition, item.Definition)) return false;
+                }
+                foreach (var item in checkoutAliasDefinitions)
                 {
                     var definition = current.catalog.Find(item.Id);
                     if (item.Definition == null ? definition != null : !MarketCatalogLayout.SameAuthoredDefinition(definition, item.Definition)) return false;
@@ -283,6 +326,25 @@ namespace DragLab.Runtime
                             row.deliveryPercent != item.Delivery || row.discovered != item.Discovered ||
                             (item.Aliases == null ? row.definitions != null : row.definitions == null || !item.Aliases.SequenceEqual(row.definitions)))) return false;
                     }
+                    return !forCheckout;
+                }
+                // Checkout quotes authenticate the source selected now, even if
+                // the previously resolved row is still present in the shelf.
+                if (forCheckout)
+                {
+                    if (stock == null) return false;
+                    var resolvedNow = CaptureStock(current, stock.Select(row => row.Id), true);
+                    if (resolvedNow == null || resolvedNow.Length != stock.Length) return false;
+                    for (int i = 0; i < stock.Length; i++)
+                    {
+                        var before = stock[i];
+                        var after = resolvedNow[i];
+                        if (before.Id != after.Id || before.Source != after.Source || before.Units != after.Units ||
+                            before.Initial != after.Initial || before.Delivery != after.Delivery ||
+                            before.Generation != after.Generation || before.Discovered != after.Discovered ||
+                            !SameSource(before.Row, after.Source < 0 ? null : current.inventory.market.parts[after.Source]) ||
+                            !(before.Aliases ?? Array.Empty<string>()).SequenceEqual(after.Aliases ?? Array.Empty<string>())) return false;
+                    }
                     return true;
                 }
                 bool hasMissingStock = false;
@@ -295,11 +357,22 @@ namespace DragLab.Runtime
                 }
                 if (hasMissingStock && stockRows != null)
                 {
-                    var resolved = CaptureStock(current, stock.Where(row => row.Row == null || row.Source < 0).Select(row => row.Id));
+                    var resolved = CaptureStock(current, stock.Where(row => row.Row == null || row.Source < 0).Select(row => row.Id), false);
                     if (resolved == null) return false;
                     foreach (var item in resolved)
                         if (item.Row != null) return false;
                 }
+                return true;
+            }
+
+            internal bool MatchesCheckoutStock(CartQueryPurchaseRow[] purchases)
+            {
+                if (!forCheckout || stock == null) return false;
+                if (purchases == null) return stock.Length == 0;
+                var sources = stock.ToDictionary(row => row.Id, row => row.Source, StringComparer.Ordinal);
+                foreach (var purchase in purchases)
+                    if (!sources.TryGetValue(purchase.DefinitionId, out int ordinal) || ordinal != purchase.MarketSourceOrdinal)
+                        return false;
                 return true;
             }
 

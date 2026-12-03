@@ -61,13 +61,14 @@ namespace DragLab.Domain.Mechanics
 
         // The Cart source fence needs the first shelf position and source
         // values. It does not consume stock or track all aliased positions.
-        internal bool TryReadStockSource(PartDefinition request, out (int Ordinal, int Units, int DeliveryPercent) source)
+        internal bool TryReadStockSource(PartDefinition request, out (int Ordinal, int Units, int DeliveryPercent) source,
+            bool inspectLiveAliases = false)
         {
             Check();
             var market = owner.inventory.market;
-            if (stockIndex == null && market.index == null)
+            if (stockIndex == null && (market.index == null || inspectLiveAliases))
             {
-                try { EnsureColdStockIndex(market); }
+                try { EnsureColdStockIndex(market, inspectLiveAliases); }
                 catch (ArgumentException)
                 {
                     // A malformed cold index cannot prove a missing or resolved
@@ -153,7 +154,7 @@ namespace DragLab.Domain.Mechanics
         internal ScopedSupplyLedger OpenDefaultLedger(bool includeReserved = false)
             => OpenLedger(includeReserved, null);
 
-        internal ScopedSupplyLedger OpenTotalLedger(CartQueryInput input, bool includeReserved)
+        internal ScopedSupplyLedger OpenTotalLedger(CartQueryInput input, bool includeReserved, bool includeHeldWithoutShelf = false)
         {
             var directAliases = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < input.Count; i++)
@@ -163,13 +164,13 @@ namespace DragLab.Domain.Mechanics
                     (line.Action == CartAction.NewSet || line.Action == CartAction.NewUnits))
                     directAliases.Add(line.DefinitionId);
             }
-            return OpenLedger(includeReserved, directAliases);
+            return OpenLedger(includeReserved, directAliases, includeHeldWithoutShelf);
         }
 
-        ScopedSupplyLedger OpenLedger(bool includeReserved, HashSet<string> directAliases)
+        ScopedSupplyLedger OpenLedger(bool includeReserved, HashSet<string> directAliases, bool includeHeldWithoutShelf = false)
         {
             Check();
-            var ledger = new ScopedSupplyLedger(this, owner, includeReserved, directAliases);
+            var ledger = new ScopedSupplyLedger(this, owner, includeReserved, directAliases, includeHeldWithoutShelf);
             ledgers.Add(ledger);
             return ledger;
         }
@@ -248,9 +249,9 @@ namespace DragLab.Domain.Mechanics
             return same;
         }
 
-        void EnsureColdStockIndex(PartsStockState market)
+        void EnsureColdStockIndex(PartsStockState market, bool inspectLiveAliases = false)
         {
-            if(stockIndex!=null||market.index!=null)return;
+            if(stockIndex!=null||market.index!=null&&!inspectLiveAliases)return;
             stockIndex=new Dictionary<string,NewPartStock>(StringComparer.Ordinal);
             try
             {
@@ -367,15 +368,18 @@ namespace DragLab.Domain.Mechanics
         int[] denseRemaining;
         bool[] denseRemainingInitialized;
         readonly HashSet<string> directAliases;
+        readonly bool includeHeldWithoutShelf;
+        Dictionary<string, int> heldWithoutShelf;
         Dictionary<int,List<ProductStock>> products;
         readonly struct ProductStock{internal readonly NewPartStock Stock;internal readonly PartProductValue Product;internal ProductStock(NewPartStock stock,PartProductValue product){Stock=stock;Product=product;}}
 
         internal ScopedSupplyLedger(ScopedMarketReadSet scope, PlayerProfile profile, bool includeReserved,
-            HashSet<string> directAliases)
+            HashSet<string> directAliases, bool includeHeldWithoutShelf)
         {
             parent = scope; owner = profile;
             this.directAliases = directAliases;
             bool reserved = CartReservations.Active(profile);
+            this.includeHeldWithoutShelf = includeHeldWithoutShelf && includeReserved && reserved;
             if (directAliases != null && !reserved)
             {
                 int shelfCount = profile.inventory.market.parts.Count;
@@ -476,14 +480,14 @@ namespace DragLab.Domain.Mechanics
         {
             Check();
             var stock = Find(request);
-            return stock.Found ? GetRemaining(stock.IdentityGroup) : 0;
+            return stock.Found ? GetRemaining(stock.IdentityGroup) : AvailableHeldWithoutShelf(request);
         }
 
         internal ScopedSupplyQuote Quote(PartDefinition request, int units, int basePrice, int quantity = 1)
         {
             Check();
             var stock = Find(request);
-            int available = stock.Found ? GetRemaining(stock.IdentityGroup) : 0;
+            int available = stock.Found ? GetRemaining(stock.IdentityGroup) : AvailableHeldWithoutShelf(request);
             return ScopedSupplyQuote.From(PartsMarket.Calculate(available, stock.Found ? stock.DeliveryPercent : 10, units, basePrice, quantity));
         }
 
@@ -491,9 +495,13 @@ namespace DragLab.Domain.Mechanics
         {
             Check();
             var stock = Find(request);
-            int available = stock.Found ? GetRemaining(stock.IdentityGroup) : 0;
+            int available = stock.Found ? GetRemaining(stock.IdentityGroup) : AvailableHeldWithoutShelf(request);
             var quote = ScopedSupplyQuote.From(PartsMarket.Calculate(available, stock.Found ? stock.DeliveryPercent : 10, units, basePrice, quantity));
-            if (!stock.Found) return new SupplyTakeResult(quote, null);
+            if (!stock.Found)
+            {
+                if (available > 0) heldWithoutShelf[request.id] = available - quote.LocalUnits;
+                return new SupplyTakeResult(quote, null);
+            }
             int before = available;
             int after = available - quote.LocalUnits;
             SetRemaining(stock.IdentityGroup, after);
@@ -501,6 +509,18 @@ namespace DragLab.Domain.Mechanics
             before=parent.CurrentStock(stock.IdentityGroup);
             parent.SetStockGroup(stock.IdentityGroup,after);
             return new SupplyTakeResult(quote, new ScopedQuantityDelta(stock.IdentityGroup, before, after, stock.Positions));
+        }
+
+        int AvailableHeldWithoutShelf(PartDefinition request)
+        {
+            if (!includeHeldWithoutShelf) return 0;
+            heldWithoutShelf ??= new Dictionary<string, int>(StringComparer.Ordinal);
+            if (!heldWithoutShelf.TryGetValue(request.id, out int units))
+            {
+                units = Held(request);
+                heldWithoutShelf.Add(request.id, units);
+            }
+            return units;
         }
 
         StockResolution Find(PartDefinition request)
@@ -577,6 +597,7 @@ namespace DragLab.Domain.Mechanics
         internal void CloseFromOwner()
         {
             parent = null; owner = null; stocks.Clear(); remaining.Clear(); products?.Clear(); products = null;
+            heldWithoutShelf = null;
             denseRemaining = null;
             denseRemainingInitialized = null;
         }
