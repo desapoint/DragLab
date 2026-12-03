@@ -38,6 +38,11 @@ GENERATED_DIRS = (
     "reports/copied-run/reports/save-refactor/S06D2B1L1D",
     "reports/copied-run/reports/save-refactor/s06-scaled-save-fixtures",
     "reports/copied-run/reports/save-refactor/diagnostic-reader",
+    "reports/copied-run/reports/phases/3h",
+    "reports/copied-run/docs",
+    "reports/copied-run/tools",
+    "reports/condition-afterfire-20261021/reports/audio-previews",
+    "reports/runtime-audio-20261020/reports/save-refactor/S07ReceiptProbe",
     "reports/copied-run/Game/Assets",
     "reports/copied-run/Game/Packages",
     "reports/copied-run/Game/ProjectSettings",
@@ -55,12 +60,19 @@ GENERATED_DIRS = (
     "reports/copied-run/renamed-project/.utmp",
     "reports/copied-run/renamed-project/.gradle",
     "reports/copied-run/Player/Il2CppOutputProject",
+    "reports/copied-run/Player/DragLab-Diagnostics_Data/StreamingAssets",
+    "reports/copied-run/Player/DragLab-Diagnostics_BackUpThisFolder_ButDontShipItWithYourGame",
+    "reports/copied-run/Player/DragLab-Diagnostics_BurstDebugInformation_DoNotShip",
     "reports/copied-run/tools/.test-bin",
     "reports/copied-run/TestResults",
     "reports/copied-run/viewer/node_modules",
     "reports/save-refactor/S07ReceiptProbe",
 )
 VERSIONED_EVIDENCE = "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv"
+NESTED_EVIDENCE = (
+    "reports/condition-afterfire-20261021/reports/audio-verification.txt",
+    "reports/runtime-audio-20261020/reports/audio-verification.txt",
+)
 GENERATED_SUITE_SUMMARY = "reports/unity-suite-results.csv"
 REQUIRED_PATHS = (
     "Game/Assets/TestFixture.cs",
@@ -75,6 +87,7 @@ REQUIRED_PATHS = (
     VERSIONED_EVIDENCE,
     "reports/audio-previews/README.md",
     "reports/audio-pop-comparison/README.md",
+    *NESTED_EVIDENCE,
     "reports/copied-run/verification.txt",
 )
 
@@ -137,7 +150,8 @@ def main():
         ignored_folder.mkdir(parents=True)
         (ignored_folder / "Generated.cs").write_text("Generated C# source\n", encoding="utf-8")
         ignored_source.write_text("Generated C# source\n", encoding="utf-8")
-        subprocess.run(["git", "add", "--force", "--", VERSIONED_EVIDENCE], cwd=fixture, check=True)
+        subprocess.run(["git", "add", "--force", "--", VERSIONED_EVIDENCE, *NESTED_EVIDENCE],
+                       cwd=fixture, check=True)
         extra_receipt = Path(VERSIONED_EVIDENCE).with_name("pre-query-domain-sha256.txt")
         (fixture / extra_receipt).write_text("Untracked local evidence\n", encoding="utf-8")
         receipt = fixture / CHECKPOINT_RECEIPT
@@ -171,6 +185,14 @@ def main():
         expected_without_assets = {path for path in snapshot_paths if not path.startswith("Game/Assets/")}
         if set(checkpoint_files(fixture)) != expected_without_assets:
             raise SystemExit("Checkpoint inputs disagreed with the asset root exclusion.")
+
+        with (fixture / ".rgignore").open("a", encoding="utf-8") as rules:
+            rules.write("\n!/Game/Assets/\n/Game/\n/docs/\n")
+        if source_files(fixture, assets, ".cs", recursive=True):
+            raise SystemExit("Source discovery bypassed the top-level Game exclusion.")
+        expected_small_without_game = {path for path in REQUIRED_PATHS if path.startswith("tools/")}
+        if set(checkpoint_files(fixture, small=True)) != expected_small_without_game:
+            raise SystemExit("Small checkpoints bypassed a top-level directory exclusion.")
 
     print(f"PASS: {len(tracked)} tracked paths visible, {len(GENERATED_DIRS)} generated directories pruned")
 

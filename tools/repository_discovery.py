@@ -7,12 +7,16 @@ import subprocess
 
 
 CHECKPOINT_RECEIPT = Path("reports/phases/3h/checkpoint-integrity.txt")
+SMALL_CHECKPOINT_ROOTS = {"Game", "docs", "tools"}
 
 
-def _repository_files(root, starts):
-    # Callers supply fixed searchable roots. Explicit children can bypass their ignore rules.
+def _repository_files(root, *, prune_artifacts=False):
+    # Start at the repository root so top-level exclusions apply too.
+    command = ["rg", "--no-config", "--files", "--hidden", "--null"]
+    if prune_artifacts:
+        command += ["--glob", "!/art/", "--glob", "!/reports/"]
     result = subprocess.run(
-        ["rg", "--no-config", "--files", "--hidden", "--null", "--", *starts],
+        [*command, "--", "."],
         cwd=root,
         stdout=subprocess.PIPE,
     )
@@ -29,7 +33,7 @@ def source_files(root, folder, suffix, *, recursive=False):
 
     return sorted(
         root / path
-        for path in _repository_files(root, ("Game",))
+        for path in _repository_files(root, prune_artifacts=True)
         if path.suffix == suffix
         and (path.is_relative_to(relative) if recursive else path.parent == relative)
     )
@@ -39,9 +43,9 @@ def checkpoint_files(root, *, small=False):
     # Git may ignore extra untracked files that .rgignore reopens for tracked evidence.
     # Check only paths rg already found, so Git never has to walk excluded outputs.
     # The integrity receipt stays outside the archive it verifies.
-    starts = ("Game", "docs", "tools") if small else (".",)
-    paths = sorted(path.as_posix() for path in _repository_files(root, starts)
-                   if path != CHECKPOINT_RECEIPT and (root / path).is_file())
+    paths = sorted(path.as_posix() for path in _repository_files(root, prune_artifacts=small)
+                   if (not small or path.parts[0] in SMALL_CHECKPOINT_ROOTS)
+                   and path != CHECKPOINT_RECEIPT and (root / path).is_file())
     if not paths:
         return []
     result = subprocess.run(

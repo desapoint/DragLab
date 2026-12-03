@@ -88,10 +88,15 @@ __pycache__/
 /reports/save-refactor/S06D2B1L1*/**/
 /reports/save-refactor/**/s06-scaled-save-fixtures/
 /reports/save-refactor/**/diagnostic-*/
-# Copied runs have their own reports tree. Provenance exceptions apply only at the root.
-/reports/**/reports/save-refactor/S[0-9][0-9]*/
-/reports/**/reports/save-refactor/**/s06-scaled-save-fixtures/
-/reports/**/reports/save-refactor/**/diagnostic-*/
+# Copies of repository directories inside a report are run artifacts. Two
+# historical audio reviews keep versioned receipts in their nested reports.
+/reports/**/reports/
+/reports/**/docs/
+/reports/**/tools/
+!/reports/condition-afterfire-20261021/reports/
+!/reports/runtime-audio-20261020/reports/
+/reports/condition-afterfire-20261021/reports/*
+/reports/runtime-audio-20261020/reports/*
 
 # Captured audio, isolated player packages and copied projects under reports.
 /reports/audio-matrix-20261015/audio/
@@ -111,15 +116,12 @@ __pycache__/
 /reports/finish-segments-20261016/before/
 /reports/finish-segments-20261016/after/
 /reports/idle-level-comparison/
-/reports/**/reports/idle-level-comparison/
 /reports/audio-previews/*/
 /reports/audio-pop-comparison/*/
-/reports/**/reports/audio-previews/
 /reports/tempest-processing-20261021/fixed-level/
 /reports/tempest-processing-20261021/level-matched/
 /reports/tempest-processing-20261021/quick/
 /reports/exhaust-waveguide-20261022/existing-regressions/
-/reports/**/reports/audio-pop-comparison/
 /reports/v8-growl-preview-20261018-*/
 /reports/v8-youtube-reference-20261018-*/
 /reports/render-pipeline*-20261016/before/
@@ -167,7 +169,9 @@ __pycache__/
 /reports/**/.gradle/
 /reports/**/Il2CppOutputProject/
 /reports/**/.dotnet/
-/reports/**/DragLab_Data/
+/reports/**/*_Data/
+/reports/**/*_BackUpThisFolder_ButDontShipItWithYourGame/
+/reports/**/*_BurstDebugInformation_DoNotShip/
 /reports/**/[Bb]in/
 /reports/**/[Oo]bj/
 /reports/**/.test-bin/
