@@ -127,7 +127,8 @@ namespace DragLab.Infrastructure
         Replayed,
         Rejected,
         IntentMismatch,
-        OutcomeUnknown
+        OutcomeUnknown,
+        NotCommitted
     }
 
     internal sealed class TypedCheckoutWriteOutcome

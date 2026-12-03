@@ -96,7 +96,7 @@ namespace DragLab.Runtime
                 var command = CheckoutCommandAssembly.Prepare(accepted, "s07-assembled-brake-install", payment, baseline,
                     CheckoutCommandAssembly.CaptureHeldDealerPresence(owner, baseline));
 
-                var committed = SqliteStateStore.CommitCheckout(binding, command);
+                var committed = CommitAtAcceptance(binding, command);
                 Check(committed.Status == TypedCheckoutCommitStatus.Committed && committed.Result != null &&
                     committed.DurableCommit == initial.Commit + 1,
                     "assembled typed command commits once through the scoped checkout writer");
@@ -122,7 +122,7 @@ namespace DragLab.Runtime
                     committed.Result.CashAfter == oracle.cash && committed.Result.HoldDisposition == CheckoutReceiptHoldDisposition.Released,
                     "durable receipt records the exact quote cash transition and released reservation");
 
-                var replay = SqliteStateStore.CommitCheckout(binding, command);
+                var replay = SqliteStateStore.ReconcileCheckout(binding, command);
                 Check(replay.Status == TypedCheckoutCommitStatus.Replayed && replay.Result.CashAfter == committed.Result.CashAfter &&
                     replay.Result.Lines.Single().Acquired.SequenceEqual(committed.Result.Lines.Single().Acquired) &&
                     SqliteStateStore.ReadSchema4(save, catalog).Commit == initial.Commit + 1,
@@ -177,7 +177,7 @@ namespace DragLab.Runtime
                 line.LocalUnits == 8 && line.ExpressUnits == 4 && line.Fee > 0 &&
                 stock.Before.ReadInt64("units") - stock.After.ReadInt64("units") == line.LocalUnits,
                 "one three-set cart line aggregates local and express purchases and debits the shelf once");
-            var committed = SqliteStateStore.CommitCheckout(binding, command);
+            var committed = CommitAtAcceptance(binding, command);
             check(committed.Status == TypedCheckoutCommitStatus.Committed &&
                 committed.Result.HoldDisposition == CheckoutReceiptHoldDisposition.Retained,
                 "checkout persists the unrelated live hold atomically with the three purchases / " + committed.Error);
@@ -193,9 +193,14 @@ namespace DragLab.Runtime
             check(expressLine.LocalUnits == 0 && expressLine.ExpressUnits == 4 && expressLine.Fee > 0 &&
                 emptyStock.Before.ReadInt64("units") == 0 && emptyStock.Before.HashHex() == emptyStock.After.HashHex() &&
                 expressCommand.StockAllocations.Single().Alias != null, "express-only checkout authenticates the empty shelf that priced it");
-            var expressResult = SqliteStateStore.CommitCheckout(binding, expressCommand);
+            var expressResult = CommitAtAcceptance(binding, expressCommand);
             check(expressResult.Status == TypedCheckoutCommitStatus.Committed, "empty-shelf express checkout commits / " + expressResult.Error);
             var afterExpress = SqliteStateStore.ReadSchema4(save, catalog);
+            var bulkReplay = SqliteStateStore.ReconcileCheckout(binding, command);
+            check(bulkReplay.Status == TypedCheckoutCommitStatus.Replayed && bulkReplay.DurableCommit == afterExpress.Commit &&
+                bulkReplay.Result.CommitAfter == afterBulk.Commit && CheckoutReceiptResultCodec.Encode(bulkReplay.Result)
+                    .SequenceEqual(CheckoutReceiptResultCodec.Encode(committed.Result)),
+                "receipt lookup after a later payment returns the original result and the newer owner commit");
 
             var car = afterExpress.LoadedProfile.SelectedCar;
             string engineId = car.engineAssemblyId;
@@ -206,7 +211,7 @@ namespace DragLab.Runtime
             check(oil > 0 && engineParts.Length > 0, "engine movement fixture starts with oil and fitted hardware");
             var detach = new PartCartLine { action = CartAction.Move, assetId = engineId,
                 destination = InventoryKind.Storage, destinationId = SharedInventory.Storage };
-            var detachResult = SqliteStateStore.CommitCheckout(binding,
+            var detachResult = CommitAtAcceptance(binding,
                 Assemble(afterExpress, binding, detach, "s07-assembly-detach-engine", out _));
             check(detachResult.Status == TypedCheckoutCommitStatus.Committed &&
                 detachResult.Result.Lines.Single().Retained.SequenceEqual(new[] { engineId }),
@@ -220,7 +225,7 @@ namespace DragLab.Runtime
 
             var attach = new PartCartLine { action = CartAction.Move, assetId = engineId,
                 destination = InventoryKind.Car, destinationId = carId };
-            var attachResult = SqliteStateStore.CommitCheckout(binding,
+            var attachResult = CommitAtAcceptance(binding,
                 Assemble(afterDetach, binding, attach, "s07-assembly-reattach-engine", out _));
             check(attachResult.Status == TypedCheckoutCommitStatus.Committed, "whole engine reattaches through checkout / " + attachResult.Error);
             var reattached = SqliteStateStore.ReadSchema4(save, catalog).LoadedProfile;
@@ -256,7 +261,7 @@ namespace DragLab.Runtime
             string[] expectedDealer = owner.inventory.dealer.Select(offer => offer.Id).ToArray();
             var purchase = new PartCartLine { action = CartAction.NewSet, definitionId = brake.id };
             var command = Assemble(initial, binding, purchase, "s07-assembly-expired-used-hold", out _);
-            var paid = SqliteStateStore.CommitCheckout(binding, command);
+            var paid = CommitAtAcceptance(binding, command);
             check(paid.Status == TypedCheckoutCommitStatus.Committed && paid.Result.HoldDisposition == CheckoutReceiptHoldDisposition.Released,
                 "checkout removes both released used offers and their closed physical rows / " + paid.Error);
             var reopened = SqliteStateStore.ReadSchema4(save, catalog).LoadedProfile;
@@ -285,6 +290,9 @@ namespace DragLab.Runtime
             return CheckoutCommandAssembly.Prepare(intent, operationId, payment, baseline,
                 CheckoutCommandAssembly.CaptureHeldDealerPresence(owner, baseline));
         }
+
+        static TypedCheckoutWriteOutcome CommitAtAcceptance(TypedSaveSlotBinding binding, TypedCheckoutWriteCommand command)
+            => SqliteStateStore.CommitCheckout(binding, command, () => command.Intent.AcceptedTick);
 
         static string Argument(string[] args, string name)
         {
