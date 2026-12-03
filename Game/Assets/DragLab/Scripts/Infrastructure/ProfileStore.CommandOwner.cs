@@ -5,6 +5,15 @@ using DragLab.Domain;
 
 namespace DragLab.Infrastructure
 {
+    // Owner-thread state only. The operation is responsible for deciding when a
+    // worker outcome is definite and retaining durable success until handled.
+    internal interface ITypedOwnerOperation
+    {
+        bool HasPending { get; }
+        bool HasCommittedOutcome { get; }
+        bool Acknowledge(bool ownerHandled, out string error);
+    }
+
     public static partial class ProfileStore
     {
         sealed class SelectedOwnerProof
@@ -19,15 +28,17 @@ namespace DragLab.Infrastructure
         {
             internal readonly object OwnerToken;
             internal readonly PlayerProfile Profile;
-            internal readonly TypedFluidRefillCoordinator Coordinator;
+            internal readonly ITypedOwnerOperation Operation;
             internal readonly string Slot, Path;
             internal readonly long Epoch;
             internal ReservedBuildOwnerBinding PendingReservedBuildOwner;
             internal bool BeginAttempted;
-            internal TypedOwnerLease(object token, PlayerProfile profile, TypedFluidRefillCoordinator coordinator,
+            internal TypedOwnerLease(object token, PlayerProfile profile, ITypedOwnerOperation operation,
                 string slot, string path, long epoch)
-            { OwnerToken=token; Profile=profile; Coordinator=coordinator; Slot=slot; Path=path; Epoch=epoch; }
+            { OwnerToken=token; Profile=profile; Operation=operation; Slot=slot; Path=path; Epoch=epoch; }
         }
+
+        internal delegate bool BeginTypedOwnerOperation(TypedOwnerLease lease, TypedSaveSlotBinding binding, out string error);
 
         static readonly int commandOwnerThreadId = Thread.CurrentThread.ManagedThreadId;
         static SelectedOwnerProof selectedOwnerProof;
@@ -35,6 +46,7 @@ namespace DragLab.Infrastructure
         // Allows exactly one synchronous, explicit validated recovery load for the
         // retained completed typed operation. It is never set for ordinary reads.
         static TypedOwnerLease controlledRecoveryLease;
+        static bool handlingOwnerResult;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         // Isolated verification may fail the load boundary without corrupting a
         // database. This hook never exists in a release player or runs on a worker.
@@ -73,12 +85,17 @@ namespace DragLab.Infrastructure
 
         internal static bool RegisterValidatedOwner(PlayerProfile profile, string ownerSlot, string ownerPath,
             long ownerEpoch, SqliteStateOwnerReceipt receipt)
+            => RegisterValidatedOwner(profile, ownerSlot, ownerPath, ownerEpoch, receipt, null);
+
+        static bool RegisterValidatedOwner(PlayerProfile profile, string ownerSlot, string ownerPath,
+            long ownerEpoch, SqliteStateOwnerReceipt receipt, TypedOwnerLease recovery)
         {
             CheckCommandOwnerThread();
             if (profile == null || receipt == null || receipt.Generation < 0 || receipt.CommitId < 0 ||
                 receipt.LedgerRevision < 0 || receipt.ContentRevision < 0 || string.IsNullOrEmpty(receipt.PhysicsIdentity) ||
                 !ContextMatches(ownerSlot, ownerPath, ownerEpoch) || selectedCheckpointDirty || writeBlocked ||
-                (typedOwnerLease != null && !ReferenceEquals(typedOwnerLease, controlledRecoveryLease)) ||
+                !ReferenceEquals(typedOwnerLease, recovery) ||
+                (recovery != null && !ReferenceEquals(recovery, controlledRecoveryLease)) ||
                 profile.revision != receipt.LedgerRevision || profile.storageCommit != receipt.CommitId)
             {
                 selectedOwnerProof = null;
@@ -98,6 +115,26 @@ namespace DragLab.Infrastructure
 
         internal static bool TryGetCommandOwner(PlayerProfile profile, out TypedSaveSlotBinding binding,
             out SqliteStateOwnerReceipt receipt)
+            => TryGetCommandOwner(profile, null, out binding, out receipt);
+
+        // Reuses the exact registered proof while the admitted callback prepares
+        // its private candidate. Public owner lookups stay fenced during this window.
+        internal static bool TryGetPreparingCommandOwner(PlayerProfile profile, TypedOwnerLease lease,
+            out TypedSaveSlotBinding binding, out SqliteStateOwnerReceipt receipt)
+        {
+            CheckCommandOwnerThread();
+            if (lease == null || !ReferenceEquals(lease, typedOwnerLease) || lease.BeginAttempted ||
+                !ReferenceEquals(lease.Profile, profile) || !ReferenceEquals(lease.OwnerToken, selectedOwnerProof))
+            {
+                binding = null;
+                receipt = null;
+                return false;
+            }
+            return TryGetCommandOwner(profile, lease, out binding, out receipt);
+        }
+
+        static bool TryGetCommandOwner(PlayerProfile profile, TypedOwnerLease preparingLease,
+            out TypedSaveSlotBinding binding, out SqliteStateOwnerReceipt receipt)
         {
             CheckCommandOwnerThread();
             binding = null;
@@ -109,7 +146,7 @@ namespace DragLab.Infrastructure
                     Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
                 profile.revision != proof.ProfileRevision || profile.storageCommit != proof.StorageCommit ||
                 proof.Receipt.Generation < 0 || proof.Receipt.CommitId != profile.storageCommit ||
-                proof.Receipt.LedgerRevision != profile.revision || typedOwnerLease != null)
+                proof.Receipt.LedgerRevision != profile.revision || !ReferenceEquals(typedOwnerLease, preparingLease))
             {
                 if (proof != null && (writeBlocked || selectedCheckpointDirty ||
                     !ContextMatches(proof.Slot, proof.Path, proof.Epoch) || profile == proof.Profile &&
@@ -122,23 +159,11 @@ namespace DragLab.Infrastructure
             return true;
         }
 
-        internal static bool TryAcquireTypedLease(PlayerProfile profile, TypedFluidRefillCoordinator coordinator,
-            out TypedOwnerLease lease)
-        {
-            CheckCommandOwnerThread();
-            lease = null;
-            if (coordinator == null || coordinator.HasPending || !TryGetCommandOwner(profile, out _)) return false;
-            var proof = selectedOwnerProof;
-            if (proof == null || typedOwnerLease != null) return false;
-            lease = new TypedOwnerLease(proof, profile, coordinator, proof.Slot, proof.Path, proof.Epoch);
-            typedOwnerLease = lease;
-            return true;
-        }
-
         internal static bool ReleaseTypedLease(TypedOwnerLease lease)
         {
             CheckCommandOwnerThread();
-            if (lease == null || !ReferenceEquals(typedOwnerLease, lease) || !lease.BeginAttempted || lease.Coordinator.HasPending) return false;
+            if (handlingOwnerResult || lease == null || !ReferenceEquals(typedOwnerLease, lease) || !lease.BeginAttempted ||
+                ReferenceEquals(controlledRecoveryLease, lease) || lease.Operation.HasPending) return false;
             typedOwnerLease = null;
             // Acknowledgement ends the operation; the profile must be rebound after its
             // affected-row patch is published with the new durable receipt.
@@ -153,10 +178,13 @@ namespace DragLab.Infrastructure
             long beforeRevision, long beforeCommit, Action applyPreparedPatch, out string error)
         {
             CheckCommandOwnerThread(); error=null;
+            if (handlingOwnerResult || controlledRecoveryLease != null)
+            { error = "Another owner publication or recovery is already active."; return false; }
             var profile=lease==null?null:lease.Profile;
-            var outcome=lease?.Coordinator.PendingOutcome;
-            if(lease==null||!ReferenceEquals(typedOwnerLease,lease)||!lease.BeginAttempted||!lease.Coordinator.HasPending||
-                lease.Coordinator.PendingState!=TypedFluidRefillCoordinatorState.CommittedAwaitingHandling||
+            var coordinator=lease?.Operation as TypedFluidRefillCoordinator;
+            var outcome=coordinator?.PendingOutcome;
+            if(lease==null||!ReferenceEquals(typedOwnerLease,lease)||!lease.BeginAttempted||coordinator==null||
+                coordinator.PendingState!=TypedFluidRefillCoordinatorState.CommittedAwaitingHandling||
                 outcome==null||(outcome.Status!=TypedFluidRefillStatus.Committed&&outcome.Status!=TypedFluidRefillStatus.Replayed)||
                 !outcome.ObservedStorageCommit.HasValue||outcome.Result==null||
                 outcome.ObservedStorageCommit.Value!=outcome.Result.CommittedStorageCommit||
@@ -174,20 +202,24 @@ namespace DragLab.Infrastructure
                 nextReservedOwner=PrepareRefillReservedBuildOwner(profile,receipt.CommitId);
             }
             catch(Exception ex){error="Owner proof could not be prepared: "+ex.Message;return false;}
-            selectedOwnerProof=null;
-            try { applyPreparedPatch(); }
-            catch(Exception ex){error="The durable refill remains retained; prepared publication failed: "+ex.Message;return false;}
-            if(profile.revision!=nextProof.ProfileRevision||profile.storageCommit!=nextProof.StorageCommit)
-            { error="The durable refill remains retained; published versions did not match its owner proof.";return false; }
-            if(!lease.Coordinator.Acknowledge(true,out error))
-            { controlledRecoveryLease=null;selectedOwnerProof=null;return false; }
-            // Acknowledge has retired the coordinator result. Keep the exact proof we
-            // prepared above and clear the matching lease without a throwing callback.
-            typedOwnerLease=null;
-            selectedOwnerProof=nextProof;
-            reservedBuildOwner=nextReservedOwner;
-            lease.PendingReservedBuildOwner=null;
-            return true;
+            handlingOwnerResult = true;
+            selectedOwnerProof = null;
+            try
+            {
+                applyPreparedPatch();
+                if (profile.revision != nextProof.ProfileRevision || profile.storageCommit != nextProof.StorageCommit)
+                { error="The durable refill remains retained; published versions did not match its owner proof."; return false; }
+                if (!coordinator.Acknowledge(true, out error)) return false;
+                // Acknowledgement retired the result. Publish the exact proof prepared
+                // above and clear the matching lease without a throwing callback.
+                typedOwnerLease = null;
+                selectedOwnerProof = nextProof;
+                reservedBuildOwner = nextReservedOwner;
+                lease.PendingReservedBuildOwner = null;
+                return true;
+            }
+            catch (Exception ex) { error="The durable refill remains retained; prepared publication failed: "+ex.Message; return false; }
+            finally { handlingOwnerResult = false; }
         }
 
         // Completes a controlled validated load while preserving its proof. The caller
@@ -197,10 +229,10 @@ namespace DragLab.Infrastructure
             out string error)
         {
             CheckCommandOwnerThread(); error=null;
+            if (handlingOwnerResult) { error = "Another owner result is already being handled."; return false; }
             var proof=selectedOwnerProof;
             var pendingReservations=lease?.PendingReservedBuildOwner;
-            if(lease==null||!ReferenceEquals(typedOwnerLease,lease)||!lease.BeginAttempted||!lease.Coordinator.HasPending||
-                lease.Coordinator.PendingState!=TypedFluidRefillCoordinatorState.CommittedAwaitingHandling||
+            if(lease==null||!ReferenceEquals(typedOwnerLease,lease)||!lease.BeginAttempted||!lease.Operation.HasCommittedOutcome||
                 !ReferenceEquals(controlledRecoveryLease,lease)||profile==null||proof==null||!ReferenceEquals(proof.Profile,profile)||
                 !ContextMatches(lease.Slot,lease.Path,lease.Epoch)||proof.Receipt!=receipt||receipt==null||
                 receipt.Generation!=originalGeneration||receipt.CommitId<minimumCommit||receipt.LedgerRevision<minimumRevision||
@@ -208,51 +240,85 @@ namespace DragLab.Infrastructure
                 pendingReservations==null||!ReferenceEquals(pendingReservations.Profile,profile)||pendingReservations.Commit!=receipt.CommitId)
             { if(lease!=null&&ReferenceEquals(controlledRecoveryLease,lease))AbandonControlledRecoveryLoad(lease);
               error="Controlled recovery did not return the validated current owner for this lease."; return false; }
-            if(!lease.Coordinator.Acknowledge(true,out error))return false;
+            bool handled = false;
+            handlingOwnerResult = true;
+            try { handled = lease.Operation.Acknowledge(true, out error); }
+            catch (Exception ex) { error = ex.Message; }
+            finally { handlingOwnerResult = false; }
+            if (!handled)
+            {
+                AbandonControlledRecoveryLoad(lease);
+                error ??= "The committed operation remains retained after recovery acknowledgement failed.";
+                return false;
+            }
             controlledRecoveryLease=null;
             typedOwnerLease=null;
             reservedBuildOwner=pendingReservations;
             lease.PendingReservedBuildOwner=null;
-            // selectedOwnerProof was registered by the validated Load and remains current.
+            // The validated primary snapshot registered selectedOwnerProof above.
             return true;
         }
 
         internal static void AbandonControlledRecoveryLoad(TypedOwnerLease lease)
         {
             CheckCommandOwnerThread();
-            if(lease!=null&&ReferenceEquals(typedOwnerLease,lease)&&ReferenceEquals(controlledRecoveryLease,lease))
+            if(!handlingOwnerResult&&lease!=null&&ReferenceEquals(typedOwnerLease,lease)&&ReferenceEquals(controlledRecoveryLease,lease))
             { controlledRecoveryLease=null; selectedOwnerProof=null;lease.PendingReservedBuildOwner=null; }
         }
 
-        // Acquires the owner lease before TryBegin invokes the caller's factory. The
-        // wrapper records the factory/admission attempt so an unstarted lease cannot
-        // be dropped and cannot leave a selected owner temporarily unfenced.
         internal static bool TryBeginTypedOperation(PlayerProfile profile, TypedFluidRefillCoordinator coordinator,
             Func<long,TypedFluidRefillCommand> factory, long executionNowTicks, out TypedOwnerLease lease, out string error)
         {
-            CheckCommandOwnerThread();lease=null;error=null;
-            if(factory==null){error="A fluid command factory is required.";return false;}
-            if(!TryGetCommandOwner(profile,out var binding,out _)){error="The selected profile has no current typed owner proof.";return false;}
-            if(!TryAcquireTypedLease(profile,coordinator,out lease)){error="The selected owner or coordinator is already leased.";return false;}
-            bool began;
-            try { began=coordinator.TryBegin(binding,factory,executionNowTicks,out error); }
-            catch(Exception ex){error=ex.Message;began=false;}
-            lease.BeginAttempted=true;
-            if(!began)
+            CheckCommandOwnerThread();
+            if (factory == null)
             {
-                // Scheduling/factory rejection is definite only when no operation was retained.
-                if(!coordinator.HasPending){ReleaseTypedLease(lease);lease=null;}
+                lease = null;
+                error = "A fluid command factory is required.";
                 return false;
             }
-            return true;
+            return TryBeginTypedOperation(profile, coordinator,
+                (TypedOwnerLease _, TypedSaveSlotBinding binding, out string reason) =>
+                    coordinator.TryBegin(binding, factory, executionNowTicks, out reason), out lease, out error);
+        }
+
+        // Install the single owner fence before capture or worker dispatch. A thrown
+        // callback or failed scheduler may still have left an operation in flight.
+        internal static bool TryBeginTypedOperation(PlayerProfile profile, ITypedOwnerOperation operation,
+            BeginTypedOwnerOperation begin, out TypedOwnerLease lease, out string error)
+        {
+            CheckCommandOwnerThread();
+            lease = null;
+            error = null;
+            if (operation == null || begin == null) { error = "A typed save operation and begin callback are required."; return false; }
+            if (operation.HasPending) { error = "The typed operation already retains a result or request."; return false; }
+            if (!TryGetCommandOwner(profile, out var binding, out _))
+            { error = "The selected profile has no current typed owner proof."; return false; }
+
+            var proof = selectedOwnerProof;
+            var acquired = new TypedOwnerLease(proof, profile, operation, proof.Slot, proof.Path, proof.Epoch);
+            typedOwnerLease = acquired;
+            bool began = false;
+            string beginError = null;
+            try { began = begin(acquired, binding, out beginError); }
+            catch (Exception ex) { beginError = ex.Message; }
+            finally { acquired.BeginAttempted = true; }
+
+            if (!operation.HasPending)
+            {
+                ReleaseTypedLease(acquired);
+                lease = null;
+                error = beginError ?? "The typed operation did not retain a request.";
+                return false;
+            }
+            lease = acquired;
+            error = beginError;
+            if (!began) error ??= "The typed operation remains retained after an incomplete start.";
+            return began;
         }
 
         internal static bool CanBeginLegacyWrite() => typedOwnerLease == null && !IsValidatedSavePending();
         internal static bool CanChangeSelection() => typedOwnerLease == null && !IsValidatedSavePending();
-        internal static bool CanLoadSelectedOwner() => typedOwnerLease == null && !IsValidatedSavePending() ||
-            controlledRecoveryLease != null && ReferenceEquals(typedOwnerLease, controlledRecoveryLease) &&
-            controlledRecoveryLease.BeginAttempted && controlledRecoveryLease.Coordinator.HasPending &&
-            controlledRecoveryLease.Coordinator.PendingState == TypedFluidRefillCoordinatorState.CommittedAwaitingHandling;
+        internal static bool CanLoadSelectedOwner() => typedOwnerLease == null && !IsValidatedSavePending();
 
         internal static bool TryControlledRecoveryLoad(TypedOwnerLease lease, out PlayerProfile profile,
             out SqliteStateOwnerReceipt receipt, out string error)
@@ -260,10 +326,10 @@ namespace DragLab.Infrastructure
             CheckCommandOwnerThread(); profile=null; receipt=null; error=null;
             if (PreferenceWriteLease.IsHeld)
             { error=PreferenceWriteLease.BusyMessage; return false; }
-            if (lease==null || !ReferenceEquals(typedOwnerLease,lease) || !lease.BeginAttempted ||
-                !lease.Coordinator.HasPending || lease.Coordinator.PendingState!=TypedFluidRefillCoordinatorState.CommittedAwaitingHandling ||
+            if (handlingOwnerResult || lease==null || !ReferenceEquals(typedOwnerLease,lease) || !lease.BeginAttempted ||
+                !lease.Operation.HasCommittedOutcome ||
                 controlledRecoveryLease!=null || !ContextMatches(lease.Slot,lease.Path,lease.Epoch))
-            { error="Only the exact retained completed fluid operation can enter controlled recovery."; return false; }
+            { error="Only the exact retained completed operation can enter controlled recovery."; return false; }
             controlledRecoveryLease=lease;
             lease.PendingReservedBuildOwner=null;
             try
@@ -271,12 +337,21 @@ namespace DragLab.Infrastructure
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
                 ControlledRecoveryFailureInjection?.Invoke();
 #endif
-                profile=Load(false);
-                var proof=selectedOwnerProof;
-                if (proof==null || !ReferenceEquals(proof.Profile,profile) || !ContextMatches(lease.Slot,lease.Path,lease.Epoch) ||
-                    writeBlocked || selectedCheckpointDirty)
-                { AbandonControlledRecoveryLoad(lease);profile=null;error="Validated recovery did not return a current clean selected owner.";return false; }
-                receipt=proof.Receipt;
+                var before = ((SelectedOwnerProof)lease.OwnerToken).Receipt;
+                var state = SqliteStateStore.ReadPrimaryForControlledRecovery(lease.Path, MechanicsTransactions.Catalog());
+                var loaded = state.LoadedProfile;
+                var observed = state.OwnerReceipt;
+                if (loaded == null || observed == null || observed.Generation != before.Generation ||
+                    observed.ContentRevision != before.ContentRevision || observed.PhysicsIdentity != before.PhysicsIdentity ||
+                    observed.CommitId <= before.CommitId || observed.LedgerRevision <= before.LedgerRevision)
+                    throw new InvalidDataException("The selected primary does not contain a newer validated commit for this owner.");
+                DrivingPreferences.ApplyLoadedValues(loaded);
+                var reservations = LegacyReservedBuildImport.FromLegacyOwner(loaded);
+                if (!RegisterValidatedOwner(loaded, lease.Slot, lease.Path, lease.Epoch, observed, lease))
+                    throw new InvalidDataException("Validated recovery did not return a current clean selected owner.");
+                BindReservedBuildOwner(loaded, lease.Slot, lease.Path, lease.Epoch, observed.CommitId, reservations);
+                profile = loaded;
+                receipt = observed;
                 return true;
             }
             catch(Exception ex) { AbandonControlledRecoveryLoad(lease);profile=null;error="Validated recovery failed: "+ex.Message;return false; }

@@ -73,6 +73,43 @@ namespace DragLab.Infrastructure
             }, out _, true, true, checkoutRows, receiptIntegrity);
         }
 
+        // Recover a retained command from a verified primary without running the
+        // ordinary open/migration, backup restore or checkpoint merge paths.
+        internal static SqliteStateLoadResult ReadPrimaryForControlledRecovery(string path, MechanicalCatalog catalog)
+        {
+            Prepare();
+            lock (gate)
+            {
+                if (path != Primary(path) || !IsDatabase(path))
+                    throw new InvalidDataException("The selected primary database is unavailable for controlled recovery.");
+                long initialResetFloor = ResetFloor(path);
+                using var db = new SqliteNative(path, true);
+                db.Exec("BEGIN");
+                try
+                {
+                    SqliteStateLoadResult state;
+                    if (db.Scalar("PRAGMA user_version") == "4")
+                        state = ReadSchema4Snapshot(db, catalog);
+                    else
+                    {
+                        VerifySchema3Identity(db);
+                        state = ReadStateSnapshot(db, null, input => MaterializeSchema3ForMigration(input, catalog),
+                            out _, verifyV3Relations: true);
+                    }
+                    if (state.Generation < Math.Max(initialResetFloor, ResetFloor(path)) ||
+                        db.Scalar("SELECT 1 FROM pending_checkpoints LIMIT 1") != null)
+                        throw new InvalidDataException("A reset or pending race checkpoint prevents controlled recovery.");
+                    db.Exec("COMMIT");
+                    return state;
+                }
+                catch
+                {
+                    try { db.Exec("ROLLBACK"); } catch { }
+                    throw;
+                }
+            }
+        }
+
         static PlayerProfile MaterializeSchema3ForMigration(SqliteStateLoadResult input, MechanicalCatalog catalog)
         {
             if (input == null) throw new ArgumentNullException(nameof(input));

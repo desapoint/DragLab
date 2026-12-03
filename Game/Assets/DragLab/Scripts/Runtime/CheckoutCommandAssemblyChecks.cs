@@ -101,7 +101,7 @@ namespace DragLab.Runtime
                     committed.DurableCommit == initial.Commit + 1,
                     "assembled typed command commits once through the scoped checkout writer");
                 SqliteStateStore.DrainBackups();
-                var reopened = SqliteStateStore.ReadSchema4(save, catalog);
+                var reopened = SqliteStateStore.ReadPrimaryForControlledRecovery(save, catalog);
                 PlayerProfile after = reopened.LoadedProfile;
                 string newBrake = after.SelectedCar.installed.slots.Single(value => value.slot == "Brakes").partInstanceId;
                 var purchased = after.parts.Single(part => part.instanceId == newBrake);

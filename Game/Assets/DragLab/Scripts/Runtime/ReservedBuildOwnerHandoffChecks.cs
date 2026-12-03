@@ -392,8 +392,29 @@ namespace DragLab.Runtime
                 "typed refill writer reaches a committed result while acknowledgement is retained");
             var result=coordinator.PendingOutcome.Result;
             Check(result!=null,"committed typed refill exposes its exact result");
+            SqliteStateStore.DrainBackups();
+            string primary=binding.CanonicalPath;
+            string backup=primary+".bak";
+            string preservedPrimary=primary+".held-primary";
+            Check(File.Exists(backup),"controlled recovery fixture has a readable save backup");
+            byte[] backupBefore=File.ReadAllBytes(backup);
+            File.Move(primary,preservedPrimary);
+            try
+            {
+                Check(!ProfileStore.TryControlledRecoveryLoad(lease,out _,out _,out _) && !File.Exists(primary) &&
+                    backupBefore.SequenceEqual(File.ReadAllBytes(backup)),
+                    "controlled recovery does not restore or change a backup while the primary is unavailable");
+            }
+            finally { File.Move(preservedPrimary,primary); }
             Check(ProfileStore.TryControlledRecoveryLoad(lease,out var tentative,out var recoveredReceipt,out var recoveryError),
                 "controlled recovery loads a validated tentative owner: "+recoveryError);
+            bool extraLoadRejected=false;
+            try { ProfileStore.Load(); } catch(InvalidOperationException) { extraLoadRejected=true; }
+            Check(extraLoadRejected,"ordinary load is fenced while a tentative recovery awaits acknowledgement");
+            bool interruptedPublication=false;
+            Check(!ProfileStore.TryPublishTypedRefill(lease,recoveredReceipt,owner.revision,owner.storageCommit,
+                ()=>interruptedPublication=true,out _)&&!interruptedPublication,
+                "in-memory publication cannot start while a tentative durable recovery holds the lease");
             Check(!ProfileStore.TryGetCommandOwner(owner,out _),"tentative recovery does not grant command admission to the old source object");
             Check(!ProfileStore.TryGetReservedBuildContext(tentative,out _),"tentative recovery context remains unpublished before acknowledgement");
             Check(ProfileStore.TryGetReservedBuildContext(owner,out var stillOld)&&stillOld!=null&&
@@ -406,7 +427,7 @@ namespace DragLab.Runtime
             Check(ProfileStore.TryControlledRecoveryLoad(lease,out tentative,out recoveredReceipt,out recoveryError),
                 "controlled recovery can be retried after abandoning an unacknowledged tentative owner: "+recoveryError);
             Check(ProfileStore.TryCompleteControlledRecovery(lease,tentative,recoveredReceipt,
-                    lease.Coordinator.PendingIntent.ExpectedBinding.ResetGeneration,result.CommittedStorageCommit,
+                    coordinator.PendingIntent.ExpectedBinding.ResetGeneration,result.CommittedStorageCommit,
                     result.CommittedLedgerRevision,out recoveryError),"receipt-checked recovery acknowledgement publishes the new owner: "+recoveryError);
             Check(ProfileStore.TryGetReservedBuildContext(tentative,out var transferred)&&transferred!=null&&
                 transferred.TryGet(reservedJob.id,reservedJob.carId,reservedJob.snapshot,out var transferredResult)&&

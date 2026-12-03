@@ -45,7 +45,7 @@ namespace DragLab.Infrastructure
     /// Bounded owner-thread coordinator for one durable fluid refill. This remains dormant
     /// until S06b binds it to the actual save owner and fences competing writers.
     /// </summary>
-    internal sealed class TypedFluidRefillCoordinator
+    internal sealed class TypedFluidRefillCoordinator : ITypedOwnerOperation
     {
         sealed class Completion
         {
@@ -86,6 +86,9 @@ namespace DragLab.Infrastructure
         }
 
         internal bool HasPending { get { CheckOwner(); return pending != null; } }
+        bool ITypedOwnerOperation.HasPending => HasPending;
+        bool ITypedOwnerOperation.HasCommittedOutcome => HasPending && PendingState == TypedFluidRefillCoordinatorState.CommittedAwaitingHandling;
+        bool ITypedOwnerOperation.Acknowledge(bool ownerHandled, out string error) => Acknowledge(ownerHandled, out error);
         internal TypedFluidRefillCoordinatorState PendingState { get { CheckOwner(); return state; } }
         internal TypedFluidRefillOutcome PendingOutcome { get { CheckOwner(); return outcome; } }
         internal TypedFluidRefillIntent PendingIntent { get { CheckOwner(); return pending == null ? null : pending.Intent; } }

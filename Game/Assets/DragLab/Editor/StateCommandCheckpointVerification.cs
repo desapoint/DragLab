@@ -195,6 +195,26 @@ namespace DragLab.Editor
         public static void RunTypedFluidRefillPilot()
             => RunRefillCheckpoint("S06C");
 
+        public static void RunSharedCheckoutOwnerLeaseRegressions()
+        {
+            if (!Application.isBatchMode || EditorApplication.isPlaying)
+                throw new InvalidOperationException("Use a separate batch Editor outside Play Mode.");
+            var args = Environment.GetCommandLineArgs();
+            int at = Array.IndexOf(args, "--draglab-s07-lease-run");
+            if (at < 0 || at + 1 >= args.Length ||
+                !System.Text.RegularExpressions.Regex.IsMatch(args[at + 1], @"\Adiagnostic-[a-z0-9-]{1,80}\z"))
+                throw new ArgumentException("Provide --draglab-s07-lease-run diagnostic-<name>.");
+            string checkpoint = "S07LEASE/" + args[at + 1] + "-regressions";
+            if (Directory.Exists(Path.Combine(Application.dataPath, "../../reports/save-refactor/", checkpoint)))
+                throw new IOException("Choose a new shared-lease regression directory.");
+            SqlitePluginSetup.Configure();
+            VerifyScopedManagedChecks(checkpoint, "refill-coordinator", TypedFluidRefillCoordinatorChecks.Run);
+            VerifyScopedManagedChecks(checkpoint, "selected-owner", SelectedProfileOwnerChecks.Run);
+            VerifyScopedManagedChecks(checkpoint, "reserved-build-owner", ReservedBuildOwnerHandoffChecks.Run);
+            VerifyScopedManagedChecks(checkpoint, "typed-refill-pilot", TypedFluidRefillPilotChecks.Run);
+            Debug.Log("S07 shared checkout owner lease regressions RESULT PASS");
+        }
+
         // Later checkpoints must select their own report root explicitly, so a
         // regression cannot silently replace an earlier checkpoint's evidence.
         public static void RunTypedFluidRefillPilotCheckpoint()

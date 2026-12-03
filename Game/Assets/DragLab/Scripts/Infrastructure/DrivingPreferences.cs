@@ -68,6 +68,14 @@ namespace DragLab.Infrastructure
             json="{"+string.Join(",",StateRows.Fields(json).Where(f=>f.Key!="driving"&&f.Key!="difficulty").Select(f=>StateRows.Quote(f.Key)+":"+f.Value))+"}";
             return json.Substring(0,json.Length-1)+",\"driving\":"+JsonUtility.ToJson(data.driving)+",\"difficulty\":"+data.difficulty+"}";
         }
+        internal static void ApplyLoadedValues(PlayerProfile profile)
+        {
+            if (PreferenceWriteLease.IsReadFenced)
+                throw new InvalidOperationException("Driving preferences cannot be loaded while a preference transaction is active.");
+            var data = Read(FilePath);
+            profile.driving = data.driving;
+            profile.difficulty = data.difficulty;
+        }
         static void RequireNoWriterLease()
         {
             if(PreferenceWriteLease.IsHeld)throw new InvalidOperationException("Driving preferences cannot be written while a preference transaction is active.");

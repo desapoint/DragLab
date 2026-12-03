@@ -37,6 +37,12 @@ The scoped captures detect same-revision edits to affected hardware, used stock,
 
 Confirmed terms preserve the draft's exact ordered positions, including the distinction between an empty list and an absent list. The typed checkout total preserves prior-generation held units when their product is no longer on the current shelf. It consumes those units once across quantity iterations and charges express delivery on the remaining units without a stock debit. This correction is confined to payable quote calculations in this checkpoint.
 
+### Sharing the selected save lease
+
+The selected save owner has one lease for typed commands, independent of the command family. It is installed before the begin callback captures a payable candidate or dispatches a worker. During that callback the checkout can read the exact registered owner proof through its own lease. Ordinary quote lookups, new commands, legacy saves, checkpoint submission, reset and slot changes remain fenced. After the callback returns the preparation proof cannot be read through the lease again.
+
+A thrown or unsuccessful begin releases the lease only when the operation retained no request. An in-flight operation, an unknown result or a durable result awaiting handling keeps the fence. A retained durable result can request a validated recovery read of the selected primary. The read pins a schema 3 or schema 4 snapshot and verifies the reset floor and absence of pending race checkpoints. It cannot migrate the database, restore a backup, merge a journal or create a new save. The tentative owner and reservation context stay private until command-specific receipt verification and acknowledgement. The existing refill publisher retains its typed receipt checks. Checkout still needs its detached worker coordinator, receipt-only reconciliation and scoped result publication before native activation.
+
 Use the scoped effect ordinals to resolve stable identities against the authenticated save. Consumption from a past-generation hold does not decrement today's stock. A supported hold without a current shelf product still supplies its held units but has no stock debit. Validate each current stock debit using the exact equivalent alias selected on the owner and separate the live hold used during calculation from the durable rows verified before the SQLite write.
 
 ### Durable input and physical delta preparation

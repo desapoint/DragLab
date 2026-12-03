@@ -85,8 +85,26 @@ namespace DragLab.Runtime
             long nowTicks, ValuationPolicy policy)
         {
             if (!ProfileStore.TryGetCommandOwner(owner, out var binding, out var receipt) ||
-                !Binding.Equals(binding) || OwnerEpoch != ProfileStore.OwnerEpoch ||
-                !SameReceipt(OwnerReceipt, receipt) || nowTicks < Terms.IssuedTick || nowTicks >= Terms.ExpiresTick ||
+                !Binding.Equals(binding))
+                throw new InvalidOperationException(Stale);
+            return AcceptWithOwnerProof(owner, receipt, currentDraft, nowTicks, policy);
+        }
+
+        internal ScopedCartPayment AcceptLeased(PlayerProfile owner, ProfileStore.TypedOwnerLease lease,
+            IReadOnlyList<PartCartLine> currentDraft, long nowTicks, ValuationPolicy policy)
+        {
+            if (!ProfileStore.TryGetPreparingCommandOwner(owner, lease, out var binding, out var receipt) ||
+                !Binding.Equals(binding))
+                throw new InvalidOperationException(Stale);
+            return AcceptWithOwnerProof(owner, receipt, currentDraft, nowTicks, policy);
+        }
+
+        ScopedCartPayment AcceptWithOwnerProof(PlayerProfile owner, SqliteStateOwnerReceipt receipt,
+            IReadOnlyList<PartCartLine> currentDraft,
+            long nowTicks, ValuationPolicy policy)
+        {
+            if (OwnerEpoch != ProfileStore.OwnerEpoch || !SameReceipt(OwnerReceipt, receipt) ||
+                nowTicks < Terms.IssuedTick || nowTicks >= Terms.ExpiresTick ||
                 nowTicks < owner.lastEconomyUtcTicks || owner.runCheckpoints.Any(run => run == null || !run.settled) ||
                 owner.economyReceipts.Any(row => row == null || row.id == Terms.QuoteId))
                 throw new InvalidOperationException(Stale);

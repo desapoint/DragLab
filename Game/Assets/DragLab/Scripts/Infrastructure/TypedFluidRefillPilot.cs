@@ -360,7 +360,7 @@ namespace DragLab.Infrastructure
                 else if(outcome.Status==TypedFluidRefillStatus.Replayed)
                     publishReceipts=patch.OriginalReceipts;
                 else publishReceipts=patch.Receipts;
-                var ownerReceipt=new SqliteStateOwnerReceipt(result.CommittedStorageCommit,lease.Coordinator.PendingIntent.ExpectedBinding.ResetGeneration,
+                var ownerReceipt=new SqliteStateOwnerReceipt(result.CommittedStorageCommit,coordinator.PendingIntent.ExpectedBinding.ResetGeneration,
                     result.CommittedLedgerRevision,MechanicalCatalog.Version,patch.PhysicsIdentity);
                 var captured=patch;
                 bool published=ProfileStore.TryPublishTypedRefill(lease,ownerReceipt,captured.BeforeRevision,captured.BeforeCommit,()=>
@@ -471,14 +471,14 @@ namespace DragLab.Infrastructure
             if(coordinator.PendingState!=TypedFluidRefillCoordinatorState.CommittedAwaitingHandling||completion==null||!recoveringCompletion)
             { recoveryError="Only a known committed refill can use controlled recovery.";return false; }
             if(!ProfileStore.TryControlledRecoveryLoad(lease,out recovered,out var receipt,out recoveryError)){recovered=null;return false;}
-            if(receipt==null||receipt.Generation!=lease.Coordinator.PendingIntent.ExpectedBinding.ResetGeneration||
+            if(receipt==null||receipt.Generation!=coordinator.PendingIntent.ExpectedBinding.ResetGeneration||
                 receipt.CommitId<completion.CommittedStorageCommit||receipt.LedgerRevision<completion.CommittedLedgerRevision||
                 recovered.storageCommit!=receipt.CommitId||recovered.revision!=receipt.LedgerRevision||
                 (receipt.CommitId==completion.CommittedStorageCommit&&!HasOperationReceipt(recovered,completion.OperationId))||
                 (HasOperationReceipt(recovered,completion.OperationId)&&!MatchesOperationReceipt(recovered,completion)))
             { ProfileStore.AbandonControlledRecoveryLoad(lease);recovered=null;recoveryError="Validated recovery did not return the current refill commit.";return false; }
             var profile=recovered;
-            if(!ProfileStore.TryCompleteControlledRecovery(lease,profile,receipt,lease.Coordinator.PendingIntent.ExpectedBinding.ResetGeneration,
+            if(!ProfileStore.TryCompleteControlledRecovery(lease,profile,receipt,coordinator.PendingIntent.ExpectedBinding.ResetGeneration,
                 completion.CommittedStorageCommit,completion.CommittedLedgerRevision,out recoveryError))
             { recovered=null;return false; }
             lease=null;

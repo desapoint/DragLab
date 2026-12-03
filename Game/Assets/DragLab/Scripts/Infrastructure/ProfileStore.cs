@@ -105,7 +105,7 @@ namespace DragLab.Infrastructure
         {
             if(PreferenceWriteLease.IsHeld)throw new InvalidOperationException(PreferenceWriteLease.BusyMessage);
             if(!CanLoadSelectedOwner())throw new InvalidOperationException("A typed save operation is still retained.");
-            InvalidateOwnerProof();bool controlledRecovery=controlledRecoveryLease!=null;if(!controlledRecovery)ClearReservedBuildOwner();
+            InvalidateOwnerProof();ClearReservedBuildOwner();
             if(LegacyFixture){var old=LegacyProfileStore.Load(recoverInterrupted);Status=LegacyProfileStore.Status;if(!LegacyProfileStore.WritesBlocked)BindLegacyReservedBuildOwner(old);return old;}
             string loadSlot,loadPath;long loadEpoch;CaptureSelectedContext(out loadSlot,out loadPath,out loadEpoch);
             RaceCheckpointStore.Drain();MarkSelectedCheckpointVerifiedClean();SqliteStateStore.DrainBackups();SqliteStateStore.Prepare();SqliteStateStore.Invalidate();writeBlocked=false;Status=null;long now=DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;var catalog=MechanicsTransactions.Catalog();
@@ -145,10 +145,10 @@ namespace DragLab.Infrastructure
                 try{return ImportLegacy(catalog,recoverInterrupted);}catch(Exception error){writeBlocked=true;Status="Legacy import failed; originals preserved: "+error.Message;Debug.LogWarning(Status);}
             }
             var fresh=PlayerProfile.NewGame(now);MechanicsOwnership.Ensure(fresh,catalog);
-            if(writeBlocked){Status=Status??"Save could not be recovered; originals preserved and writes blocked.";InvalidateForFailedLoad();if(!controlledRecovery)ClearReservedBuildOwner();return fresh;}
+            if(writeBlocked){Status=Status??"Save could not be recovered; originals preserved and writes blocked.";InvalidateForFailedLoad();ClearReservedBuildOwner();return fresh;}
             // Preferences are shared across slots and are independent from starting progression.
             if(File.Exists(DrivingPreferences.FilePath))fresh=JsonUtility.FromJson<PlayerProfile>(DrivingPreferences.AddToJson(JsonUtility.ToJson(fresh)));
-            fresh.catalog=catalog;if(!TrySave(fresh)){Status="New game retained in memory; "+Status;InvalidateForFailedLoad();if(!controlledRecovery)ClearReservedBuildOwner();}else Status="New save database created.";return fresh;
+            fresh.catalog=catalog;if(!TrySave(fresh)){Status="New game retained in memory; "+Status;InvalidateForFailedLoad();ClearReservedBuildOwner();}else Status="New save database created.";return fresh;
         }
         static PlayerProfile ImportLegacy(MechanicalCatalog catalog,bool recoverInterrupted)
         {
