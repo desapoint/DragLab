@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('NewSupplyVerify','StartingVarietyPrepare','StartingVarietyVerify','EngineAudioVerify','SliceTwoChangedVerify','BranchAuditVerify','ComponentFaultVerify','EngineRebuildFlowVerify','SupplyPricingVerify','SqliteTimingVerify','SqliteStateVerify','PartBrandVerify','AwdHardwareVerify','ResidualCheckpointVerify','ResidualRecoveryVerify','ResidualPerformanceVerify','CartReservationVerify','DrivingCorrectionsVerify','MenuOptimizationVerify','MenuPerformanceBefore','MenuPerformanceAfter','MaintenanceReplaceVerify','OwnershipVerify','PartsMarketRegression','PartsMarketVerify','AwdGeometryVerify','PartComparisonVerify','AxleWheelVerify','StatHelpVerify','SetupPreviewVerify','ShopCacheVerify','UsedInspectionVerify','VerifyRemainingSimulation','VerifyRemaining','CareerVarietyVerify','ResetVerify','VehicleMarketVerify','VehicleVarietyVerify','VehicleVarietyPrepare','VarietyMechanicalVerify','Prepare','InventoryCommerceVerify','CartVerify','MenuPreviewVerify','RacePresentationVerify','TireSoundBaseline','TireSoundVerify','CheckpointVerify','TireFeedbackDiagnose','TireFeedbackVerify','ThermalVerify','CareerExpandedVerify','BusinessVerify','BalanceVerify','EconomyIntegrationVerify','PaidVerify','ValuationVerify','AssemblyVerify','CollectionVerify','Verify','RecoveryVerify','IntegratedVerify','BenchVerify','AxleVerify','PartsEffectsVerify','DurabilityAudit','SliceTwoAudit','MassVerify','ContactVerify','DrivingContactVerify','LaunchVerify','AwdContactVerify','FuelVerify','FuelingConversionVerify','ServiceVerify','IndividualEngineVerify','TireVerify','TireFailureVerify','CareerVerify','SceneCheck','UnitsVisualVerify','ManualGearboxVerify','PartHardwareVerify','BuildWindows','BuildAndroid','BuildPlayerOnly','Open','ValidationBatch','FluidPurchaseVerify')]
+    [ValidateSet('NewSupplyVerify','StartingVarietyPrepare','StartingVarietyVerify','EngineAudioVerify','SliceTwoChangedVerify','BranchAuditVerify','ComponentFaultVerify','EngineRebuildFlowVerify','SupplyPricingVerify','SqliteTimingVerify','SqliteStateVerify','PartBrandVerify','AwdHardwareVerify','ResidualCheckpointVerify','ResidualRecoveryVerify','ResidualPerformanceVerify','CartReservationVerify','DrivingCorrectionsVerify','MenuOptimizationVerify','MenuPerformanceBefore','MenuPerformanceAfter','MaintenanceReplaceVerify','OwnershipVerify','PartsMarketRegression','PartsMarketVerify','AwdGeometryVerify','PartComparisonVerify','AxleWheelVerify','RosterArtVerify','CarPreviewFilteringVerify','StatHelpVerify','SetupPreviewVerify','ShopCacheVerify','UsedInspectionVerify','VerifyRemainingSimulation','VerifyRemaining','CareerVarietyVerify','ResetVerify','VehicleMarketVerify','VehicleVarietyVerify','VehicleVarietyPrepare','VarietyMechanicalVerify','Prepare','InventoryCommerceVerify','CartVerify','MenuPreviewVerify','RacePresentationVerify','TireSoundBaseline','TireSoundVerify','CheckpointVerify','TireFeedbackDiagnose','TireFeedbackVerify','ThermalVerify','CareerExpandedVerify','BusinessVerify','BalanceVerify','EconomyIntegrationVerify','PaidVerify','ValuationVerify','AssemblyVerify','CollectionVerify','Verify','RecoveryVerify','IntegratedVerify','BenchVerify','AxleVerify','PartsEffectsVerify','DurabilityAudit','SliceTwoAudit','MassVerify','ContactVerify','DrivingContactVerify','LaunchVerify','AwdContactVerify','FuelVerify','FuelingConversionVerify','ServiceVerify','IndividualEngineVerify','TireVerify','TireFailureVerify','CareerVerify','SceneCheck','UnitsVisualVerify','ManualGearboxVerify','PartHardwareVerify','BuildWindows','BuildAndroid','BuildPlayerOnly','Open','ValidationBatch','FluidPurchaseVerify')]
     [string]$Action = 'Prepare',
     [string]$EditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.6.4f1\Editor\Unity.exe',
     [string]$BatchManifest = '',
@@ -30,6 +30,8 @@ $taskMethod = switch ($Action) {
     'SqliteTimingVerify' { 'DragLab.Editor.SqliteStateEditorVerification.Timings' }
     'SqliteStateVerify' { 'DragLab.Editor.SqliteStateEditorVerification.Run' }
     'PartBrandVerify' { 'DragLab.Editor.PartBrandVerification.Run' }
+    'RosterArtVerify' { 'DragLab.Editor.RosterArtVerification.Run' }
+    'CarPreviewFilteringVerify' { 'DragLab.Editor.CarPreviewFilteringVerification.Run' }
     'AwdHardwareVerify' { 'DragLab.Editor.AwdHardwareVerification.Run' }
     'ResidualCheckpointVerify' { 'DragLab.Editor.ResidualPerformanceVerification.Checkpoints' }
     'ResidualRecoveryVerify' { 'DragLab.Editor.ResidualPerformanceVerification.Recovery' }
@@ -106,7 +108,27 @@ $taskMethod = switch ($Action) {
     'BuildWindows' { 'DragLab.Editor.PlayerBuild.BuildWindows' }
     'BuildPlayerOnly' { 'DragLab.Editor.PlayerBuild.BuildPlayerOnly' }
 }
-$taskLog = if ($LogPath) { [System.IO.Path]::GetFullPath($LogPath) } else { Join-Path $taskReports ('unity-' + $Action.ToLowerInvariant() + '.log') }
+$taskRosterManifest = $null
+if ($Action -in @('RosterArtVerify', 'CarPreviewFilteringVerify')) {
+    $taskPaths = @(& python -B -X utf8 (Join-Path $PSScriptRoot 'repository_discovery.py') --unity-assets 'Game/Assets/DragLab/Resources/Sprites/Vehicles/roster' '.png')
+    if ($LASTEXITCODE -ne 0 -or !$taskPaths.Count) { throw 'Cannot inventory searchable roster textures.' }
+    if ($Action -eq 'RosterArtVerify') {
+        $taskVehicles = @(& python -B -X utf8 (Join-Path $PSScriptRoot 'repository_discovery.py') --unity-assets 'Game/Assets/DragLab/Resources/Data/Vehicles' '.asset')
+        if ($LASTEXITCODE -ne 0 -or !$taskVehicles.Count) { throw 'Cannot inventory searchable roster vehicles.' }
+        $taskPaths += $taskVehicles
+    } else {
+        $taskUiAssets = @(& python -B -X utf8 (Join-Path $PSScriptRoot 'repository_discovery.py') --unity-assets 'Game/Assets/DragLab/Resources/UI' '.asset')
+        if ($LASTEXITCODE -ne 0 -or 'Assets/DragLab/Resources/UI/NativePanel.asset' -cnotin $taskUiAssets) { throw 'NativePanel.asset is missing from searchable UI inputs.' }
+        $taskPaths += 'Assets/DragLab/Resources/UI/NativePanel.asset'
+    }
+    $taskName = $Action.ToLowerInvariant() + '-' + [Guid]::NewGuid().ToString('N')
+    $taskRun = Join-Path $taskReports "validation-batches/$taskName"
+    [IO.Directory]::CreateDirectory($taskRun) | Out-Null
+    $taskRosterManifest = Join-Path $taskRun 'roster-assets.txt'
+    [IO.File]::WriteAllLines($taskRosterManifest, [string[]]$taskPaths, [Text.UTF8Encoding]::new($false))
+    Write-Output "Roster verification output: $taskRun"
+}
+$taskLog = if ($LogPath) { [System.IO.Path]::GetFullPath($LogPath) } elseif ($taskRosterManifest) { Join-Path $taskRun 'unity.log' } else { Join-Path $taskReports ('unity-' + $Action.ToLowerInvariant() + '.log') }
 if ($Action -eq 'ValidationBatch' -and (-not $BatchManifest -or -not (Test-Path -LiteralPath $BatchManifest))) {
     throw 'ValidationBatch requires an existing -BatchManifest containing selected checks.'
 }
@@ -115,7 +137,9 @@ if ($Action -eq 'BuildAndroid') { $taskArgs += @('-buildTarget','Android') }
 if ($Action -in @('BuildWindows','BuildPlayerOnly')) { $taskArgs += @('-buildTarget','Win64') }
 # Only the child Unity process inherits this manifest path.
 $previousManifest = [Environment]::GetEnvironmentVariable('DRAGLAB_VALIDATION_MANIFEST', 'Process')
+$previousRosterManifest = [Environment]::GetEnvironmentVariable('DRAGLAB_ROSTER_VERIFICATION_MANIFEST', 'Process')
 try {
+    [Environment]::SetEnvironmentVariable('DRAGLAB_ROSTER_VERIFICATION_MANIFEST', $taskRosterManifest, 'Process')
     if ($Action -eq 'ValidationBatch') {
         [Environment]::SetEnvironmentVariable('DRAGLAB_VALIDATION_MANIFEST', [System.IO.Path]::GetFullPath($BatchManifest), 'Process')
     } else {
@@ -126,6 +150,7 @@ try {
     $taskProcess.WaitForExit()
 } finally {
     [Environment]::SetEnvironmentVariable('DRAGLAB_VALIDATION_MANIFEST', $previousManifest, 'Process')
+    [Environment]::SetEnvironmentVariable('DRAGLAB_ROSTER_VERIFICATION_MANIFEST', $previousRosterManifest, 'Process')
 }
 if ($taskProcess.ExitCode -ne 0) { throw "Unity failed ($($taskProcess.ExitCode)). Read $taskLog" }
 Write-Output "Unity $Action finished. Log: $taskLog"

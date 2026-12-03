@@ -12,8 +12,10 @@ namespace DragLab.Editor
         public static void Run()
         {
             int checks = 0; var report = new StringBuilder();
-            var panel = Resources.Load<PanelSettings>("UI/NativePanel");
-            foreach (string path in Directory.GetFiles("Assets/DragLab/Resources/Sprites/Vehicles/roster", "*.png", SearchOption.AllDirectories)) {
+            var inputs = RosterVerificationInputs.Read();
+            var panel = inputs.Panel == null ? null : AssetDatabase.LoadAssetAtPath<PanelSettings>(inputs.Panel);
+            if (panel == null) throw new InvalidDataException("NativePanel.asset is missing from the manifest or cannot be loaded.");
+            foreach (string path in inputs.Textures) {
                 var importer = (TextureImporter)AssetImporter.GetAtPath(path);
                 if (!importer.mipmapEnabled || importer.filterMode != FilterMode.Trilinear) importer.SaveAndReimport();
                 var sprite = AssetDatabase.LoadAssetAtPath<Sprite>(path); var texture = sprite.texture;
@@ -28,8 +30,7 @@ namespace DragLab.Editor
                 checks++; report.AppendLine("PASS: retained outside dynamic atlas / " + path);
             }
             if (checks != 400) throw new InvalidOperationException("Expected 200 roster textures.");
-            Directory.CreateDirectory("../reports/car-antialiasing");
-            File.WriteAllText("../reports/car-antialiasing/verification.txt", report + "Checks: " + checks + " / failures: 0\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(inputs.ReportDirectory, "verification.txt"), report + "Checks: " + checks + " / failures: 0\n", new UTF8Encoding(false));
             Debug.Log("Car preview filtering: " + checks + " checks passed.");
         }
     }

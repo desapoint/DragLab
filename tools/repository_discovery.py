@@ -61,6 +61,19 @@ def checkpoint_files(root, *, small=False):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Print the checkpoint source inventory as JSON.")
-    parser.add_argument("--small", action="store_true", help="Only search the smaller phase archive roots.")
-    print(json.dumps(checkpoint_files(Path(__file__).resolve().parents[1], small=parser.parse_args().small)))
+    parser = argparse.ArgumentParser(description="Print a repository source inventory.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--small", action="store_true", help="Only search the smaller phase archive roots.")
+    mode.add_argument("--unity-assets", nargs=2, metavar=("FOLDER", "SUFFIX"),
+                      help="Print Unity-relative asset paths, one per line, from a repository-relative source folder.")
+    options = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    if options.unity_assets:
+        folder, suffix = options.unity_assets
+        assets = source_files(root, root / folder, suffix, recursive=True)
+        if not assets:
+            parser.error(f"No searchable {suffix} assets in {folder}")
+        for asset in assets:
+            print(asset.relative_to(root / "Game").as_posix())
+    else:
+        print(json.dumps(checkpoint_files(root, small=options.small)))

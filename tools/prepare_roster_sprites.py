@@ -14,6 +14,7 @@ import shutil
 import uuid
 import numpy as np
 from PIL import Image, ImageDraw, ImageChops, ImageFont
+from repository_discovery import source_files
 
 ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / "art/roster-cel-v1"
@@ -51,7 +52,7 @@ def inspect_arch(im, front):
 
 def measure():
     assets={}
-    for f in sorted((ROOT/"Game/Assets/DragLab/Resources/Data/Vehicles").glob("*.asset")):
+    for f in source_files(ROOT, ROOT / "Game/Assets/DragLab/Resources/Data/Vehicles", ".asset"):
         text=f.read_text(encoding="utf-8-sig"); get=lambda name: re.search(r"^    "+name+r": (.+)$",text,re.M)[1]
         family=get("modelFamily").lower()
         if family not in assets: assets[family]={"wheelbaseM":float(get("wheelbaseM")),"wheelRadiusM":float(get("wheelRadiusM")),"asset":f.relative_to(ROOT).as_posix()}

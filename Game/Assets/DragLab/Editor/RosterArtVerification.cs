@@ -17,13 +17,16 @@ namespace DragLab.Editor
         {
             // Repair first imports made before the explicit Texture2D invariant.
             // PNGs with minimal metadata otherwise inherited a cube shape in this Editor.
-            foreach (string path in Directory.GetFiles("Assets/DragLab/Resources/Sprites/Vehicles/roster", "*.png", SearchOption.AllDirectories)) {
+            var inputs = RosterVerificationInputs.Read();
+            if (inputs.Vehicles.Count != 52) throw new InvalidDataException("Expected 52 roster vehicle definitions.");
+            foreach (string path in inputs.Textures) {
                 var importer = (TextureImporter)AssetImporter.GetAtPath(path);
                 if (importer.textureShape != TextureImporterShape.Texture2D) { importer.textureShape = TextureImporterShape.Texture2D; importer.SaveAndReimport(); }
             }
             int checks = 0; var log = new StringBuilder(); var textures = new Dictionary<string, Texture2D>();
             void Check(bool ok, string message) { if (!ok) throw new InvalidOperationException(message); checks++; log.AppendLine("PASS: " + message); }
-            var definitions = Resources.LoadAll<VehicleDefinition>("Data/Vehicles");
+            var definitions = inputs.Vehicles.Select(path => AssetDatabase.LoadAssetAtPath<VehicleDefinition>(path)
+                ?? throw new InvalidDataException("Cannot load roster vehicle definition: " + path)).ToArray();
             foreach (var definition in definitions) {
                 string before = JsonUtility.ToJson(definition.spec); string id = definition.spec.id;
                 string art = VehicleArt.Resolve(definition.spec);
@@ -58,8 +61,7 @@ namespace DragLab.Editor
             }
             Check(definitions.Length == 52 && textures.Count == 25, "All 52 configurations resolve 25 distinct model bodies.");
             Check(VehicleArt.Resolve(new VehicleSpec { id = "unknown-fixture", modelFamily = "Uncatalogued", artId = "hatch" }) == "hatch", "Unknown/custom model preserves its legacy art fallback.");
-            string folder = Path.GetFullPath(Path.Combine(Application.dataPath, "../../reports/roster-cel-v1")); Directory.CreateDirectory(folder);
-            log.AppendLine("Checks: " + checks); File.WriteAllText(Path.Combine(folder, "verification.txt"), log.ToString(), new UTF8Encoding(false));
+            log.AppendLine("Checks: " + checks); File.WriteAllText(Path.Combine(inputs.ReportDirectory, "verification.txt"), log.ToString(), new UTF8Encoding(false));
             Debug.Log("ROSTER ART PASS: " + checks);
         }
     }

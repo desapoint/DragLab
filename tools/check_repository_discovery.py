@@ -3,6 +3,7 @@
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -27,6 +28,8 @@ GENERATED_DIRS = (
     "reports/interface-screenshots",
     "reports/interface-comparison",
     "reports/screenshot-tool-fixture",
+    "reports/race-exit-regression",
+    "reports/shop-responsive-20261019/copied-run",
     "reports/validation-batches",
     "reports/copied-run/reports/audio-settings-fixtures",
     "reports/copied-run/reports/player-fixtures",
@@ -74,10 +77,13 @@ NESTED_EVIDENCE = (
     "reports/runtime-audio-20261020/reports/audio-verification.txt",
 )
 GENERATED_SUITE_SUMMARY = "reports/unity-suite-results.csv"
+ROSTER = Path("Game/Assets/DragLab/Resources/Sprites/Vehicles/roster")
+ROSTER_ASSET = ROSTER / "model/body-paint.png"
 REQUIRED_PATHS = (
     "Game/Assets/TestFixture.cs",
     "Game/Assets/Vehicle.asset",
     "Game/Assets/Tests/NestedFixture.cs",
+    ROSTER_ASSET.as_posix(),
     "Game/Packages/manifest.json",
     "Game/ProjectSettings/ProjectVersion.txt",
     "docs/objective.md",
@@ -87,6 +93,9 @@ REQUIRED_PATHS = (
     VERSIONED_EVIDENCE,
     "reports/audio-previews/README.md",
     "reports/audio-pop-comparison/README.md",
+    "reports/shop-responsive-20261019/CHANGES.md",
+    "reports/shop-responsive-20261019/before-timings.txt",
+    "reports/shop-responsive-20261019/after-timings.txt",
     *NESTED_EVIDENCE,
     "reports/copied-run/verification.txt",
 )
@@ -104,6 +113,25 @@ def discover(root, *, debug=False):
         command.append("--debug")
     run = subprocess.run([*command, "."], cwd=root, capture_output=True, check=True)
     return listed_paths(run.stdout), run.stderr.decode("utf-8").replace("\\", "/")
+
+
+def check_unity_input_manifest(fixture):
+    # Invoke the real command from a copied working directory. It must take its
+    # input inventory from the original tree where the helper is installed.
+    copy = fixture / "reports/copied-run/Game"
+    script = fixture / "tools/repository_discovery.py"
+    shutil.copyfile(ROOT / "tools/repository_discovery.py", script)
+    ignored = ROSTER / "temporary/generated.png"
+    copied = (copy / ROSTER_ASSET.relative_to("Game")).with_name("copied-body-paint.png")
+    for path in (fixture / ignored, copied):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Must never become a test input\n", encoding="utf-8")
+    with (fixture / ".rgignore").open("a", encoding="utf-8") as rules:
+        rules.write(f"\n/{ignored.parent.as_posix()}/\n")
+    result = subprocess.run([sys.executable, "-B", str(script), "--unity-assets", ROSTER.as_posix(), ".png"],
+                            cwd=copy, capture_output=True, check=True, encoding="utf-8")
+    if result.stdout.splitlines() != [ROSTER_ASSET.relative_to("Game").as_posix()]:
+        raise SystemExit("Unity source manifest scanned copied or ignored assets.")
 
 
 def main():
@@ -193,6 +221,9 @@ def main():
         expected_small_without_game = {path for path in REQUIRED_PATHS if path.startswith("tools/")}
         if set(checkpoint_files(fixture, small=True)) != expected_small_without_game:
             raise SystemExit("Small checkpoints bypassed a top-level directory exclusion.")
+
+        shutil.copyfile(ROOT / ".rgignore", fixture / ".rgignore")
+        check_unity_input_manifest(fixture)
 
     print(f"PASS: {len(tracked)} tracked paths visible, {len(GENERATED_DIRS)} generated directories pruned")
 
