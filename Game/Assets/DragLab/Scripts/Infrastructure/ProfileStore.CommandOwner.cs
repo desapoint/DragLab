@@ -133,6 +133,20 @@ namespace DragLab.Infrastructure
             return TryGetCommandOwner(profile, lease, out binding, out receipt);
         }
 
+        internal static bool TryGetRetainedCommandOwner(TypedOwnerLease lease,
+            out TypedSaveSlotBinding binding, out SqliteStateOwnerReceipt receipt)
+        {
+            CheckCommandOwnerThread();
+            if (lease == null || !lease.BeginAttempted || !ReferenceEquals(lease, typedOwnerLease) ||
+                !ReferenceEquals(lease.OwnerToken, selectedOwnerProof) || handlingOwnerResult || controlledRecoveryLease != null)
+            {
+                binding = null;
+                receipt = null;
+                return false;
+            }
+            return TryGetCommandOwner(lease.Profile, lease, out binding, out receipt);
+        }
+
         static bool TryGetCommandOwner(PlayerProfile profile, TypedOwnerLease preparingLease,
             out TypedSaveSlotBinding binding, out SqliteStateOwnerReceipt receipt)
         {
@@ -160,6 +174,12 @@ namespace DragLab.Infrastructure
         }
 
         internal static bool ReleaseTypedLease(TypedOwnerLease lease)
+            => ReleaseTypedLease(lease, false);
+
+        internal static bool ReleaseUnchangedTypedLease(TypedOwnerLease lease)
+            => ReleaseTypedLease(lease, TryGetRetainedCommandOwner(lease, out _, out _));
+
+        static bool ReleaseTypedLease(TypedOwnerLease lease, bool preserveProof)
         {
             CheckCommandOwnerThread();
             if (handlingOwnerResult || lease == null || !ReferenceEquals(typedOwnerLease, lease) || !lease.BeginAttempted ||
@@ -167,7 +187,7 @@ namespace DragLab.Infrastructure
             typedOwnerLease = null;
             // Acknowledgement ends the operation; the profile must be rebound after its
             // affected-row patch is published with the new durable receipt.
-            selectedOwnerProof = null;
+            if (!preserveProof) selectedOwnerProof = null;
             return true;
         }
 
@@ -305,7 +325,7 @@ namespace DragLab.Infrastructure
 
             if (!operation.HasPending)
             {
-                ReleaseTypedLease(acquired);
+                ReleaseUnchangedTypedLease(acquired);
                 lease = null;
                 error = beginError ?? "The typed operation did not retain a request.";
                 return false;

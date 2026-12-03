@@ -1,0 +1,120 @@
+using System;
+using System.Collections.Generic;
+using DragLab.Domain;
+using DragLab.Domain.Mechanics;
+using DragLab.Infrastructure;
+
+namespace DragLab.Runtime
+{
+    /// <summary>Owner-thread admission and preparation for one background checkout.</summary>
+    internal sealed class TypedCheckoutOperation
+    {
+        internal delegate void PreparePublication(ScopedCartPayment payment, CheckoutDurableBaseline baseline,
+            TypedCheckoutWriteCommand command);
+
+        readonly TypedCheckoutCoordinator coordinator;
+        ProfileStore.TypedOwnerLease lease;
+        TypedCheckoutQuote quote;
+        ScopedCartPayment payment;
+        bool preparing;
+        bool canceledAfterBaseline;
+
+        internal TypedCheckoutOperation(TypedCheckoutCoordinator coordinator)
+            => this.coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
+
+        internal TypedCheckoutCoordinatorState State => coordinator.PendingState;
+        internal TypedCheckoutWriteOutcome Outcome => coordinator.PendingOutcome;
+        internal TypedCheckoutWriteCommand Command => coordinator.PendingCommand;
+        internal ProfileStore.TypedOwnerLease Lease { get { _ = State; return lease; } }
+
+        internal bool TryBegin(PlayerProfile owner, TypedCheckoutQuote acceptedQuote, IReadOnlyList<PartCartLine> draft,
+            long acceptedTick, ValuationPolicy policy, out string error)
+        {
+            if (coordinator.HasPending || lease != null || acceptedQuote == null)
+            { error = "A free checkout operation and an active quote are required."; return false; }
+
+            return ProfileStore.TryBeginTypedOperation(owner, coordinator,
+                (ProfileStore.TypedOwnerLease admitted, TypedSaveSlotBinding binding, out string startError) =>
+                {
+                    var acceptedPayment = acceptedQuote.AcceptLeased(owner, admitted, draft, acceptedTick, policy);
+                    var request = CheckoutBaselineRequest.FromPayment(acceptedQuote.Terms.CarId, acceptedPayment);
+                    // Worker dispatch captures only these detached keys and the durable owner proof.
+                    if (!coordinator.TryBegin(binding, acceptedQuote.OwnerReceipt, request, out startError)) return false;
+                    quote = acceptedQuote;
+                    payment = acceptedPayment;
+                    return true;
+                }, out lease, out error);
+        }
+
+        internal void Poll()
+        {
+            coordinator.Poll();
+            // Publication or controlled recovery acknowledges the exact operation in ProfileStore.
+            if (lease != null && !coordinator.HasPending) Clear();
+        }
+
+        internal bool TryPrepareAndCommit(PreparePublication preparePublication, out string error)
+        {
+            if (State != TypedCheckoutCoordinatorState.ReadyToPrepare || preparing || lease == null || preparePublication == null)
+            { error = "Checkout is waiting for an authenticated baseline and publication preparation."; return false; }
+
+            preparing = true;
+            try
+            {
+                if (!ProfileStore.TryGetRetainedCommandOwner(lease, out _, out _))
+                    throw new InvalidOperationException("The selected checkout owner changed before preparation.");
+                var baseline = coordinator.PendingBaseline;
+                var command = CheckoutCommandAssembly.Prepare(quote.Terms, quote.Terms.QuoteId, payment, baseline,
+                    CheckoutCommandAssembly.CaptureHeldDealerPresence(lease.Profile, baseline));
+                preparePublication(payment, baseline, command);
+                quote.VerifyOwnerForAssembly(lease);
+                if (coordinator.TryCommit(command, out error))
+                {
+                    quote = null;
+                    payment = null;
+                    return true;
+                }
+            }
+            catch (Exception ex) { error = ex.Message; }
+            finally { preparing = false; }
+
+            TryCancelPreparation(error, out _);
+            return false;
+        }
+
+        internal bool TryCancelPreparation(string reason, out string error)
+        {
+            var before = State;
+            if (preparing || lease == null)
+            { error = "Checkout preparation is not available to cancel."; return false; }
+            if (!coordinator.TryCancelPreparation(reason, out error)) return false;
+            canceledAfterBaseline = before == TypedCheckoutCoordinatorState.ReadyToPrepare;
+            quote = null;
+            payment = null;
+            return true;
+        }
+
+        internal bool TryReconcile(out string error) => coordinator.TryReconcile(out error);
+
+        internal bool TryDismissTerminal(out string error)
+        {
+            if (State != TypedCheckoutCoordinatorState.Terminal || lease == null)
+            { error = "Only a checkout with a definite failure or cancellation may be dismissed."; return false; }
+            if (!coordinator.Acknowledge(false, out error)) return false;
+            // A terminal storage response can prove no debit while leaving the live owner's rows stale.
+            bool released = canceledAfterBaseline ? ProfileStore.ReleaseUnchangedTypedLease(lease) : ProfileStore.ReleaseTypedLease(lease);
+            if (!released)
+            { error = "The completed checkout lease could not be released."; return false; }
+            Clear();
+            return true;
+        }
+
+        void Clear()
+        {
+            lease = null;
+            quote = null;
+            payment = null;
+            canceledAfterBaseline = false;
+        }
+    }
+}

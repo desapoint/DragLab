@@ -4,6 +4,8 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using DragLab.Data;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
@@ -33,6 +35,7 @@ namespace DragLab.Runtime
             Directory.CreateDirectory(root);
             string save = Path.Combine(root, "assembled-checkout.sqlite3");
             string oraclePath = Path.Combine(root, "legacy-oracle.sqlite3");
+            string originalVerificationPath = ProfileStore.VerificationPath;
             var report = new StringBuilder("Unity " + Application.unityVersion + ", SQLite " + SqliteNative.Version + "\n");
             int checks = 0;
             void Check(bool passed, string label)
@@ -83,33 +86,89 @@ namespace DragLab.Runtime
                 var oracleInstalled = oracle.SelectedCar.installed.slots.Single(slot => slot.slot == "Brakes").partInstanceId;
                 var oracleNewPart = oracle.parts.Single(part => part.instanceId == oracleInstalled);
 
-                var payment = ScopedCartPayment.Apply(owner, carId, input, query.TotalResult, policy, issued, issued + 1);
-                var baselineRequest = CheckoutBaselineRequest.FromPayment(carId, payment);
                 string slotId;
                 using (var db = new SqliteNative(save, true)) slotId = db.Scalar("SELECT save_slot FROM operation_receipts LIMIT 1");
                 var binding = new TypedSaveSlotBinding(save, slotId, initial.Generation);
-                var baseline = SqliteStateStore.ReadCheckoutBaseline(binding, initial.OwnerReceipt, baselineRequest);
-                var oldBrakeCondition = baseline.Find(TypedPartRecord.ConditionTable, oldBrake);
-                if (oldBrakeCondition == null) throw new InvalidDataException("Durable baseline omitted the displaced brake condition.");
-                var accepted = new CheckoutReceiptIntentBody(carId, payable.id, payable.issued, payable.expires,
-                    query.TotalResult.Total, CartRowsSnapshot.Capture(lines));
-                var command = CheckoutCommandAssembly.Prepare(accepted, "s07-assembled-brake-install", payment, baseline,
-                    CheckoutCommandAssembly.CaptureHeldDealerPresence(owner, baseline));
+                ProfileStore.VerificationPath = save;
+                Check(ProfileStore.RegisterValidatedOwner(owner, slotId, save, ProfileStore.OwnerEpoch, initial.OwnerReceipt),
+                    "the migrated fixture is the registered selected checkout owner");
+                WaitCallback queued = null;
+                var operation = new TypedCheckoutOperation(new TypedCheckoutCoordinator(queue: callback =>
+                {
+                    if (queued != null) throw new InvalidOperationException("Another checkout worker is already queued.");
+                    queued = callback;
+                    return true;
+                }));
+                void RunQueuedWork()
+                {
+                    var callback = queued ?? throw new InvalidOperationException("No checkout worker was queued.");
+                    queued = null;
+                    Task.Run(() => callback(null)).GetAwaiter().GetResult();
+                    operation.Poll();
+                }
 
-                var committed = CommitAtAcceptance(binding, command);
-                Check(committed.Status == TypedCheckoutCommitStatus.Committed && committed.Result != null &&
-                    committed.DurableCommit == initial.Commit + 1,
-                    "assembled typed command commits once through the scoped checkout writer");
+                long quoteTime = RuntimeEntropy.UtcNow.Ticks;
+                var accepted = TypedCheckoutQuote.Issue(owner, lines, quoteTime, 300, policy);
+                Check(operation.TryBegin(owner, accepted, lines, quoteTime, policy, out var beginError),
+                    "confirmed checkout dispatches a read-only baseline under its owner lease / " + beginError);
+                Check(operation.State == TypedCheckoutCoordinatorState.BaselineInFlight &&
+                    !ProfileStore.CanBeginLegacyWrite() && !ProfileStore.CanChangeSelection(),
+                    "queued read keeps the selected owner fenced without doing work inline");
+                RunQueuedWork();
+                bool rejected = operation.TryPrepareAndCommit((_, _, _) =>
+                    throw new InvalidOperationException("fixture publication preparation failure"), out var prepareError);
+                Check(!rejected && prepareError == "fixture publication preparation failure" && queued == null &&
+                    operation.TryDismissTerminal(out _) && ProfileStore.TryGetCommandOwner(owner, out _),
+                    "failed publication preparation dispatches no write and restores the original owner proof");
+
+                Check(operation.TryBegin(owner, accepted, lines, quoteTime, policy, out beginError),
+                    "the same unspent quote can be admitted after failed preparation / " + beginError);
+                RunQueuedWork();
+                string previousName = owner.SelectedCar.customName;
+                rejected = operation.TryPrepareAndCommit((_, _, _) => owner.SelectedCar.customName = "Changed after acceptance", out _);
+                owner.SelectedCar.customName = previousName;
+                Check(!rejected && queued == null && operation.TryDismissTerminal(out _),
+                    "an in-place owner dependency change during preparation dispatches no write");
+
+                Check(operation.TryBegin(owner, accepted, lines, quoteTime, policy, out beginError),
+                    "unchanged quote can be admitted for the background write / " + beginError);
+                RunQueuedWork();
+                TypedCheckoutWriteCommand command = null;
+                TypedStateRecord oldBrakeCondition = null;
+                Check(operation.TryPrepareAndCommit((payment, baseline, prepared) =>
+                {
+                    command = prepared;
+                    oldBrakeCondition = baseline.Find(TypedPartRecord.ConditionTable, oldBrake);
+                    if (oldBrakeCondition == null || payment.Changes.CashAfter != command.Result.CashAfter)
+                        throw new InvalidDataException("Fixture could not stage the expected owner publication.");
+                }, out prepareError), "the scoped command and its publication input are ready before dispatch / " + prepareError);
+                Check(operation.State == TypedCheckoutCoordinatorState.CommitInFlight && ReferenceEquals(command, operation.Command) &&
+                    owner.inventory.cart == hold && owner.cash == command.Result.CashBefore,
+                    "queued checkout leaves the in-memory balance and matched hold intact");
+                SqliteStateStore.FailureInjection = stage =>
+                {
+                    if (stage == "checkout:after-commit") throw new IOException("fixture loses checkout acknowledgement");
+                };
+                try { RunQueuedWork(); }
+                finally { SqliteStateStore.FailureInjection = null; }
+                Check(operation.State == TypedCheckoutCoordinatorState.OutcomeUnknown && !ProfileStore.CanLoadSelectedOwner() &&
+                    !operation.TryDismissTerminal(out _), "lost acknowledgement retains the exact request and selected owner lease");
+                Check(operation.TryReconcile(out var reconcileError), "unknown checkout schedules read-only receipt lookup / " + reconcileError);
+                RunQueuedWork();
+                var committed = operation.Outcome;
+                Check(committed.Status == TypedCheckoutCommitStatus.Replayed && committed.Result != null &&
+                    committed.DurableCommit == initial.Commit + 1 && ReferenceEquals(operation.Command, command),
+                    "background lookup returns the original command result without a second write");
                 SqliteStateStore.DrainBackups();
-                var reopened = SqliteStateStore.ReadPrimaryForControlledRecovery(save, catalog);
-                PlayerProfile after = reopened.LoadedProfile;
+                Check(ProfileStore.TryControlledRecoveryLoad(operation.Lease, out var after, out var recoveredReceipt, out var recoveryError),
+                    "the retained typed checkout can read the validated current primary for controlled recovery / " + recoveryError);
                 string newBrake = after.SelectedCar.installed.slots.Single(value => value.slot == "Brakes").partInstanceId;
                 var purchased = after.parts.Single(part => part.instanceId == newBrake);
                 var displaced = after.parts.Single(part => part.instanceId == oldBrake);
                 var reopenedOldBrakeCondition = Schema4CheckoutProfile.Capture(after).Single(row =>
                     row.TableName == TypedPartRecord.ConditionTable && row.RecordKey == oldBrake);
                 var resultLine = committed.Result.Lines.Single();
-                Check(reopened.Commit == initial.Commit + 1 && after.cash == payment.Changes.CashAfter &&
+                Check(recoveredReceipt.CommitId == initial.Commit + 1 && after.cash == command.Result.CashAfter &&
                     after.revision == owner.revision + 1 && after.inventory.cart == null,
                     "strict reopen contains the one-step debit and released matching hold");
                 Check(newBrake == resultLine.Acquired.Single() && purchased.definitionId == lines[0].definitionId &&
@@ -121,6 +180,12 @@ namespace DragLab.Runtime
                 Check(committed.Result.CashBefore == oracleQuote.total + oracle.cash &&
                     committed.Result.CashAfter == oracle.cash && committed.Result.HoldDisposition == CheckoutReceiptHoldDisposition.Released,
                     "durable receipt records the exact quote cash transition and released reservation");
+                Check(ProfileStore.TryCompleteControlledRecovery(operation.Lease, after, recoveredReceipt, binding.ResetGeneration,
+                    committed.DurableCommit.Value, committed.Result.LedgerAfter, out recoveryError),
+                    "checking the exact purchased result permits acknowledgement of the recovered owner / " + recoveryError);
+                operation.Poll();
+                Check(operation.Lease == null && ProfileStore.TryGetCommandOwner(after, out _),
+                    "acknowledged recovery hands authority to the verified owner and frees the checkout operation");
 
                 var replay = SqliteStateStore.ReconcileCheckout(binding, command);
                 Check(replay.Status == TypedCheckoutCommitStatus.Replayed && replay.Result.CashAfter == committed.Result.CashAfter &&
@@ -146,6 +211,7 @@ namespace DragLab.Runtime
             }
             finally
             {
+                if (ProfileStore.CanChangeSelection()) ProfileStore.VerificationPath = originalVerificationPath;
                 SqliteStateStore.DrainBackups();
                 SqliteStateStore.Invalidate();
                 File.WriteAllText(Path.Combine(root, "checkout-command-assembly-checks.txt"), report.ToString(), Utf8);

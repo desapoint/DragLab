@@ -63,7 +63,6 @@ namespace DragLab.Infrastructure
                         long executionTick = executionClock?.Invoke() ?? RuntimeEntropy.UtcNow.Ticks;
                         if (executionTick < command.Intent.AcceptedTick || executionTick >= intent.ExpiresTick)
                             throw new InvalidDataException("Checkout quote is outside its accepted execution window.");
-                        VerifyCheckoutOwner(db, command, intent, commit);
                         VerifyCheckoutRows(db, command.Rows);
                         VerifyCheckoutCommerce(db, command);
                         if (command.Intent.AcceptedTick < SqliteEconomyState.FromStateRecord(economy).LastEconomyUtcTicks)
@@ -139,6 +138,12 @@ namespace DragLab.Infrastructure
             // A stale primary can predate the operation. Only the original baseline proves absence here.
             if (commit != fence.ExpectedStorageCommit || ledger != fence.ExpectedLedgerRevision)
                 throw new InvalidDataException("Checkout receipt absence requires the original durable baseline.");
+            if (VerifyMigrationClock(db, "content_revision", true) != fence.ExpectedContentVersion ||
+                Meta(db, "physics_identity") != command.Intent.PhysicsIdentity ||
+                Meta(db, "profile_contract") != MechanicsOwnership.SaveVersion.ToString(CultureInfo.InvariantCulture) ||
+                db.Scalar("SELECT 1 FROM owners WHERE id=? AND kind='car'", command.Result.CarId) == null ||
+                db.Scalar("SELECT 1 FROM pending_checkpoints LIMIT 1") != null)
+                throw new InvalidDataException("Checkout receipt absence requires the original selected owner and a clean checkpoint.");
             if (db.Scalar("SELECT 1 FROM economy_receipts WHERE id=? LIMIT 1", command.Result.ReceiptId) != null)
                 throw new InvalidDataException("Checkout receipt is missing but its economy debit evidence remains.");
             TypedStateRecord economy = ReadCheckoutEconomy(db);
@@ -180,7 +185,8 @@ namespace DragLab.Infrastructure
                                 break;
                             case CheckoutReceiptStatus.Absent:
                                 ReadVerifiedCheckoutAbsence(db, command, commit);
-                                outcome = CheckoutWriteFailure(TypedCheckoutCommitStatus.NotCommitted, "No checkout receipt exists in the authenticated primary.");
+                                outcome = new TypedCheckoutWriteOutcome(TypedCheckoutCommitStatus.NotCommitted, null,
+                                    "No checkout receipt exists in the authenticated primary.", commit);
                                 break;
                             default:
                                 outcome = CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, observed.Error);
@@ -195,19 +201,6 @@ namespace DragLab.Infrastructure
                 }
             }
             catch (Exception error) { return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, error.Message); }
-        }
-
-        static void VerifyCheckoutOwner(SqliteNative db, TypedCheckoutWriteCommand command, CheckoutReceiptIntentBody intent, long commit)
-        {
-            var fence = command.Intent.Versions;
-            if (commit != fence.ExpectedStorageCommit || VerifyMigrationClock(db, "ledger_revision", true) != fence.ExpectedLedgerRevision ||
-                VerifyMigrationClock(db, "content_revision", true) != fence.ExpectedContentVersion ||
-                Meta(db, "physics_identity") != command.Intent.PhysicsIdentity ||
-                Meta(db, "profile_contract") != MechanicsOwnership.SaveVersion.ToString(CultureInfo.InvariantCulture))
-                throw new InvalidDataException("Checkout owner versions changed.");
-            if (db.Scalar("SELECT 1 FROM owners WHERE id=? AND kind='car'", intent.CarId) == null ||
-                db.Scalar("SELECT 1 FROM pending_checkpoints LIMIT 1") != null)
-                throw new InvalidDataException("Reconcile the current vehicle and race checkpoint before checking out.");
         }
 
         static readonly string[] CheckoutHoldTables = { "parts_cart_hold", "parts_cart_lines", "parts_cart_positions", "parts_cart_supply" };

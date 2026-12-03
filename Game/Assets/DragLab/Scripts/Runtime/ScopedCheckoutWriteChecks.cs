@@ -187,12 +187,13 @@ namespace DragLab.Runtime
                 Check(SqliteStateStore.ReconcileCheckout(wrongBinding, command).Status == TypedCheckoutCommitStatus.Rejected,
                     "reconciliation cannot authenticate a changed selected generation");
 
-                void SetCommit(long commit)
+                void SetMeta(string name, string value)
                 {
                     using var db = new SqliteNative(save);
-                    using var update = db.Prepare("UPDATE state_meta SET value=? WHERE name='commit_id'");
-                    update.Execute(commit.ToString(CultureInfo.InvariantCulture));
+                    using var update = db.Prepare("UPDATE state_meta SET value=? WHERE name=?");
+                    update.Execute(value, name);
                 }
+                void SetCommit(long commit) => SetMeta("commit_id", commit.ToString(CultureInfo.InvariantCulture));
                 foreach (long otherCommit in new[] { initial.Commit - 1, initial.Commit + 1 })
                 {
                     SetCommit(otherCommit);
@@ -216,6 +217,15 @@ namespace DragLab.Runtime
                         "matching clocks cannot prove absence with invalid economy authority");
                 }
                 finally { OffsetCash(-1); }
+                SetMeta("physics_identity", "changed-checkout-authority");
+                try
+                {
+                    var changedAuthority = SqliteStateStore.CommitCheckout(binding, command, () => command.Intent.AcceptedTick);
+                    Check(changedAuthority.Status == TypedCheckoutCommitStatus.OutcomeUnknown && !changedAuthority.DurableCommit.HasValue &&
+                        SqliteStateStore.ReconcileCheckout(binding, command).Status == TypedCheckoutCommitStatus.OutcomeUnknown,
+                        "same commit with different owner authority cannot authorize a rollback proof or a fresh checkout");
+                }
+                finally { SetMeta("physics_identity", initial.OwnerReceipt.PhysicsIdentity); }
                 string resetIntentPath = save + ".reset-intent";
                 string resetIntent = (initial.Generation + 1).ToString(CultureInfo.InvariantCulture) + "|" +
                     initial.Commit.ToString(CultureInfo.InvariantCulture);

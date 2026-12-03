@@ -99,6 +99,17 @@ namespace DragLab.Runtime
             return AcceptWithOwnerProof(owner, receipt, currentDraft, nowTicks, policy);
         }
 
+        internal void VerifyOwnerForAssembly(ProfileStore.TypedOwnerLease lease)
+        {
+            if (!ProfileStore.TryGetRetainedCommandOwner(lease, out var binding, out var receipt) ||
+                !Binding.Equals(binding) || OwnerEpoch != ProfileStore.OwnerEpoch || !SameReceipt(OwnerReceipt, receipt))
+                throw new InvalidOperationException(Stale);
+            var owner = lease.Profile;
+            if (!sources.Matches(owner) || !CatalogMatches(owner.catalog) ||
+                owner.economyReceipts.Any(row => row == null || row.id == Terms.QuoteId))
+                throw new InvalidOperationException(Changed);
+        }
+
         ScopedCartPayment AcceptWithOwnerProof(PlayerProfile owner, SqliteStateOwnerReceipt receipt,
             IReadOnlyList<PartCartLine> currentDraft,
             long nowTicks, ValuationPolicy policy)
