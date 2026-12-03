@@ -114,6 +114,10 @@ namespace DragLab.Runtime
             IReadOnlyList<PartCartLine> currentDraft,
             long nowTicks, ValuationPolicy policy)
         {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            using (var freshnessTiming = FramePacingProbe.MeasureCheckoutWork(0, FramePacingProbe.CheckoutPhase.AcceptFreshness))
+            {
+#endif
             if (OwnerEpoch != ProfileStore.OwnerEpoch || !SameReceipt(OwnerReceipt, receipt) ||
                 nowTicks < Terms.IssuedTick || nowTicks >= Terms.ExpiresTick ||
                 nowTicks < owner.lastEconomyUtcTicks || owner.runCheckpoints.Any(run => run == null || !run.settled) ||
@@ -129,12 +133,34 @@ namespace DragLab.Runtime
             policy ??= ValuationPolicy.Defaults();
             if (!policyValues.Matches(policy))
                 throw new InvalidOperationException("Pricing policy changed; review the cart again.");
-            var current = Evaluate(owner, Terms.CarId, input, nowTicks, policy);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                freshnessTiming?.Complete();
+            }
+#endif
+
+            // Reuse the borrowed catalogue lookup only within this uninterrupted
+            // owner turn. Pricing and payment still have independent supply state.
+            using var scope = new CartQueryOperationScope(owner, includeReadProvenance: false, trustTypedVehicleListingsProof: true);
+            CartQueryTotalResult current;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            using (var totalTiming = FramePacingProbe.MeasureCheckoutWork(0, FramePacingProbe.CheckoutPhase.AcceptTotal))
+            {
+#endif
+            current = RequireTotal(OrderedCartQueryProjection.EvaluateCheckoutTotal(scope, Terms.CarId, input,
+                PrototypeGame.CartReservationsForQuery(owner), policy, new CartQueryClockInput(nowTicks)));
             if (!SameTerms(quoted, current) || owner.cash < current.Total)
                 throw new InvalidOperationException("Insufficient cash or changed prices; nothing purchased.");
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                totalTiming?.Complete();
+            }
+            using var paymentTiming = FramePacingProbe.MeasureCheckoutWork(0, FramePacingProbe.CheckoutPhase.AcceptPayment);
+#endif
 
-            var payment = ScopedCartPayment.Apply(owner, Terms.CarId, input, current, policy, Terms.IssuedTick, nowTicks);
+            var payment = ScopedCartPayment.Apply(owner, Terms.CarId, input, current, policy, Terms.IssuedTick, nowTicks, scope.GetCatalog());
             if (!MatchesPaymentSupply(payment, current.PurchaseRows)) throw new InvalidOperationException(Changed);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            paymentTiming?.Complete();
+#endif
             return payment;
         }
 
@@ -153,6 +179,11 @@ namespace DragLab.Runtime
                 CartQueryPurpose.TotalOnly, CartQueryOutputRequest.None, policy, new CartQueryClockInput(nowTicks),
                 validateBlocks: true, includeOwnerReservation: false, includeReadProvenance: false,
                 trustTypedVehicleListingsProof: true, useSparseTotalLedger: true, includeHeldWithoutShelf: true);
+            return RequireTotal(result);
+        }
+
+        static CartQueryTotalResult RequireTotal(CartQueryResult result)
+        {
             var total = result.TotalResult;
             if (result.RequestError != null || total == null || !total.Success || !total.HasTotal)
                 throw new InvalidOperationException(result.RequestError?.ErrorMessage ?? total?.ErrorMessage ?? Stale);

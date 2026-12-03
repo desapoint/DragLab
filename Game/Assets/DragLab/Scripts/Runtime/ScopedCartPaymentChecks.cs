@@ -155,8 +155,18 @@ namespace DragLab.Runtime
             long jsonBefore = RuntimeDataEncodingProbe.CurrentThreadJsonCallCount;
             ScopedCartPayment payment;
             using (RuntimeDataEncodingProbe.Measure("s07-scoped-payment/" + name))
-                payment = ScopedCartPayment.Apply(owner, carId, input, total, policy,
-                    issuedTicks: now, acceptedTicks: now + 1);
+            {
+                using var scope = new CartQueryOperationScope(owner, includeReadProvenance: false,
+                    trustTypedVehicleListingsProof: true);
+                var refreshed = OrderedCartQueryProjection.EvaluateCheckoutTotal(scope, carId, input,
+                    ReservedBuildContext.FromImportedResults(null), policy, new CartQueryClockInput(now));
+                report.Check("live-checkout-total/" + name,
+                    refreshed.RequestError == null && refreshed.TotalResult is { Success: true, HasTotal: true } &&
+                    refreshed.TotalResult.Total == total.Total,
+                    "The live checkout scope produces the same fresh total as the standalone evaluator.");
+                payment = ScopedCartPayment.Apply(owner, carId, input, refreshed.TotalResult, policy,
+                    issuedTicks: now, acceptedTicks: now + 1, borrowedCatalog: scope.GetCatalog());
+            }
             long jsonDelta = RuntimeDataEncodingProbe.CurrentThreadJsonCallCount - jsonBefore;
 
             var quote = LegacyPayableCartReference.Issue(referenceOwner, carId, rows, now, 60, policy);

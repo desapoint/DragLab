@@ -73,9 +73,19 @@ namespace DragLab.Runtime
                 string sourceState = JsonUtility.ToJson(owner);
                 long jsonBefore = RuntimeDataEncodingProbe.CurrentThreadJsonCallCount;
                 var quote = TypedCheckoutQuote.Issue(owner, rows, now, 300, policy);
-                var payment = quote.Accept(owner, rows, now, policy);
+                var operations = new System.Collections.Generic.List<CartQueryCheckOperation>();
+                var previousOperations = CartQueryOperationScope.OperationsForChecks;
+                ScopedCartPayment payment;
+                try
+                {
+                    CartQueryOperationScope.OperationsForChecks = operations;
+                    payment = quote.Accept(owner, rows, now, policy);
+                }
+                finally { CartQueryOperationScope.OperationsForChecks = previousOperations; }
                 Check(payment != null && payment.Changes != null && payment.CarId == owner.SelectedCar.instanceId && payment.Rows.Count == rows.Length,
                     "same-clock unmodified quote accepts an owned typed payment");
+                Check(operations.Count(operation => operation == CartQueryCheckOperation.Total) == 1 &&
+                    payment.Changes.Identities.Length > 0, "acceptance evaluates one fresh total and still creates payable physical identities");
                 Check(RuntimeDataEncodingProbe.CurrentThreadJsonCallCount == jsonBefore,
                     "issue and accept use no instrumented runtime JSON");
                 Check(JsonUtility.ToJson(owner) == sourceState,
@@ -95,6 +105,8 @@ namespace DragLab.Runtime
                 var backwards = TypedCheckoutQuote.Issue(owner, rows, now, 300, policy);
                 Reject(backwards, owner, rows, now - 1, policy, "backwards acceptance tick rejected");
                 var expired = TypedCheckoutQuote.Issue(owner, rows, now, 1, policy);
+                Check(expired.Accept(owner, rows, expired.Terms.ExpiresTick - 1, policy) != null,
+                    "a fresh scoped evaluation accepts the last tick before quote expiry");
                 Reject(expired, owner, rows, checked(now + TimeSpan.TicksPerSecond), policy, "expired quote rejected");
                 Reject(quote, owner, rows, owner.lastEconomyUtcTicks - 1, policy, "acceptance before saved economy clock rejected");
                 var receiptQuote = TypedCheckoutQuote.Issue(owner, rows, now, 300, policy);
@@ -134,6 +146,13 @@ namespace DragLab.Runtime
                 stock.deliveryPercent = delivery == 99 ? 98 : delivery + 1;
                 Reject(stockQuote, owner, rows, now, policy, "same-revision stock delivery mutation is stale");
                 stock.deliveryPercent = delivery;
+                var duplicateAliasQuote = TypedCheckoutQuote.Issue(owner, rows, now, 300, policy);
+                stock.definitions.Add(stock.definitions[0]);
+                try
+                {
+                    Reject(duplicateAliasQuote, owner, rows, now, policy, "malformed live shelf is rejected even with an existing stock index");
+                }
+                finally { stock.definitions.RemoveAt(stock.definitions.Count - 1); }
 
                 CheckHeldWithoutShelf(owner, rows, stock, now, policy, Check);
 

@@ -149,12 +149,17 @@ namespace DragLab.Domain.Mechanics
         CartApplyWorkingSet(PlayerProfile owner, bool payableIdentities):base(owner,true)
             => this.payableIdentities = payableIdentities;
         internal static CartApplyWorkingSet OpenPayment(PlayerProfile owner) => new CartApplyWorkingSet(owner, true);
+        internal static CartApplyWorkingSet OpenPayment(PlayerProfile owner, ICartCatalogRead borrowedCatalog)
+            => borrowedCatalog == null ? OpenPayment(owner) : new CartApplyWorkingSet(owner, borrowedCatalog, null, true);
         internal bool UsesPayableIdentities => payableIdentities;
-        internal CartApplyWorkingSet(PlayerProfile owner,ICartCatalogRead borrowedCatalog,Func<int,string> symbolProposer=null):base(owner,true)
+        internal CartApplyWorkingSet(PlayerProfile owner,ICartCatalogRead borrowedCatalog,Func<int,string> symbolProposer=null)
+            : this(owner, borrowedCatalog, symbolProposer, false) { }
+        CartApplyWorkingSet(PlayerProfile owner, ICartCatalogRead borrowedCatalog, Func<int, string> symbolProposer, bool payableIdentities):base(owner,true)
         {
             this.borrowedCatalog=borrowedCatalog??throw new ArgumentNullException(nameof(borrowedCatalog));
             ownsCatalogRead=false;
             this.symbolProposer=symbolProposer;
+            this.payableIdentities=payableIdentities;
         }
         internal void SetUsingCartReservation(bool value)
         {

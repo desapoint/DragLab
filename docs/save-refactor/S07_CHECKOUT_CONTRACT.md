@@ -35,6 +35,8 @@ Independent high source review on 2026-12-01 approved this draft for the local c
 
 The scoped captures detect same-revision edits to affected hardware, used stock, destination builds, storage, jobs and the live hold. The catalogue fence reuses a ready authored snapshot when available and otherwise captures the authored part values for that quote. Successful payment admission checks funds and ordered terms again. Coverage for the legacy whole-profile freshness behavior and the shared owner lease remain activation gates before replacing the native payable caller.
 
+Acceptance borrows the catalogue lookup from the freshly recomputed payable Total during the same uninterrupted owner-thread turn. Total and payment replay keep separate supply ledgers and working state. Payment still creates payable identities and compares actual fulfillment to the fresh row outcomes. The shelf freshness check directly compares the newly resolved stock rows and ordered aliases against the quote's captured values. It re-resolves the live shelf for each check and preserves the alias, source-identity and missing-row checks.
+
 Confirmed terms preserve the draft's exact ordered positions, including the distinction between an empty list and an absent list. The typed checkout total preserves prior-generation held units when their product is no longer on the current shelf. It consumes those units once across quantity iterations and charges express delivery on the remaining units without a stock debit. This correction is confined to payable quote calculations in this checkpoint.
 
 ### Sharing the selected save lease

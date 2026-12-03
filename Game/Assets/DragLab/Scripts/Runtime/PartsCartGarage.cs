@@ -333,19 +333,7 @@ namespace DragLab.Runtime
                 if (forCheckout)
                 {
                     if (stock == null) return false;
-                    var resolvedNow = CaptureStock(current, stock.Select(row => row.Id), true);
-                    if (resolvedNow == null || resolvedNow.Length != stock.Length) return false;
-                    for (int i = 0; i < stock.Length; i++)
-                    {
-                        var before = stock[i];
-                        var after = resolvedNow[i];
-                        if (before.Id != after.Id || before.Source != after.Source || before.Units != after.Units ||
-                            before.Initial != after.Initial || before.Delivery != after.Delivery ||
-                            before.Generation != after.Generation || before.Discovered != after.Discovered ||
-                            !SameSource(before.Row, after.Source < 0 ? null : current.inventory.market.parts[after.Source]) ||
-                            !(before.Aliases ?? Array.Empty<string>()).SequenceEqual(after.Aliases ?? Array.Empty<string>())) return false;
-                    }
-                    return true;
+                    return CheckoutStockMatches(current);
                 }
                 bool hasMissingStock = false;
                 foreach (var item in stock)
@@ -363,6 +351,33 @@ namespace DragLab.Runtime
                         if (item.Row != null) return false;
                 }
                 return true;
+            }
+
+            bool CheckoutStockMatches(PlayerProfile current)
+            {
+                using var measure = CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.SourceStock);
+                var shelfRows = current.inventory.market.parts;
+                using var shelf = ScopedMarketReadSet.OpenBorrowed(current);
+                // Resolve all requested IDs before reporting a mismatch, as the
+                // old shelf capture did. Later invalid stock must still surface.
+                bool matches = true;
+                foreach (var before in stock)
+                {
+                    var definition = current.catalog.Find(before.Id);
+                    (int Ordinal, int Units, int DeliveryPercent) after = (-1, 0, 10);
+                    if (definition != null && !shelf.TryReadStockSource(definition, out after, inspectLiveAliases: true)) return false;
+                    var source = after.Ordinal >= 0 ? shelfRows[after.Ordinal] : null;
+                    if (before.Source != after.Ordinal || before.Units != after.Units ||
+                        before.Initial != (source?.initialUnits ?? 0) || before.Delivery != after.DeliveryPercent ||
+                        before.Generation != current.inventory.market.generation || before.Discovered != (source?.discovered == true) ||
+                        !SameSource(before.Row, source)) matches = false;
+                    var beforeAliases = before.Aliases;
+                    var afterAliases = source?.definitions;
+                    int aliases = beforeAliases?.Length ?? 0;
+                    if (aliases != (afterAliases?.Count ?? 0)) matches = false;
+                    else for (int i = 0; i < aliases; i++) if (beforeAliases[i] != afterAliases[i]) matches = false;
+                }
+                return matches;
             }
 
             internal bool MatchesCheckoutStock(CartQueryPurchaseRow[] purchases)

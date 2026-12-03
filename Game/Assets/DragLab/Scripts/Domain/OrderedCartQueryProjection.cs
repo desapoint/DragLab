@@ -84,6 +84,24 @@ namespace DragLab.Domain.Mechanics
             }
         }
 
+        // Checkout acceptance may keep one owner-thread operation scope open across
+        // freshness checks, total evaluation and payment. Preserve Evaluate's
+        // request-only preflight so invalid requests never touch that scope.
+        internal static CartQueryResult EvaluateCheckoutTotal(CartQueryOperationScope scope, string carId,
+            CartQueryInput input, ReservedBuildContext reservations, ValuationPolicy policy,
+            CartQueryClockInput clock)
+        {
+            var requestError = ValidateRequest(input, reservations, CartQueryPurpose.TotalOnly,
+                CartQueryOutputRequest.None, validateBlocks: true, includeOwnerReservation: false);
+            if (requestError != null)
+                return new CartQueryResult(CartQueryPurpose.TotalOnly, new CartQueryRequestError(requestError));
+
+            if (scope == null) throw new ArgumentNullException(nameof(scope));
+            return new CartQueryResult(CartQueryPurpose.TotalOnly, totalResult: EvaluateTotal(scope,
+                carId, input, reservations, policy, clock, validateBlocks: true,
+                includeOwnerReservation: false, useSparseTotalLedger: true, includeHeldWithoutShelf: true));
+        }
+
         internal static CartQueryTotalResult EvaluateTotal(CartQueryOperationScope scope, string carId,
             CartQueryInput input, ReservedBuildContext reservations, ValuationPolicy suppliedPolicy,
             CartQueryClockInput clock, bool validateBlocks, bool includeOwnerReservation,

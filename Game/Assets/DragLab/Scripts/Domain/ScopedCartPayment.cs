@@ -85,7 +85,8 @@ namespace DragLab.Domain.Mechanics
         // Payable sale expiry, reservations and included assets are validated separately from that Total.
         // This function never publishes or writes to the borrowed owner.
         internal static ScopedCartPayment Apply(PlayerProfile owner, string carId, CartQueryInput input,
-            CartQueryTotalResult validatedTotal, ValuationPolicy policy, long issuedTicks, long acceptedTicks)
+            CartQueryTotalResult validatedTotal, ValuationPolicy policy, long issuedTicks, long acceptedTicks,
+            ICartCatalogRead borrowedCatalog = null)
         {
             if (owner == null) throw new ArgumentNullException(nameof(owner));
             if (input == null || input.SourceWasNull || input.HasCaptureError || input.Count < 1 || input.Count > 100)
@@ -93,7 +94,7 @@ namespace DragLab.Domain.Mechanics
             if (validatedTotal == null || !validatedTotal.Success || !validatedTotal.HasTotal)
                 throw new ArgumentException("Checkout requires a validated payable total.", nameof(validatedTotal));
             policy = policy ?? ValuationPolicy.Defaults();
-            using var state = CartApplyWorkingSet.OpenPayment(owner);
+            using var state = CartApplyWorkingSet.OpenPayment(owner, borrowedCatalog);
             int cashBefore = state.Cash;
             if (cashBefore < validatedTotal.Total)
                 throw new InvalidOperationException("Insufficient cash or changed prices; nothing purchased.");

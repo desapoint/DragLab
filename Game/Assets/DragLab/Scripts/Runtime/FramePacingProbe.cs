@@ -96,7 +96,11 @@ namespace DragLab.Runtime
         int checkoutSequence;
         const int CheckoutWorkCapacity = 256;
         List<CheckoutWorkRow> checkoutWorkRows;
-        internal enum CheckoutPhase { QuoteIssue, Accept, HeldDealerPresence, AssembleWorker, OwnerValuesWorker, QuoteRecheck, OwnerPatch, QueueCommit, Publish, Reconcile, Recovery }
+        internal enum CheckoutPhase
+        {
+            QuoteIssue, AcceptFreshness, AcceptTotal, AcceptPayment, Accept, HeldDealerPresence, AssembleWorker,
+            OwnerValuesWorker, QuoteRecheck, OwnerPatch, QueueCommit, Publish, Reconcile, Recovery
+        }
         struct CheckoutWorkRow { public int operation, frame; public CheckoutPhase phase; public double elapsedMs; public long bytes; public bool success; }
         internal static bool CheckoutWorkEnabled => instance != null && instance.measureCheckoutWork;
         internal static void SetCheckoutPending(bool pending) { if (CheckoutWorkEnabled) instance.checkoutPending = pending; }

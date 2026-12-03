@@ -21,6 +21,7 @@ REPLAY_ROOT = ROOT / "reports/player-fixtures"
 PLAYER = ROOT / "Game/Builds/Windows/DragLab.exe"
 ASSEMBLY = PLAYER.parent / "DragLab_Data/Managed/Assembly-CSharp.dll"
 ENTRY = "--draglab-s07-scaled-checkout"
+WARM = "--draglab-s07-checkout-warm"
 WORKLOADS = tuple(f"{cars}cars-{spares}spares" for cars in (1, 5, 20) for spares in (0, 24, 96))
 FIXTURE_FILES = {
     "save-slot-1.v4.sqlite3": "sqliteSha256",
@@ -30,12 +31,14 @@ FIXTURE_FILES = {
 PHASES = tuple("scaled-checkout/" + name for name in (
     "parts-navigation", "cart-open", "quote-review", "confirm-pending-ack", "post-success-inventory",
 ))
+WARM_PHASES = tuple(phase.replace("scaled-checkout/", "warm-checkout/", 1) for phase in PHASES[1:])
 PHASE_PATTERN = re.compile(
     r"SCALED_PHASE phase=(\S+) firstFrame=(\d+) readyFrame=(\d+) tailFrame=(\d+) status=PASS"
 )
 PHASE_BEGIN = re.compile(r"SCALED_PHASE_BEGIN phase=(\S+) firstFrame=(\d+)")
 LIMIT_MS = 50
-CHECKOUT_WORK = ("QuoteIssue", "Accept", "HeldDealerPresence", "AssembleWorker", "OwnerValuesWorker",
+ACCEPT_WORK = ("AcceptFreshness", "AcceptTotal", "AcceptPayment", "Accept")
+CHECKOUT_WORK = ("QuoteIssue", *ACCEPT_WORK, "HeldDealerPresence", "AssembleWorker", "OwnerValuesWorker",
                  "QuoteRecheck", "OwnerPatch", "QueueCommit", "Publish")
 
 
@@ -97,12 +100,15 @@ def require_checkpointed(database):
         raise ValueError(f"Seed database has uncheckpointed changes: {database}")
 
 
-def measure_timeline(rows, verification, workload):
+def measure_timeline(rows, verification, workload, *, warm=False):
     lines = verification.read_text(encoding="utf-8-sig").splitlines()
-    begin = f"SCALED_CHECKOUT_REPLAY_BEGIN workload={workload} "
-    preflight = f"SCALED_CHECKOUT_PREFLIGHT status=PASS schema=4 workload={workload} "
-    durable = f"SCALED_CHECKOUT_DURABLE workload={workload} "
-    terminal = re.compile(rf"SCALED_CHECKOUT_REPLAY_COMPLETE workload={workload} phaseCount={len(PHASES)} terminal=SUCCESS frame=(\d+)")
+    marker = "WARM_CHECKOUT" if warm else "SCALED_CHECKOUT"
+    phase_prefix = "warm-checkout" if warm else "scaled-checkout"
+    phase_names = WARM_PHASES if warm else PHASES
+    begin = f"{marker}_REPLAY_BEGIN workload={workload} "
+    preflight = f"{marker}_PREFLIGHT status=PASS schema=4 workload={workload} "
+    durable = f"{marker}_DURABLE workload={workload} "
+    terminal = re.compile(rf"{marker}_REPLAY_COMPLETE workload={workload} phaseCount={len(phase_names)} terminal=SUCCESS frame=(\d+)")
     final_frames = [int(match[1]) for line in lines if (match := terminal.fullmatch(line))]
     saved_paths = [line.removeprefix(preflight + "savePath=").split(" cartActive=true ", 1)[0]
                    for line in lines if line.startswith(preflight + "savePath=") and " cartActive=true " in line]
@@ -112,15 +118,21 @@ def measure_timeline(rows, verification, workload):
             len(final_frames) != 1 or not any(re.fullmatch(r"Checks: [1-9]\d* / runtime errors: 0", line) for line in lines)):
         raise ValueError("Missing native start, preflight, exact payment proof, successful terminal frame, or clean result")
 
-    phases = [match.groups() for line in lines if (match := PHASE_PATTERN.fullmatch(line))]
-    if tuple(phase[0] for phase in phases) != PHASES:
+    phases = [match.groups() for line in lines if (match := PHASE_PATTERN.fullmatch(line)) and match[1].startswith(phase_prefix + "/")]
+    if tuple(phase[0] for phase in phases) != phase_names:
         raise ValueError("Missing, duplicate, failed, or out-of-order checkout phase markers")
-    phase_starts = [match.groups() for line in lines if (match := PHASE_BEGIN.fullmatch(line))]
+    phase_starts = [match.groups() for line in lines if (match := PHASE_BEGIN.fullmatch(line)) and match[1].startswith(phase_prefix + "/")]
     if phase_starts != [(name, first) for name, first, _, _ in phases]:
         raise ValueError("Checkout phase starts differ from their measured intervals")
 
     def event_frame(event, suffix, field="frame"):
-        pattern = re.compile(rf"SCALED_CHECKOUT_{event} workload={workload} {field}=(\d+){suffix}")
+        if warm and event in ("CONFIRM", "PENDING", "ACK"):
+            operations = [line.removeprefix(durable + "operation=").split(" ", 1)[0]
+                          for line in lines if line.startswith(durable + "operation=")]
+            if len(operations) != 1 or not operations[0]:
+                raise ValueError("Expected one durable warm checkout operation")
+            field = f"operation={re.escape(operations[0])} {field}"
+        pattern = re.compile(rf"{marker}_{event} workload={workload} {field}=(\d+){suffix}")
         found = [int(match[1]) for line in lines if (match := pattern.fullmatch(line))]
         if len(found) != 1:
             raise ValueError(f"Expected exactly one checkout {event} marker")
@@ -141,30 +153,42 @@ def measure_timeline(rows, verification, workload):
     confirm = event_frame("CONFIRM", "")
     pending = event_frame("PENDING", " state=Pending", field="observed=true frame")
     acknowledged = event_frame("ACK", " state=Succeeded cartCount=0")
-    _, first, ready, _ = phases[3]
+    _, first, ready, _ = phases[-2]
     if not int(first) < confirm < pending < acknowledged <= int(ready):
         raise ValueError("Checkout confirmation, pending and acknowledgement do not fit their measured phase")
-    proof = event_frame("PROOF_BEGIN", "", field="phase=scaled-checkout-proof frame")
+    proof_phase = phase_prefix + "-proof"
+    proof = event_frame("PROOF_BEGIN", "", field=f"phase={proof_phase} frame")
     if proof != prior_tail or final_frames[0] < proof + 2 or rows[-1]["frame"] < final_frames[0]:
         raise ValueError("Frame probe omitted the final two frames after the measured intervals")
-    if any(frames.get(frame, {}).get("phase") != "scaled-checkout-proof" for frame in range(proof + 1, final_frames[0] + 1)):
+    if any(frames.get(frame, {}).get("phase") != proof_phase for frame in range(proof + 1, final_frames[0] + 1)):
         raise ValueError("The SQLite proof is absent from its own post-interaction phase")
-    if [row for row in rows if row["phase"].startswith("scaled-checkout/")] != captured:
+    if [row for row in rows if row["phase"].startswith(phase_prefix + "/")] != captured:
         raise ValueError("The frame probe contains checkout-labelled samples outside the measured intervals")
+    if warm:
+        cold_end = re.compile(rf"SCALED_CHECKOUT_REPLAY_COMPLETE workload={workload} phaseCount={len(PHASES)} terminal=SUCCESS frame=(\d+)")
+        cold_frames = [int(match[1]) for line in lines if (match := cold_end.fullmatch(line))]
+        warm_start = int(phases[0][1])
+        if len(cold_frames) != 1 or warm_start <= cold_frames[0] or any(
+            frames.get(frame, {}).get("phase") != "warm-checkout-setup" for frame in range(cold_frames[0] + 1, warm_start + 1)
+        ):
+            raise ValueError("Warm checkout setup is missing, overlaps the cold replay, or includes interaction frames")
     return captured
 
 
-def measure_checkout_work(path, captured):
-    measured = {row["frame"]: row for row in captured}
+def measure_checkout_work(path, cold, warm=None):
+    groups = (cold,) if warm is None else (cold, warm)
+    measured = {row["frame"]: row for group in groups for row in group}
     with path.open(encoding="utf-8-sig", newline="") as stream:
         work = list(csv.DictReader(stream))
-    if tuple(row.get("phase") for row in work) != CHECKOUT_WORK:
+    if tuple(row.get("phase") for row in work) != CHECKOUT_WORK * len(groups):
         raise ValueError("Missing, repeated, or out-of-order checkout work timing samples")
-    timings = []
-    operation_ids = set()
+    timings = [[] for group in groups]
+    operation_ids = [set() for group in groups]
+    accept_frames = [set() for group in groups]
     previous_frame = 0
-    for row in work:
+    for index, row in enumerate(work):
         phase = row["phase"]
+        group = index // len(CHECKOUT_WORK)
         try:
             # FramePacingProbe samples the previous Unity frame at the start of Update.
             frame = int(row["frame"]) + 1
@@ -174,28 +198,35 @@ def measure_checkout_work(path, captured):
             operation_id = int(row["operation"])
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("Malformed checkout work sample") from error
-        expected_phase = "scaled-checkout/quote-review" if phase == "QuoteIssue" else "scaled-checkout/confirm-pending-ack"
+        prefix = "scaled-checkout/" if group == 0 else "warm-checkout/"
+        expected_phase = prefix + ("quote-review" if phase == "QuoteIssue" else "confirm-pending-ack")
         worker = phase in ("AssembleWorker", "OwnerValuesWorker")
         if (sample is None or sample["phase"] != expected_phase or frame < previous_frame or
                 not math.isfinite(elapsed) or elapsed < 0 or
                 (not worker and allocated < 0) or (worker and (allocated != -1 or elapsed <= 0)) or row.get("success") != "1"):
             raise ValueError(f"Checkout work is outside the measured window or did not complete: {row}")
-        if phase not in ("QuoteIssue", "Accept"):
-            operation_ids.add(operation_id)
+        if phase in ACCEPT_WORK:
+            accept_frames[group].add(frame)
+        elif phase != "QuoteIssue":
+            operation_ids[group].add(operation_id)
         previous_frame = frame
         timing = f"{elapsed:.3f}ms"
-        timings.append(f"{phase}={timing}@observed:{frame}" if worker else f"{phase}={timing}/{allocated}B@{frame}")
-    if len(operation_ids) != 1 or min(operation_ids) <= 0:
+        timings[group].append(f"{phase}={timing}@observed:{frame}" if worker else f"{phase}={timing}/{allocated}B@{frame}")
+    if any(len(ids) != 1 or min(ids) <= 0 for ids in operation_ids) or len(set.union(*operation_ids)) != len(groups):
         raise ValueError("Checkout preparation and publication belong to different operations")
-    return " ".join(timings)
+    if any(len(frames) != 1 for frames in accept_frames):
+        raise ValueError("Freshness, payable total, and replay must complete within the same owner-thread frame")
+    return [" ".join(group) for group in timings]
 
 
-def run_player(fixture, workload, log, timeout, attribution):
+def run_player(fixture, workload, log, timeout, attribution, warm):
     args = [str(PLAYER), "-force-d3d11", "-screen-fullscreen", "0", "-screen-width", "1280", "-screen-height", "720",
             "-logFile", str(log), "--draglab-verify", str(fixture), "--draglab-verify-current-save", str(fixture),
             "--draglab-native-menu-verify", "--draglab-frame-probe", ENTRY, workload]
     if attribution:
         args.append("--draglab-checkout-work-probe")
+    if warm:
+        args.append(WARM)
     # Retain the process handle, so even timeout cleanup only stops our test player.
     with subprocess.Popen(args, cwd=PLAYER.parent) as process:
         try:
@@ -215,6 +246,7 @@ def main():
     parser.add_argument("--workload", action="append", choices=WORKLOADS)
     parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument("--attribution", action="store_true", help="Record nested checkout work alongside frame times")
+    parser.add_argument("--warm", action="store_true", help="Replay a second checkout in the same player after explicit fixture setup")
     args = parser.parse_args()
     workloads = args.workload or WORKLOADS
     expected_hash = args.manifest_sha256.lower()
@@ -225,7 +257,8 @@ def main():
         parser.error(f"Use one seed run directly under {SEED_ROOT}")
     try:
         manifest = load_manifest(archive, expected_hash)
-        if ENTRY.encode("utf-16-le") not in local_path(ASSEMBLY).read_bytes():
+        binary = local_path(ASSEMBLY).read_bytes()
+        if ENTRY.encode("utf-16-le") not in binary or (args.warm and WARM.encode("utf-16-le") not in binary):
             raise ValueError("Build the development player with the scaled checkout entry point first")
         package = {path: sha256(local_path(path)) for path in (PLAYER, ASSEMBLY)}
         output = local_path(REPLAY_ROOT) / datetime.now(timezone.utc).strftime("s07-scaled-%Y%m%d-%H%M%S%f")
@@ -250,7 +283,7 @@ def main():
         try:
             copy_seed(archive, workload, manifest[workload], fixture)
             record(f"START {workload}")
-            run_player(fixture, workload, case / "player.log", args.timeout, args.attribution)
+            run_player(fixture, workload, case / "player.log", args.timeout, args.attribution, args.warm)
             rows = load_frames(fixture / "frame-pacing.csv")
             all_report, _ = inspect(rows, ("",), LIMIT_MS)
             (case / "all-frames.md").write_text(all_report, encoding="utf-8")
@@ -260,8 +293,18 @@ def main():
             peak = max(row["frameMs"] for row in captured)
             record(f"{'FRAME FAIL' if over_limit else 'PASS'} {workload} {len(captured)} checkout frames; peak {peak:.3f} ms")
             failed |= over_limit
+            warm = None
+            if args.warm:
+                warm = measure_timeline(rows, fixture / "verification.txt", workload, warm=True)
+                report, over_limit = inspect(warm, ("warm-checkout/",), LIMIT_MS)
+                (case / "warm-checkout-frames.md").write_text(report, encoding="utf-8")
+                peak = max(row["frameMs"] for row in warm)
+                record(f"{'WARM FRAME FAIL' if over_limit else 'WARM PASS'} {workload} {len(warm)} checkout frames; peak {peak:.3f} ms")
+                failed |= over_limit
             if args.attribution:
-                record(f"ATTRIBUTION {workload} {measure_checkout_work(fixture / 'checkout-work.csv', captured)}")
+                for label, timing in zip(("ATTRIBUTION", "WARM ATTRIBUTION"),
+                                         measure_checkout_work(fixture / "checkout-work.csv", captured, warm)):
+                    record(f"{label} {workload} {timing}")
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             record(f"REPLAY FAIL {workload} {error}")
             failed = True
