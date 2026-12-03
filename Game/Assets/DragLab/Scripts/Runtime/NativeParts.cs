@@ -625,9 +625,9 @@ namespace DragLab.Runtime
             PartQueryMilliseconds+=ElapsedPartMs(start);PartSortMilliseconds+=partQueryBuild.SortMilliseconds-sortBefore;
             if(partStepHoldRequested&&partQueryBuild.LastStepItems>0){partStepHoldRequested=false;partStepHeld=true;}
             if(!complete){ShowPartsPending("Filtering parts…");return;}
-            // Queries that only read model rows wait until this boundary to
-            // regenerate prices. Live evaluation already fenced this same stack.
-            bool current=fresh==null?TryFreshPartFence(out _,out reason):ValidatePartFence(fresh,out reason);
+            // Empty-cart Inventory keeps a source-only fence while building its
+            // disabled window. The attached layout must still validate prices.
+            bool current=fresh==null?TryFreshPartFence(out _,out reason,includePrices:!CanDeferInventoryDisplayPrices):ValidatePartFence(fresh,out reason);
             if(!current){InvalidateAcceptedPartData(reason);return;}
             partSectionCount=partQueryBuild.SectionCount;partMatches=partQueryBuild.TakeResult();partQueryBuild=null;partPending.Clear();partPendingIndex=0;
             partsCount.text=partMatches.Count+" / "+partSectionCount;partsSort.Q<Label>().text=PartsQuery.Sort+(PartsQuery.Descending?" ↓":" ↑");
@@ -792,9 +792,9 @@ namespace DragLab.Runtime
                 ReleasePartSurfaces(ticket.Cards.Select(card=>card.Surface));ticket.Cards.Clear();partWindowBuild=null;
                 EnsurePartWindowTicket();return;
             }
-            // The card is detached. Keep live source checks for mixed-corner
-            // specs, then regenerate prices before attaching the finished grid.
-            if(!TryFreshPartFence(out _,out var reason,includePrices:ticket.CardsComplete)){InvalidateAcceptedPartData(reason);return;}
+            // The card is detached. Empty-cart Inventory can attach its grid
+            // disabled. The layout fence below validates prices before enabling it.
+            if(!TryFreshPartFence(out _,out var reason,includePrices:ticket.CardsComplete&&!CanDeferInventoryDisplayPrices)){InvalidateAcceptedPartData(reason);return;}
             if(ticket.CardsComplete){PublishPartWindow(ticket);return;}
             int index=ticket.First+ticket.Cards.Count;var entry=partMatches[index];long start=Stopwatch.GetTimestamp();var card=CreateStagedPartCard(entry,ticket.DataGeneration,ticket.PresentationGeneration);double elapsed=ElapsedPartMs(start);
             ticket.Add(card,elapsed);PartWindowCreateMilliseconds+=elapsed;
@@ -813,8 +813,8 @@ namespace DragLab.Runtime
         }
         void PublishPartWindow(NativePartWindowBuild ticket)
         {
-            // Only AdvancePartWindow calls this immediately after its fresh
-            // price/owner fence, without yielding or invoking application code.
+            // Only AdvancePartWindow calls this immediately after its live
+            // source fence. The grid stays inert through layout validation.
             if(ticket.DataGeneration!=partDataGeneration||ticket.PresentationGeneration!=partPresentationGeneration){InvalidatePartPresentation();return;}
             long start=Stopwatch.GetTimestamp();var oldGrid=partsGrid;
             if(partWindowLayoutFallback!=null)

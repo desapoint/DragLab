@@ -258,6 +258,22 @@ namespace DragLab.Domain.Mechanics
             string economyError = PaidEconomy.ValidateState(profile); if (economyError != null) return economyError;
             string careerError = CareerProgression.Validate(profile); if (careerError != null) return careerError;
             string businessError=validateBusiness(profile);if(businessError!=null)return businessError;
+            // Authored model copies are only read by this validation. The typed
+            // readers can reuse one private copy per model for every fitted
+            // tire and wheel until validation returns.
+            var modelSpecs = explicitCatalog is CartQueryDeferredCatalogRead ||
+                explicitCatalog is CartApplyWorkingSet.ScopedCartCatalogRead
+                ? new Dictionary<string, VehicleSpec>(StringComparer.Ordinal) : null;
+            VehicleSpec ModelSpec(string model)
+            {
+                if (modelSpecs == null || model == null) return explicitCatalog.Spec(model);
+                if (!modelSpecs.TryGetValue(model, out var spec))
+                {
+                    spec = explicitCatalog.Spec(model);
+                    modelSpecs.Add(model, spec);
+                }
+                return spec;
+            }
             using (var lookup = OwnershipValidationLookup.Capture(profile.cars, profile.engines, profile.parts))
             {
                 var identities = new HashSet<string>(); var bindings = new HashSet<string>();
@@ -266,7 +282,7 @@ namespace DragLab.Domain.Mechanics
                 {
                     if(car.usedHistory==null||car.usedHistory.Count>16||car.usedHistory.Any(n=>string.IsNullOrWhiteSpace(n)||n.Length>160||n.Any(char.IsControl)))return "Invalid owned history.";
                     if(!MechanicsSchema.Finite(car.mileageKm)||car.mileageKm<0)return "Invalid owned mileage.";
-                    var vehicleSpec=explicitCatalog.Spec(car.vehicleId);
+                    var vehicleSpec=ModelSpec(car.vehicleId);
                     if (MassDynamics.ValidateInputs(vehicleSpec,car.tune) != null) return "Invalid owned mass/placement inputs.";
                     if(car.serviceHardwareVersion!=1||car.fluids==null||car.fluids.Validate(vehicleSpec.fluids)!=null)return "Invalid owned fluids/service migration.";
                     if(car.thermalUtcTicks<0||car.thermalUtcTicks>DateTime.MaxValue.Ticks)return "Invalid owned thermal clock.";
@@ -293,7 +309,7 @@ namespace DragLab.Domain.Mechanics
                     if(!unique(engine.instanceId)||engine.slots==null||engine.tune==null)return "Invalid/duplicate engine assembly.";
                     if(!string.IsNullOrEmpty(engine.parentVehicleId)) { var parent=lookup.FindCar(engine.parentVehicleId);if(parent==null||parent.engineAssemblyId!=engine.instanceId)return "Orphan attached engine assembly."; continue; }
                     if(engine.fluids==null)return "Invalid stored engine fluids.";
-                    var engineSpec=explicitCatalog.Spec(engine.vehicleDefinitionId);
+                    var engineSpec=ModelSpec(engine.vehicleDefinitionId);
                     if(engine.fluids.Validate(engineSpec.fluids)!=null)return "Invalid stored engine fluids.";
                     var slots=new HashSet<string>();
                     foreach(var binding in engine.slots){
@@ -325,9 +341,9 @@ namespace DragLab.Domain.Mechanics
                 foreach(var item in profile.parts)foreach(var tire in (readTires==null?item.condition.tires:readTires(item.condition))??new TireCondition[0])if(!string.IsNullOrEmpty(tire.definitionId)){
                     var d=explicitCatalog.FindDefinition(tire.definitionId);if(d==null||d.category!=PartCategory.Tires)return "Invalid tire specification.";
                     var owner=lookup.CarContainingPart(item.instanceId);
-                    if(owner!=null&&!explicitCatalog.Fits(explicitCatalog.Spec(owner.vehicleId),d))return "Incompatible individual tire.";
+                    if(owner!=null&&!explicitCatalog.Fits(ModelSpec(owner.vehicleId),d))return "Incompatible individual tire.";
                 }
-                foreach(var item in profile.parts.Where(i=>explicitCatalog.FindDefinition(i.definitionId).category==PartCategory.Wheels)){if(item.condition.elements.Length!=4)return "Four wheel members required.";foreach(var e in item.condition.elements){var d=explicitCatalog.FindDefinition(string.IsNullOrEmpty(e.definitionId)?item.definitionId:e.definitionId);if(d==null||d.category!=PartCategory.Wheels||e.role!="wheel"||e.cylinder<0||e.cylinder>3)return "Invalid individual wheel specification.";var owner=lookup.CarContainingPart(item.instanceId);if(owner!=null&&!explicitCatalog.Fits(explicitCatalog.Spec(owner.vehicleId),d))return "Individual wheel does not fit.";}if(item.condition.elements.Select(e=>e.cylinder).Distinct().Count()!=4)return "Duplicate wheel positions.";}
+                foreach(var item in profile.parts.Where(i=>explicitCatalog.FindDefinition(i.definitionId).category==PartCategory.Wheels)){if(item.condition.elements.Length!=4)return "Four wheel members required.";foreach(var e in item.condition.elements){var d=explicitCatalog.FindDefinition(string.IsNullOrEmpty(e.definitionId)?item.definitionId:e.definitionId);if(d==null||d.category!=PartCategory.Wheels||e.role!="wheel"||e.cylinder<0||e.cylinder>3)return "Invalid individual wheel specification.";var owner=lookup.CarContainingPart(item.instanceId);if(owner!=null&&!explicitCatalog.Fits(ModelSpec(owner.vehicleId),d))return "Individual wheel does not fit.";}if(item.condition.elements.Select(e=>e.cylinder).Distinct().Count()!=4)return "Duplicate wheel positions.";}
                 foreach(var car in profile.cars){if(car.engineRebuild!=null&&EngineRebuilds.Validate(profile,car)!=null)return "Invalid engine rebuild reservation.";}
                 var runs = new HashSet<string>();
                 foreach (var run in profile.runCheckpoints)

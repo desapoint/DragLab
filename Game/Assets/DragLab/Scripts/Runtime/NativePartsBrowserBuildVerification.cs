@@ -968,6 +968,35 @@ namespace DragLab.Runtime
                         shell.RetryPartBrowserPreparation();
                     }
                     yield return WaitBoundedPartsReady("valid Inventory after price publication rejection");
+                    try
+                    {
+                        search.value=addedParts[0].instanceId;
+                        shell.HoldPartBrowserAfterWindowAttachForChecks();
+                        yield return WaitForAttachedWindowHold("empty-cart Inventory before enabling cards");
+                        string entryId=shell.PartBrowser.Entries.Single(entry=>entry.AssetId==addedParts[0].instanceId).Id;
+                        Check(shell.CapturePartCardActionForChecks(entryId)==null,
+                            "Inventory's attached layout publishes no card action before current price validation");
+                        listing.price=0;
+                        shell.ResumePartBrowserPreparation();
+                        float deadline=Time.realtimeSinceStartup+30f;
+                        bool keptCardsDisabled=true;
+                        while(shell.PartBrowserPreparationState!="Failed"&&Time.realtimeSinceStartup<deadline)
+                        {
+                            keptCardsDisabled&=!shell.PartBrowserActionsEnabled;
+                            yield return null;
+                        }
+                        Check(keptCardsDisabled&&shell.PartBrowserPreparationState=="Failed"&&!shell.PartBrowserActionsEnabled&&
+                            profile.revision==revisionBefore&&shell.PartBrowserPreparationFailureForChecks?.Contains("Invalid vehicle listing.")==true,
+                            "Attached Inventory layout rejects same-revision invalid sale price context before enabling cards");
+                    }
+                    finally
+                    {
+                        listing.price=originalListingPrice;
+                        shell.ResumePartBrowserPreparation();
+                        search.value=originalSearch;
+                        shell.RetryPartBrowserPreparation();
+                    }
+                    yield return WaitBoundedPartsReady("valid Inventory after attached price rejection");
                     yield return BoundedPartsPhase("owned-actions",OwnedInventoryActionChecks(input,profile,car,addedParts[0],addedUnits[0]));
                     yield return WaitBoundedPartsReady("restore nonempty Inventory after stale action batch");
                     yield return CaptureBoundedParts("nonempty-inventory-actionable");
