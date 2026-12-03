@@ -1,6 +1,6 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
-**S07 Windows checkout timing diagnosed (2026-12-03).** The native typed checkout passes all nine scaled replay workloads for durability and exact payment. The frame gate remains open, with 10 of 7,325 interaction frames exceeding 50 ms. Assembly, owner patch preparation, and quote acceptance account for the measured stalls. [Checkout frame attribution](save-refactor/EXECUTION.md#s07-scaled-checkout-frame-attribution).
+**S07 Windows checkout assembly moved off the main thread (2026-12-03).** All nine cold scaled checkout workloads meet the 50 ms frame target after detached command assembly, with a 48.609 ms peak across 7,345 interaction frames. The same package passed native rollback and recovery. Owner patch preparation, quote acceptance, and warmed checkout remain open for the broader main-thread performance gate. [Checkout worker evidence](save-refactor/EXECUTION.md#s07-detached-checkout-command-assembly).
 
 **S06 Windows save pilot accepted (2026-12-01).** Independent high review approved the nonblocking manual refill pilot after the final same-package scaled, Parts and native lifecycle checks. All 153 scaled interaction intervals passed the 50 ms target. The evidence retains startup and exceptional recovery costs. Android device interruption, whole-system soak, and application-wide removal of JSON manipulation and full-profile save clones remain open. [Final evidence](save-refactor/EXECUTION.md#s06-windows-pilot-acceptance-evidence).
 

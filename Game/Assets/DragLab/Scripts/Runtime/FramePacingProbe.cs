@@ -96,14 +96,21 @@ namespace DragLab.Runtime
         int checkoutSequence;
         const int CheckoutWorkCapacity = 256;
         List<CheckoutWorkRow> checkoutWorkRows;
-        internal enum CheckoutPhase { QuoteIssue, Accept, HeldDealerPresence, Assemble, QuoteRecheck, OwnerPatch, QueueCommit, Publish, Reconcile, Recovery }
-        struct CheckoutWorkRow { public int operation, frame; public CheckoutPhase phase; public long ticks, bytes; public bool success; }
+        internal enum CheckoutPhase { QuoteIssue, Accept, HeldDealerPresence, AssembleWorker, QuoteRecheck, OwnerPatch, QueueCommit, Publish, Reconcile, Recovery }
+        struct CheckoutWorkRow { public int operation, frame; public CheckoutPhase phase; public double elapsedMs; public long bytes; public bool success; }
         internal static bool CheckoutWorkEnabled => instance != null && instance.measureCheckoutWork;
         internal static void SetCheckoutPending(bool pending) { if (CheckoutWorkEnabled) instance.checkoutPending = pending; }
         internal static int BeginCheckoutWork() => CheckoutWorkEnabled ? ++instance.checkoutSequence : 0;
         internal static CheckoutWorkScope MeasureCheckoutWork(int operation, CheckoutPhase phase)
             => CheckoutWorkEnabled && instance.checkoutWorkRows != null && instance.checkoutWorkRows.Count < CheckoutWorkCapacity
                 ? new CheckoutWorkScope(instance, operation, phase) : null;
+        internal static void RecordCheckoutWorkerAssembly(int operation, double elapsedMs)
+        {
+            if (!CheckoutWorkEnabled || instance.checkoutWorkRows.Count >= CheckoutWorkCapacity) return;
+            // Unity frame is observed on the owner when the completed worker mailbox is consumed.
+            instance.checkoutWorkRows.Add(new CheckoutWorkRow { operation = operation, frame = Time.frameCount,
+                phase = CheckoutPhase.AssembleWorker, elapsedMs = elapsedMs, bytes = -1, success = true });
+        }
         internal sealed class CheckoutWorkScope : IDisposable
         {
             readonly FramePacingProbe owner;
@@ -124,7 +131,8 @@ namespace DragLab.Runtime
             {
                 long bytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
                 owner.checkoutWorkRows.Add(new CheckoutWorkRow { operation = operation, frame = Time.frameCount,
-                    phase = phase, ticks = Stopwatch.GetTimestamp() - start, bytes = bytes, success = success });
+                    phase = phase, elapsedMs = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency,
+                    bytes = bytes, success = success });
             }
         }
         long cartListingProofHits,cartListingValidationRuns;
@@ -472,7 +480,7 @@ namespace DragLab.Runtime
             writer.WriteLine("operation,frame,phase,elapsedMs,mainThreadAllocatedBytes,success");
             foreach (var row in checkoutWorkRows)
                 writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0},{1},{2},{3:F4},{4},{5}", row.operation,
-                    row.frame, row.phase, row.ticks * 1000.0 / Stopwatch.Frequency, row.bytes, row.success ? 1 : 0));
+                    row.frame, row.phase, row.elapsedMs, row.bytes, row.success ? 1 : 0));
         }
         void WriteEngineMarkerRows()
         {

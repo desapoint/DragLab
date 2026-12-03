@@ -116,6 +116,50 @@ namespace DragLab.Runtime
                     !ProfileStore.CanBeginLegacyWrite() && !ProfileStore.CanChangeSelection(),
                     "queued read keeps the selected owner fenced without doing work inline");
                 RunQueuedWork();
+                int cashBeforeAssemblyCancel = owner.cash;
+                Check(operation.TryStartAssembly(out var assemblyCancelError) &&
+                    operation.State == TypedCheckoutCoordinatorState.AssemblyInFlight && operation.Command == null,
+                    "cancellable checkout starts its worker assembly / " + assemblyCancelError);
+                Check(operation.TryCancelPreparation("cancel queued assembly", out var cancelError) &&
+                    !operation.TryPrepareAndCommit(out _) && !operation.TryStartAssembly(out _),
+                    "cancellation during assembly blocks patch application and retries until the worker drains / " + cancelError);
+                var cancelledAssemblyCallback = queued;
+                RunQueuedWork();
+                Task.Run(() => cancelledAssemblyCallback(null)).GetAwaiter().GetResult();
+                operation.Poll();
+                Check(operation.State == TypedCheckoutCoordinatorState.Terminal && operation.Command == null &&
+                    operation.Outcome.Status == TypedCheckoutCommitStatus.Rejected && owner.cash == cashBeforeAssemblyCancel &&
+                    ReferenceEquals(owner.inventory.cart, hold) && !ProfileStore.CanChangeSelection(),
+                    "cancelled and duplicate assembly callbacks are discarded without command, debit, or hold release while the terminal lease remains held");
+                Check(operation.TryDismissTerminal(out var cancelDismissError) && ProfileStore.CanChangeSelection() &&
+                    ProfileStore.TryGetCommandOwner(owner, out _),
+                    "drained assembly cancellation releases its owner lease / " + cancelDismissError);
+
+                Check(operation.TryBegin(owner, accepted, lines, quoteTime, policy, out beginError),
+                    "a delayed owner-thread delivery test starts with the unchanged cart / " + beginError);
+                RunQueuedWork();
+                Check(operation.TryStartAssembly(out var inlineAssemblyError),
+                    "the scheduler first reports successful assembly dispatch / " + inlineAssemblyError);
+                var wrongThreadAssembly = queued;
+                queued = null;
+                wrongThreadAssembly(null);
+                operation.Poll();
+                Check(operation.State == TypedCheckoutCoordinatorState.Terminal && operation.Command == null &&
+                    operation.Outcome.Status == TypedCheckoutCommitStatus.Rejected &&
+                    operation.Outcome.Error.Contains("owner thread") && owner.cash == cashBeforeAssemblyCancel &&
+                    ReferenceEquals(owner.inventory.cart, hold) && !ProfileStore.CanChangeSelection(),
+                    "delayed assembly delivery on the owner thread fails without running assembly, write, or publication");
+                Check(operation.TryDismissTerminal(out inlineAssemblyError) && ProfileStore.TryGetCommandOwner(owner, out _),
+                    "the failed dispatch retains the authenticated unchanged owner after dismissal / " + inlineAssemblyError);
+
+                Check(operation.TryBegin(owner, accepted, lines, quoteTime, policy, out beginError),
+                    "the unchanged accepted quote can be retried after assembly cancellation / " + beginError);
+                RunQueuedWork();
+                Check(operation.TryStartAssembly(out var assemblyError) && operation.State == TypedCheckoutCoordinatorState.AssemblyInFlight && operation.Command == null,
+                    "authenticated baseline dispatches detached command assembly without producing a command inline / " + assemblyError);
+                RunQueuedWork();
+                Check(operation.State == TypedCheckoutCoordinatorState.ReadyToApplyPatch && operation.Command != null,
+                    "assembly worker returns its command to the owner thread before patch preparation");
                 bool rejected = operation.TryPrepareAndCommit((_, _, _) =>
                     throw new InvalidOperationException("fixture publication preparation failure"), out var prepareError);
                 Check(!rejected && prepareError == "fixture publication preparation failure" && queued == null &&
@@ -124,6 +168,8 @@ namespace DragLab.Runtime
 
                 Check(operation.TryBegin(owner, accepted, lines, quoteTime, policy, out beginError),
                     "the same unspent quote can be admitted after failed preparation / " + beginError);
+                RunQueuedWork();
+                Check(operation.TryStartAssembly(out assemblyError), "changed-owner fixture starts detached assembly / " + assemblyError);
                 RunQueuedWork();
                 string previousName = owner.SelectedCar.customName;
                 rejected = operation.TryPrepareAndCommit((_, _, _) => owner.SelectedCar.customName = "Changed after acceptance", out _);
@@ -134,6 +180,12 @@ namespace DragLab.Runtime
                 Check(operation.TryBegin(owner, accepted, lines, quoteTime, policy, out beginError),
                     "unchanged quote can be admitted for the background write / " + beginError);
                 RunQueuedWork();
+                Check(operation.TryStartAssembly(out assemblyError), "unchanged quote starts asynchronous assembly / " + assemblyError);
+                Check(operation.State == TypedCheckoutCoordinatorState.AssemblyInFlight && operation.Command == null,
+                    "checkout does not expose a detached command until the assembly worker completes");
+                RunQueuedWork();
+                Check(operation.State == TypedCheckoutCoordinatorState.ReadyToApplyPatch && operation.Command != null,
+                    "completed assembly makes the exact command available for owner patch validation");
                 TypedCheckoutWriteCommand command = null;
                 TypedStateRecord oldBrakeCondition = null;
                 Check(operation.TryPrepareAndCommit((payment, baseline, prepared) =>
@@ -412,6 +464,8 @@ namespace DragLab.Runtime
             check(operation.TryBegin(owner, accepted, lines, quoteTime, policy, out var error),
                 "direct-publication checkout admits the accepted quote / " + error);
             RunQueuedWork();
+            check(operation.TryStartAssembly(out error), "direct-publication checkout queues detached command assembly / " + error);
+            RunQueuedWork();
             check(operation.TryPrepareAndCommit(out error), "direct-publication checkout queues the scoped typed patch / " + error);
             var command = operation.Command;
             check(operation.State == TypedCheckoutCoordinatorState.CommitInFlight && owner.cash == command.Result.CashBefore &&
@@ -499,6 +553,8 @@ namespace DragLab.Runtime
                 var exactQuote = TypedCheckoutQuote.Issue(owner, rows, now, 300, policy);
                 check(operation.TryBegin(owner, exactQuote, rows, now, policy, out var moveError),
                     "live follow-up cart admits its exact command / " + moveError);
+                RunQueuedWork();
+                check(operation.TryStartAssembly(out moveError), "live follow-up cart queues detached command assembly / " + moveError);
                 RunQueuedWork();
                 check(operation.TryPrepareAndCommit(out moveError), "live follow-up cart stages owner publication / " + moveError);
                 if (loseAcknowledgement) SqliteStateStore.FailureInjection = stage =>

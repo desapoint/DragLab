@@ -258,8 +258,9 @@ namespace DragLab.Infrastructure
         {
             if (!TryGetRetainedCommandOwner(lease, out var binding, out var current) ||
                 !(lease.Operation is TypedCheckoutCoordinator coordinator) ||
-                coordinator.PendingState != TypedCheckoutCoordinatorState.ReadyToPrepare ||
-                !ReferenceEquals(coordinator.PendingBaseline, baseline) || !command.ExpectedBinding.Matches(binding) ||
+                coordinator.PendingState != TypedCheckoutCoordinatorState.ReadyToApplyPatch ||
+                !ReferenceEquals(coordinator.PendingBaseline, baseline) || !ReferenceEquals(coordinator.PendingCommand, command) ||
+                !command.ExpectedBinding.Matches(binding) ||
                 baseline.OwnerReceipt.CommitId != current.CommitId || baseline.OwnerReceipt.LedgerRevision != current.LedgerRevision)
                 throw new InvalidOperationException("Checkout publication requires the exact retained owner and baseline.");
 

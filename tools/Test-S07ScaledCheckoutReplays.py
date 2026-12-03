@@ -35,7 +35,7 @@ PHASE_PATTERN = re.compile(
 )
 PHASE_BEGIN = re.compile(r"SCALED_PHASE_BEGIN phase=(\S+) firstFrame=(\d+)")
 LIMIT_MS = 50
-CHECKOUT_WORK = ("QuoteIssue", "Accept", "HeldDealerPresence", "Assemble", "QuoteRecheck", "OwnerPatch", "QueueCommit", "Publish")
+CHECKOUT_WORK = ("QuoteIssue", "Accept", "HeldDealerPresence", "AssembleWorker", "QuoteRecheck", "OwnerPatch", "QueueCommit", "Publish")
 
 
 def sha256(path):
@@ -174,13 +174,16 @@ def measure_checkout_work(path, captured):
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("Malformed checkout work sample") from error
         expected_phase = "scaled-checkout/quote-review" if phase == "QuoteIssue" else "scaled-checkout/confirm-pending-ack"
+        worker = phase == "AssembleWorker"
         if (sample is None or sample["phase"] != expected_phase or frame < previous_frame or
-                not math.isfinite(elapsed) or elapsed < 0 or allocated < 0 or row.get("success") != "1"):
+                not math.isfinite(elapsed) or elapsed < 0 or
+                (not worker and allocated < 0) or (worker and (allocated != -1 or elapsed <= 0)) or row.get("success") != "1"):
             raise ValueError(f"Checkout work is outside the measured window or did not complete: {row}")
         if phase not in ("QuoteIssue", "Accept"):
             operation_ids.add(operation_id)
         previous_frame = frame
-        timings.append(f"{phase}={elapsed:.3f}ms/{allocated}B@{frame}")
+        timing = f"{elapsed:.3f}ms"
+        timings.append(f"{phase}={timing}@observed:{frame}" if worker else f"{phase}={timing}/{allocated}B@{frame}")
     if len(operation_ids) != 1 or min(operation_ids) <= 0:
         raise ValueError("Checkout preparation and publication belong to different operations")
     return " ".join(timings)

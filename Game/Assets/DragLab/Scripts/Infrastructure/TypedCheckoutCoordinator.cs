@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using DragLab.Domain.Mechanics;
 
 namespace DragLab.Infrastructure
 {
@@ -23,7 +26,7 @@ namespace DragLab.Infrastructure
 
     internal enum TypedCheckoutCoordinatorState
     {
-        Idle, BaselineInFlight, ReadyToPrepare, CommitInFlight, ReconcileInFlight,
+        Idle, BaselineInFlight, ReadyToPrepare, AssemblyInFlight, ReadyToApplyPatch, CommitInFlight, ReconcileInFlight,
         OutcomeUnknown, Terminal, CommittedAwaitingHandling
     }
 
@@ -33,8 +36,10 @@ namespace DragLab.Infrastructure
         sealed class Completion
         {
             internal CheckoutDurableBaseline Baseline;
+            internal TypedCheckoutWriteCommand Command;
             internal TypedCheckoutWriteOutcome Outcome;
             internal string Error;
+            internal double AssemblyMilliseconds;
             internal int Ready, DispatchGate;
             internal void Publish(CheckoutDurableBaseline value, TypedCheckoutWriteOutcome result, string error)
             {
@@ -51,6 +56,8 @@ namespace DragLab.Infrastructure
             internal CheckoutBaselineRequest Request;
             internal CheckoutDurableBaseline Baseline;
             internal TypedCheckoutWriteCommand Command;
+            internal double AssemblyMilliseconds;
+            internal string AssemblyOperationId;
             internal Completion Completion;
             internal bool CancelRequested;
             internal string CancelReason;
@@ -79,6 +86,7 @@ namespace DragLab.Infrastructure
         internal CheckoutDurableBaseline PendingBaseline { get { CheckOwner(); return pending?.Baseline; } }
         internal TypedCheckoutWriteCommand PendingCommand { get { CheckOwner(); return pending?.Command; } }
         internal TypedCheckoutWriteOutcome PendingOutcome { get { CheckOwner(); return outcome; } }
+        internal double PendingAssemblyMilliseconds { get { CheckOwner(); return pending?.AssemblyMilliseconds ?? 0; } }
 
         internal bool TryBegin(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt receipt,
             CheckoutBaselineRequest request, out string error)
@@ -109,6 +117,20 @@ namespace DragLab.Infrastructure
                 }
                 current.Baseline = completion.Baseline; state = TypedCheckoutCoordinatorState.ReadyToPrepare; return;
             }
+            if (state == TypedCheckoutCoordinatorState.AssemblyInFlight)
+            {
+                current.AssemblyMilliseconds = completion.AssemblyMilliseconds;
+                if (current.CancelRequested)
+                { state = TypedCheckoutCoordinatorState.Terminal; outcome = Rejected(current.CancelReason ?? "Checkout preparation was cancelled."); return; }
+                if (completion.Error != null || completion.Command == null || !ValidCommand(current, completion.Command) ||
+                    completion.Command.Intent.Identity.OperationId != current.AssemblyOperationId)
+                {
+                    state = TypedCheckoutCoordinatorState.Terminal;
+                    outcome = Rejected(completion.Error ?? "Checkout assembly returned a command that did not match its retained binding or operation.");
+                    return;
+                }
+                current.Command = completion.Command; state = TypedCheckoutCoordinatorState.ReadyToApplyPatch; return;
+            }
             outcome = completion.Outcome ?? Unknown(completion.Error ?? "Checkout worker returned no outcome.");
             switch (outcome.Status)
             {
@@ -120,24 +142,55 @@ namespace DragLab.Infrastructure
         }
 
         internal bool TryCommit(TypedCheckoutWriteCommand command, out string error)
+            => TryQueueCommit(command, TypedCheckoutCoordinatorState.ReadyToApplyPatch, out error);
+
+#if UNITY_EDITOR
+        // Synthetic storage-isolation checks have no live owner or payable effects to assemble.
+        internal bool TryCommitBaselineForChecks(TypedCheckoutWriteCommand command, out string error)
+            => TryQueueCommit(command, TypedCheckoutCoordinatorState.ReadyToPrepare, out error);
+#endif
+
+        bool TryQueueCommit(TypedCheckoutWriteCommand command, TypedCheckoutCoordinatorState readyState, out string error)
         {
             CheckOwner(); error = null;
-            if (pending == null || state != TypedCheckoutCoordinatorState.ReadyToPrepare || pending.Completion != null || pending.Baseline == null)
-            { error = "A validated checkout baseline must be ready before commit."; return false; }
+            if (pending == null || state != readyState || pending.Completion != null || pending.Baseline == null)
+            { error = "Checkout is not ready to queue its write."; return false; }
+            if (readyState == TypedCheckoutCoordinatorState.ReadyToApplyPatch && !ReferenceEquals(command, pending.Command))
+            { error = "The exact detached command prepared for owner patch application is required."; return false; }
             if (!ValidCommand(pending, command)) { error = "Checkout command does not match the pinned binding, baseline versions, car, or economy."; return false; }
             pending.Command = command;
             state = TypedCheckoutCoordinatorState.CommitInFlight;
-            if (!Dispatch(pending, Work.Commit, out error)) { state = TypedCheckoutCoordinatorState.ReadyToPrepare; pending.Command = null; return false; }
+            if (!Dispatch(pending, Work.Commit, out error))
+            { state = readyState; if (readyState == TypedCheckoutCoordinatorState.ReadyToPrepare) pending.Command = null; return false; }
             pending.Baseline = null;
+            return true;
+        }
+
+        internal bool TryAssemble(CheckoutReceiptIntentBody accepted, ScopedCartPayment payment,
+            IReadOnlyList<string> heldDealerIds, out string error, bool measureWorker = false)
+        {
+            CheckOwner(); error = null;
+            if (pending == null || state != TypedCheckoutCoordinatorState.ReadyToPrepare || pending.Completion != null || pending.Baseline == null)
+            { error = "A validated checkout baseline must be ready before assembly."; return false; }
+            if (accepted == null || payment == null || heldDealerIds == null)
+            { error = "Accepted checkout inputs and held dealer IDs are required."; return false; }
+            if (accepted.QuoteId == null || !StateCommandIdentity.ValidToken(accepted.QuoteId, 192))
+            { error = "Accepted checkout operation ID is invalid."; return false; }
+            var detachedHeldDealerIds = Array.AsReadOnly(heldDealerIds.ToArray());
+            pending.AssemblyOperationId = accepted.QuoteId;
+            state = TypedCheckoutCoordinatorState.AssemblyInFlight;
+            if (!Dispatch(pending, Work.Assemble, out error, accepted, payment, detachedHeldDealerIds, measureWorker))
+            { state = TypedCheckoutCoordinatorState.ReadyToPrepare; pending.AssemblyOperationId = null; return false; }
             return true;
         }
 
         internal bool TryCancelPreparation(string reason, out string error)
         {
             CheckOwner(); error = null;
-            if (pending == null || (state != TypedCheckoutCoordinatorState.BaselineInFlight && state != TypedCheckoutCoordinatorState.ReadyToPrepare))
+            if (pending == null || (state != TypedCheckoutCoordinatorState.BaselineInFlight && state != TypedCheckoutCoordinatorState.ReadyToPrepare &&
+                state != TypedCheckoutCoordinatorState.AssemblyInFlight && state != TypedCheckoutCoordinatorState.ReadyToApplyPatch))
             { error = "Checkout preparation can no longer be cancelled after a write may have started."; return false; }
-            if (state == TypedCheckoutCoordinatorState.BaselineInFlight)
+            if (state == TypedCheckoutCoordinatorState.BaselineInFlight || state == TypedCheckoutCoordinatorState.AssemblyInFlight)
             {
                 pending.CancelRequested = true; pending.CancelReason = reason;
                 return true;
@@ -166,18 +219,20 @@ namespace DragLab.Infrastructure
             Release(); return true;
         }
 
-        enum Work { Baseline, Commit, Reconcile }
-        bool Dispatch(Pending target, Work work, out string error)
+        enum Work { Baseline, Assemble, Commit, Reconcile }
+        bool Dispatch(Pending target, Work work, out string error, CheckoutReceiptIntentBody accepted = null,
+            ScopedCartPayment payment = null, IReadOnlyList<string> heldDealerIds = null, bool measureWorker = false)
         {
             error = null; var completion = new Completion(); target.Completion = completion;
             // Capture immutable persistence values and the executor only. The callback never closes over coordinator/owner/profile state.
             var workerExecutor = executor; var binding = target.Binding; var receipt = target.Receipt;
-            var request = target.Request; var command = target.Command;
+            var request = target.Request; var command = target.Command; var baselineSnapshot = target.Baseline;
+            var operationId = target.AssemblyOperationId;
             int dispatchThreadId = ownerThreadId;
             dispatching = true;
             try
             {
-                bool accepted = queue(_ =>
+                bool queueAccepted = queue(_ =>
                 {
                     if (Thread.CurrentThread.ManagedThreadId == dispatchThreadId)
                     {
@@ -192,22 +247,36 @@ namespace DragLab.Infrastructure
                     }
                     if (Interlocked.CompareExchange(ref completion.DispatchGate, 1, 0) != 0) return;
                     CheckoutDurableBaseline baseline = null;
+                    TypedCheckoutWriteCommand assembled = null;
                     TypedCheckoutWriteOutcome result = null;
                     string failure = null;
+                    double assemblyMilliseconds = 0;
                     try
                     {
                         switch (work)
                         {
                             case Work.Baseline: baseline = workerExecutor.ReadBaseline(binding, receipt, request); break;
+                            case Work.Assemble:
+                            {
+                                long start = measureWorker ? Stopwatch.GetTimestamp() : 0;
+                                try { assembled = CheckoutCommandAssembly.Prepare(accepted, operationId, payment, baselineSnapshot, heldDealerIds); }
+                                finally
+                                {
+                                    if (measureWorker)
+                                        assemblyMilliseconds = (Stopwatch.GetTimestamp() - start) * (1000.0 / Stopwatch.Frequency);
+                                }
+                                break;
+                            }
                             case Work.Commit: result = ValidateOutcome(command, workerExecutor.Commit(binding, command), false); break;
                             default: result = ValidateOutcome(command, workerExecutor.Reconcile(binding, command), true); break;
                         }
                     }
                     catch (Exception ex) { failure = ex.Message; }
+                    completion.Command = assembled; completion.AssemblyMilliseconds = assemblyMilliseconds;
                     completion.Publish(baseline, result, failure);
                 });
                 if (Volatile.Read(ref completion.DispatchGate) == 2 ||
-                    (!accepted && Interlocked.CompareExchange(ref completion.DispatchGate, 2, 0) != 1))
+                    (!queueAccepted && Interlocked.CompareExchange(ref completion.DispatchGate, 2, 0) != 1))
                 { target.Completion = null; error = "The checkout worker could not be scheduled."; return false; }
                 return true;
             }

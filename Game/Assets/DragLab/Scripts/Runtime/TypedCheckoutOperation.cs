@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
 using DragLab.Infrastructure;
@@ -16,8 +17,8 @@ namespace DragLab.Runtime
         ProfileStore.TypedOwnerLease lease;
         TypedCheckoutQuote quote;
         ScopedCartPayment payment;
+        IReadOnlyList<string> heldDealerIds;
         bool preparing;
-        bool canceledAfterBaseline;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         int checkoutWorkOperation;
 #endif
@@ -73,12 +74,10 @@ namespace DragLab.Runtime
             if (lease != null && !coordinator.HasPending) Clear();
         }
 
-        internal bool TryPrepareAndCommit(out string error) => TryPrepareAndCommit(null, out error);
-
-        internal bool TryPrepareAndCommit(PreparePublication preparePublication, out string error)
+        internal bool TryStartAssembly(out string error)
         {
             if (State != TypedCheckoutCoordinatorState.ReadyToPrepare || preparing || lease == null)
-            { error = "Checkout is waiting for an authenticated baseline and publication preparation."; return false; }
+            { error = "Checkout assembly needs an authenticated baseline."; return false; }
 
             preparing = true;
             try
@@ -86,8 +85,6 @@ namespace DragLab.Runtime
                 if (!ProfileStore.TryGetRetainedCommandOwner(lease, out _, out _))
                     throw new InvalidOperationException("The selected checkout owner changed before preparation.");
                 var baseline = coordinator.PendingBaseline;
-                IReadOnlyList<string> heldDealerIds;
-                TypedCheckoutWriteCommand command;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
                 using (var scope = FramePacingProbe.MeasureCheckoutWork(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.HeldDealerPresence))
                 {
@@ -96,13 +93,32 @@ namespace DragLab.Runtime
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
                     scope?.Complete();
                 }
-                using (var scope = FramePacingProbe.MeasureCheckoutWork(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.Assemble))
-                {
+                if (coordinator.TryAssemble(quote.Terms, payment, heldDealerIds, out error, FramePacingProbe.CheckoutWorkEnabled)) return true;
+#else
+                if (coordinator.TryAssemble(quote.Terms, payment, heldDealerIds, out error)) return true;
 #endif
-                    command = CheckoutCommandAssembly.Prepare(quote.Terms, quote.Terms.QuoteId, payment, baseline, heldDealerIds);
+            }
+            catch (Exception ex) { error = ex.Message; }
+            finally { preparing = false; }
+
+            TryCancelPreparation(error, out _);
+            return false;
+        }
+
+        internal bool TryPrepareAndCommit(out string error) => TryPrepareAndCommit(null, out error);
+
+        internal bool TryPrepareAndCommit(PreparePublication preparePublication, out string error)
+        {
+            if (State != TypedCheckoutCoordinatorState.ReadyToApplyPatch || preparing || lease == null)
+            { error = "Checkout is waiting for the assembled command."; return false; }
+
+            preparing = true;
+            try
+            {
+                var baseline = coordinator.PendingBaseline;
+                var command = coordinator.PendingCommand;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
-                    scope?.Complete();
-                }
+                FramePacingProbe.RecordCheckoutWorkerAssembly(checkoutWorkOperation, coordinator.PendingAssemblyMilliseconds);
 #endif
                 preparePublication?.Invoke(payment, baseline, command);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
@@ -110,6 +126,8 @@ namespace DragLab.Runtime
                 {
 #endif
                     quote.VerifyOwnerForAssembly(lease);
+                    if (!heldDealerIds.SequenceEqual(CheckoutCommandAssembly.CaptureHeldDealerPresence(lease.Profile, baseline), StringComparer.Ordinal))
+                        throw new InvalidOperationException("The dealer reservation changed during checkout preparation.");
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
                     scope?.Complete();
                 }
@@ -130,6 +148,7 @@ namespace DragLab.Runtime
 #endif
                         quote = null;
                         payment = null;
+                        heldDealerIds = null;
                         return true;
                     }
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
@@ -145,13 +164,12 @@ namespace DragLab.Runtime
 
         internal bool TryCancelPreparation(string reason, out string error)
         {
-            var before = State;
             if (preparing || lease == null)
             { error = "Checkout preparation is not available to cancel."; return false; }
             if (!coordinator.TryCancelPreparation(reason, out error)) return false;
-            canceledAfterBaseline = before == TypedCheckoutCoordinatorState.ReadyToPrepare;
             quote = null;
             payment = null;
+            heldDealerIds = null;
             return true;
         }
 
@@ -234,7 +252,7 @@ namespace DragLab.Runtime
             { error = "Only a checkout with a definite failure or cancellation may be dismissed."; return false; }
             var result = Outcome;
             var command = Command;
-            bool unchanged = canceledAfterBaseline || command != null && result?.OwnerUnchanged == true &&
+            bool unchanged = coordinator.PendingBaseline != null || command != null && result?.OwnerUnchanged == true &&
                 (result.Status == TypedCheckoutCommitStatus.Rejected || result.Status == TypedCheckoutCommitStatus.NotCommitted) &&
                 result.DurableCommit == command.Result.CommitBefore;
             if (!coordinator.Acknowledge(false, out error)) return false;
@@ -255,7 +273,7 @@ namespace DragLab.Runtime
             lease = null;
             quote = null;
             payment = null;
-            canceledAfterBaseline = false;
+            heldDealerIds = null;
         }
     }
 }

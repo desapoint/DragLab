@@ -50,7 +50,7 @@ namespace DragLab.Infrastructure
                 .Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.Ordinal);
             if (held.Count == 0) return Array.Empty<string>();
             return Array.AsReadOnly(owner.inventory.dealer.Where(stock => stock != null && held.Contains(stock.Id))
-                .Select(stock => stock.Id).ToArray());
+                .Select(stock => stock.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray());
         }
 
         static CheckoutReceiptLineOutcome[] CaptureLines(ScopedCartPayment payment, CheckoutReceiptIntentBody accepted)

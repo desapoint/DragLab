@@ -102,6 +102,9 @@ namespace DragLab.Runtime
                 switch (nativeCheckout.State)
                 {
                     case TypedCheckoutCoordinatorState.ReadyToPrepare:
+                        nativeCheckout.TryStartAssembly(out _);
+                        break;
+                    case TypedCheckoutCoordinatorState.ReadyToApplyPatch:
                         using (CheckoutPrepareMarker.Auto()) nativeCheckout.TryPrepareAndCommit(out _);
                         break;
                     case TypedCheckoutCoordinatorState.Terminal:

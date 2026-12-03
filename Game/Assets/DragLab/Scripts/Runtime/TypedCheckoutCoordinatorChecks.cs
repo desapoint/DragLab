@@ -24,12 +24,13 @@ namespace DragLab.Runtime
         sealed class FakeExecutor : ITypedCheckoutExecutor
         {
             internal CheckoutDurableBaseline Baseline;
+            internal string ReadFailure;
             internal Func<TypedSaveSlotBinding, TypedCheckoutWriteCommand, TypedCheckoutWriteOutcome> CommitAction;
             internal Func<TypedSaveSlotBinding, TypedCheckoutWriteCommand, TypedCheckoutWriteOutcome> ReconcileAction;
             internal int Reads, Commits, Reconciles;
             internal TypedCheckoutWriteCommand LastCommit, LastReconcile;
             public CheckoutDurableBaseline ReadBaseline(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt expected, CheckoutBaselineRequest request)
-            { Interlocked.Increment(ref Reads); return Baseline; }
+            { Interlocked.Increment(ref Reads); if (ReadFailure != null) throw new IOException(ReadFailure); return Baseline; }
             public TypedCheckoutWriteOutcome Commit(TypedSaveSlotBinding binding, TypedCheckoutWriteCommand command)
             { Interlocked.Increment(ref Commits); LastCommit = command; return CommitAction == null ? null : CommitAction(binding, command); }
             public TypedCheckoutWriteOutcome Reconcile(TypedSaveSlotBinding binding, TypedCheckoutWriteCommand command)
@@ -139,6 +140,8 @@ namespace DragLab.Runtime
             inline = Begin(inlineExecutor, inlineQueue);
             inlineQueue.Inline = true;
             Check(!inline.TryCommit(Command(), out _) && inline.PendingState == TypedCheckoutCoordinatorState.ReadyToPrepare,
+                "the ordinary commit entry point requires detached assembly even in the Editor");
+            Check(!inline.TryCommitBaselineForChecks(Command(), out _) && inline.PendingState == TypedCheckoutCoordinatorState.ReadyToPrepare,
                 "an inline write fails before dispatch and leaves a cancellable preparation");
             inlineQueue.Run();
             inline.Poll();
@@ -148,7 +151,7 @@ namespace DragLab.Runtime
             var delayedQueue = new QueueHarness();
             var delayedExecutor = new FakeExecutor();
             var delayed = Begin(delayedExecutor, delayedQueue);
-            Check(delayed.TryCommit(Command(), out _), "scheduler reports acceptance before delivery of the write callback");
+            Check(delayed.TryCommitBaselineForChecks(Command(), out _), "scheduler reports acceptance before delivery of the write callback");
             delayedQueue.Callbacks.Last()(null);
             delayedQueue.Run();
             delayed.Poll();
@@ -170,18 +173,56 @@ namespace DragLab.Runtime
                 "terminal cancellation releases only after callback drain");
         }
 
+        static void WorkerReadFailureAndAuthentication()
+        {
+            var queue = new QueueHarness();
+            var failedExecutor = new FakeExecutor { ReadFailure = "injected baseline worker failure" };
+            var failed = new TypedCheckoutCoordinator(failedExecutor, queue.Queue);
+            Check(failed.TryBegin(Binding, Receipt, Request, out _) && failed.PendingState == TypedCheckoutCoordinatorState.BaselineInFlight,
+                "baseline worker failure fixture is accepted asynchronously");
+            queue.Run();
+            Check(failed.PendingState == TypedCheckoutCoordinatorState.BaselineInFlight,
+                "worker completion is not observed before owner-thread polling");
+            failed.Poll();
+            Check(failed.PendingState == TypedCheckoutCoordinatorState.Terminal &&
+                failed.PendingOutcome.Status == TypedCheckoutCommitStatus.Rejected && failedExecutor.Reads == 1,
+                "baseline worker failure becomes a terminal no-write result after polling");
+            Check(failed.Acknowledge(false, out _) && failed.PendingState == TypedCheckoutCoordinatorState.Idle,
+                "failed baseline releases only after terminal acknowledgement");
+
+            var mismatchedExecutor = new FakeExecutor
+            {
+                Baseline = Baseline(receipt: new SqliteStateOwnerReceipt(13, 7, 4, 2, "physics-v1"))
+            };
+            var mismatched = new TypedCheckoutCoordinator(mismatchedExecutor, queue.Queue);
+            Check(mismatched.TryBegin(Binding, Receipt, Request, out _), "unauthenticated baseline fixture is queued");
+            queue.Run();
+            Check(mismatched.PendingState == TypedCheckoutCoordinatorState.BaselineInFlight,
+                "baseline authentication is deferred until owner-thread polling");
+            mismatched.Poll();
+            Check(mismatched.PendingState == TypedCheckoutCoordinatorState.Terminal &&
+                mismatched.PendingOutcome.Status == TypedCheckoutCommitStatus.Rejected && mismatchedExecutor.Reads == 1,
+                "baseline with a mismatched owner receipt is rejected before assembly or commit");
+            Check(mismatched.Acknowledge(false, out _) && mismatched.TryBegin(Binding, Receipt, Request, out _),
+                "authenticated-baseline rejection releases the slot for a fresh retry");
+            queue.Run(); mismatched.Poll();
+            Check(mismatched.PendingState == TypedCheckoutCoordinatorState.Terminal,
+                "retry still requires a baseline matching the original owner receipt");
+            Check(mismatched.Acknowledge(false, out _), "retried authentication failure is explicitly acknowledged");
+        }
+
         static void UnknownCommitAndReconcile()
         {
             var queue = new QueueHarness(); var executor = new FakeExecutor
             { Baseline = Baseline(), CommitAction = (_, __) => throw new IOException("commit worker threw") };
             var c = Begin(executor, queue); var command = Command();
-            Check(c.TryCommit(command, out _), "valid command queued once");
+            Check(c.TryCommitBaselineForChecks(command, out _), "valid command queued once");
             queue.Run(); c.Poll();
             Check(c.PendingState == TypedCheckoutCoordinatorState.OutcomeUnknown && ReferenceEquals(c.PendingCommand, command),
                 "thrown commit becomes unknown and retains exact command");
             Check(!c.Acknowledge(true, out _) && !c.TryCancelPreparation("cancel", out _),
                 "unknown outcome cannot be acknowledged or cancelled");
-            Check(!c.TryCommit(command, out _), "unknown command cannot be retried as a fresh write");
+            Check(!c.TryCommitBaselineForChecks(command, out _), "unknown command cannot be retried as a fresh write");
             Check(c.TryReconcile(out _), "unknown command admits reconciliation");
             Check(executor.LastReconcile == null && executor.Reconciles == 0, "reconcile dispatch remains asynchronous");
             executor.ReconcileAction = (_, _) => new TypedCheckoutWriteOutcome(TypedCheckoutCommitStatus.Rejected, null, "cannot verify save");
@@ -213,7 +254,7 @@ namespace DragLab.Runtime
             {
                 var queue = new QueueHarness(); var executor = new FakeExecutor { Baseline = Baseline(), CommitAction = (_, __) => reply };
                 var c = Begin(executor, queue); var command = Command();
-                Check(c.TryCommit(command, out _), "malformed reply command queued"); queue.Run(); c.Poll();
+                Check(c.TryCommitBaselineForChecks(command, out _), "malformed reply command queued"); queue.Run(); c.Poll();
                 Check(c.PendingState == TypedCheckoutCoordinatorState.OutcomeUnknown && ReferenceEquals(c.PendingCommand, command),
                     "null or malformed commit reply remains unknown with command retained");
             }
@@ -225,7 +266,7 @@ namespace DragLab.Runtime
             var executor = new FakeExecutor();
             var c = Begin(executor, queue);
             var command = Command();
-            Check(c.TryCommit(command, out _), "command awaiting durable replay is queued");
+            Check(c.TryCommitBaselineForChecks(command, out _), "command awaiting durable replay is queued");
             queue.Run(); c.Poll();
             Check(c.TryReconcile(out _), "missing commit response can request a receipt read");
             var replay = CheckoutReceiptResultCodec.Decode(CheckoutReceiptResultCodec.Encode(command.Result));
@@ -256,6 +297,7 @@ namespace DragLab.Runtime
             {
                 Scheduling();
                 CancellationDrains();
+                WorkerReadFailureAndAuthentication();
                 UnknownCommitAndReconcile();
                 UnknownMalformedReplies();
                 DurableReplay();
