@@ -57,6 +57,21 @@ namespace DragLab.Infrastructure
             return ReadScopedRow(db, table, new object[] { key });
         }
 
+        internal static TypedStateRecord[] ReadScopedGroup(SqliteNative db, string name,
+            params (string Column, object Value)[] scope)
+        {
+            var table = ScopedTable(name);
+            if (!db.IsInTransaction || scope.Length == 0 || scope.Any(key => !table.Columns.Contains(key.Column)))
+                throw new InvalidOperationException("Checkout groups require scoped keys and a caller-owned transaction.");
+            string columns = string.Join(",", table.Columns);
+            string where = string.Join(" AND ", scope.Select(key => key.Column + "=?"));
+            string order = string.Join(",", table.Key.Select(key => table.Columns[key]));
+            return db.QueryValues("SELECT " + columns + " FROM " + table.Name + " WHERE " + where + " ORDER BY " + order,
+                    table.Name == TypedActiveTuneRecord.Table ? TypedActiveTuneRecord.MaximumPayloadBytes : 0,
+                    scope.Select(key => key.Value).ToArray())
+                .Select(row => MaterializeScoped(table, row)).ToArray();
+        }
+
         static TypedStateRecord ReadScopedRow(SqliteNative db, Table table, object[] keyValues)
         {
             string sql = "SELECT " + string.Join(",", table.Columns) + " FROM " + table.Name + " WHERE " +

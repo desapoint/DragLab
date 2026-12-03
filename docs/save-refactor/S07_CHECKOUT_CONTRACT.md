@@ -31,6 +31,12 @@ Independent high source review on 2026-12-01 approved this draft for the local c
 
 Use the scoped effect ordinals to resolve stable identities against the authenticated save. Consumption from a past-generation hold does not decrement today's stock. A supported hold without a current shelf product still supplies its held units but has no stock debit. Validate each current stock debit using the exact equivalent alias selected on the owner and separate the live hold used during calculation from the durable rows verified before the SQLite write.
 
+### Durable input and physical delta preparation
+
+`CheckoutBaselineRequest` detaches the affected identity and stock keys from the payable effects. The read worker authenticates the selected save binding and version fences in one read-only SQLite transaction. It returns the requested physical roots and their members, the affected owner records, stock and aliases, and the saved hold with any listings named by it. The saved hold is available independently when the in-memory cart has been edited. New collection positions start above the corresponding durable allocation tail. Keep an affected root's existing position when the operation retains it in that collection.
+
+`CheckoutPaidAssetValues` prepares the exact typed hardware, condition, member, loose inventory and dealer changes from the payable effects and these before images. It also prepares the `components` lookup for owned parts. Raw hardware fields retain their saved semantics, including an empty owner ID in inventory. The relational component projection encodes that same inventory relationship as SQL `NULL`. The command preparation step still has to combine these asset changes with the affected owner, supply, hold and receipt rows and pass the resulting request to the atomic writer.
+
 ## Required durable effects and current storage
 
 The installed owner and slot tables are relational projections. Comparing them alone would miss the physical values, inventory order and future restore behavior. A read-only probe of the final S06 `1cars-0spares/fixture/save-slot-1.sqlite3` verified schema 3 and found 39 legacy part payloads, 49 new-market chunks, eight dealer chunks, and one held cart line and supply record. Both the projected rows and the restored model must match after checkout.
