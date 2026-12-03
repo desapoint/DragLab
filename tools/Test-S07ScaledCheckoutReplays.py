@@ -219,12 +219,14 @@ def measure_checkout_work(path, cold, warm=None):
     return [" ".join(group) for group in timings]
 
 
-def run_player(fixture, workload, log, timeout, attribution, warm):
+def run_player(fixture, workload, log, timeout, attribution, warm, *, parts_attribution=False):
     args = [str(PLAYER), "-force-d3d11", "-screen-fullscreen", "0", "-screen-width", "1280", "-screen-height", "720",
             "-logFile", str(log), "--draglab-verify", str(fixture), "--draglab-verify-current-save", str(fixture),
             "--draglab-native-menu-verify", "--draglab-frame-probe", ENTRY, workload]
     if attribution:
         args.append("--draglab-checkout-work-probe")
+    if parts_attribution:
+        args.append("--draglab-parts-work-probe")
     if warm:
         args.append(WARM)
     # Retain the process handle, so even timeout cleanup only stops our test player.
@@ -246,6 +248,7 @@ def main():
     parser.add_argument("--workload", action="append", choices=WORKLOADS)
     parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument("--attribution", action="store_true", help="Record nested checkout work alongside frame times")
+    parser.add_argument("--parts-attribution", action="store_true", help="Record nested Parts refresh work alongside frame times")
     parser.add_argument("--warm", action="store_true", help="Replay a second checkout in the same player after explicit fixture setup")
     args = parser.parse_args()
     workloads = args.workload or WORKLOADS
@@ -283,7 +286,10 @@ def main():
         try:
             copy_seed(archive, workload, manifest[workload], fixture)
             record(f"START {workload}")
-            run_player(fixture, workload, case / "player.log", args.timeout, args.attribution, args.warm)
+            run_player(fixture, workload, case / "player.log", args.timeout, args.attribution, args.warm,
+                       parts_attribution=args.parts_attribution)
+            if args.parts_attribution and not (fixture / "parts-frame-work.csv").is_file():
+                raise ValueError("The Parts work probe did not record its samples")
             rows = load_frames(fixture / "frame-pacing.csv")
             all_report, _ = inspect(rows, ("",), LIMIT_MS)
             (case / "all-frames.md").write_text(all_report, encoding="utf-8")
