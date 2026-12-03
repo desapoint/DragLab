@@ -409,7 +409,7 @@ namespace DragLab.Domain.Mechanics
             if(MechanicalCatalog.EngineSlot(definition.category)&&string.IsNullOrEmpty(car.EngineAssemblyId))
                 throw new InvalidOperationException("Attach an engine before installing its parts.");
             string slot=definition.category.ToString();var old=car.Bindings.FirstOrDefault(binding=>binding.slot==slot);PartInstance displaced=null;
-            if(old!=null){displaced=RemoveCarPart(state,car,slot);}
+            if(old!=null){displaced=RemoveCarPart(state,car,slot);CartApplyWorkingSet.RecordPayableDisplacement(state,displaced.instanceId);}
             item.location=MechanicalCatalog.EngineSlot(definition.category)?PartLocation.Assembly:PartLocation.Vehicle;
             item.ownerId=item.location==PartLocation.Assembly?car.EngineAssemblyId:car.Id;item.slot=slot;
             car.Bindings.Add(new SlotBinding{slot=slot,partInstanceId=item.instanceId});state.MarkChanged(item);ProjectRanks(state,catalog,car);return displaced;
@@ -444,7 +444,7 @@ namespace DragLab.Domain.Mechanics
                 candidateGuarded=true;
             }
             PartInstance displaced=null;var old=current.Bindings.FirstOrDefault(binding=>binding.slot==definition.category.ToString());
-            if(old!=null){RemoveEnginePart(state,current.Id,definition.category);displaced=state is CartApplyWorkingSet candidate?candidate.FindPart(candidate.IdentityFromOwnedField(old.partInstanceId)):state.FindPart(old.partInstanceId);}
+            if(old!=null){RemoveEnginePart(state,current.Id,definition.category);displaced=state is CartApplyWorkingSet candidate?candidate.FindPart(candidate.IdentityFromOwnedField(old.partInstanceId)):state.FindPart(old.partInstanceId);CartApplyWorkingSet.RecordPayableDisplacement(state,displaced.instanceId);}
             item.location=PartLocation.Assembly;item.ownerId=current.Id;item.slot=definition.category.ToString();
             state.MarkEngineChanged(current);current.Bindings.Add(new SlotBinding{slot=item.slot,partInstanceId=item.instanceId});state.MarkChanged(item);
             if(spec==null)spec=catalog.Resolve(current.VehicleDefinitionId,state.EngineDefinitions(current),current.Tune).spec;

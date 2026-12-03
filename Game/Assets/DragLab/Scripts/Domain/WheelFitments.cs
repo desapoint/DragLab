@@ -49,6 +49,7 @@ namespace DragLab.Domain.Mechanics
             int corner=int.Parse(position.Substring(6));
             var old=pack.condition.elements[corner];string oldDefinition=DefinitionId(pack,corner);
             state.AppendUnit(new LooseEngineElement{definitionId=oldDefinition,unitPrice=InventoryPricing.NewUnit(state.Catalog.FindDefinition(oldDefinition),4),element=old.Copy()});
+            CartApplyWorkingSet.RecordPayableDisplacement(state, old.id);
             pack=state.EditPart(pack);
             var next=unit.element.Copy();next.role="wheel";next.definitionId=unit.definitionId;next.cylinder=corner;next.valve=-1;pack.condition.elements[corner]=next;
             state.RemoveUnit(unit);

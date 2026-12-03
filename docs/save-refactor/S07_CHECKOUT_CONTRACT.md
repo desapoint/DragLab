@@ -35,7 +35,15 @@ Use the scoped effect ordinals to resolve stable identities against the authenti
 
 `CheckoutBaselineRequest` detaches the affected identity and stock keys from the payable effects. The read worker authenticates the selected save binding and version fences in one read-only SQLite transaction. It returns the requested physical roots and their members, the affected owner records, stock and aliases, and the saved hold with any listings named by it. The saved hold is available independently when the in-memory cart has been edited. New collection positions start above the corresponding durable allocation tail. Keep an affected root's existing position when the operation retains it in that collection.
 
-`CheckoutPaidAssetValues` prepares the exact typed hardware, condition, member, loose inventory and dealer changes from the payable effects and these before images. It also prepares the `components` lookup for owned parts. Raw hardware fields retain their saved semantics, including an empty owner ID in inventory. The relational component projection encodes that same inventory relationship as SQL `NULL`. The command preparation step still has to combine these asset changes with the affected owner, supply, hold and receipt rows and pass the resulting request to the atomic writer.
+`CheckoutPaidAssetValues` prepares the exact typed hardware, condition, member, loose inventory and dealer changes from the payable effects and these before images. It also prepares the `components` lookup for owned parts. Raw hardware fields retain their saved semantics, including an empty owner ID in inventory. The relational component projection encodes that same inventory relationship as SQL `NULL`.
+
+### Assembling the accepted command
+
+`CheckoutCommandAssembly` binds the exact accepted rows and time window to the captured payable result and authenticated save version. It combines changed hardware with owner bindings, engine placement, tuning and fluid authority. Whole-engine moves preserve component identities and conditions while changing the owning bindings. The receipt includes exact ordered acquisition, disposition and displacement identities without adding inventory-only displacements to the legacy economy receipt.
+
+Each accepted product row has one stock allocation, including a row requesting multiple units or sets. The owner captures the exact shelf and a durable alias for an equivalent product when the requested ID is absent from that shelf. A resolved shelf with no available units still provides the express delivery rate and is verified in the write transaction. The write debits only local units and current-generation held units supplied by that shelf.
+
+The scoped payment owns the hold used to calculate payment. Command assembly compares it with the separately authenticated durable hold. A matching live hold is released. A different live hold already present before checkout is included in the same committed state, including any valid edits made since the last save. Any subsequently cleared visible draft is handled by the owner publication step. When an earlier live edit has released a stale used listing, the writer deletes just the saved listing and its physical rows. Live quote admission and publication are subsequent checkpoints.
 
 ## Required durable effects and current storage
 

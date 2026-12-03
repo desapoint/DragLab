@@ -191,6 +191,7 @@ namespace DragLab.Domain.Mechanics
             string oldDefinition=TireFitments.DefinitionId(pack,index);
             string oldId=string.IsNullOrEmpty(old.id)?state.Identities.Allocate("tire",rowIndex,quantityOrdinal,"displaced/tire/"+index).DomainFieldValue:old.id;
             state.AppendUnit(new LooseEngineElement{definitionId=oldDefinition,unitPrice=InventoryPricing.NewUnit(state.Catalog.FindDefinition(oldDefinition),4),element=new EngineElement{id=oldId,role="tire",cylinder=-1,valve=-1,health=old.failed?0:Math.Min(old.health,(float)Math.Max(0,1-old.consumedLife))},tireUnit=true,tire=old.Copy()});
+            CartApplyWorkingSet.RecordPayableDisplacement(state, oldId);
             var next=unit.tire.Copy();next.id=state.OwnedFieldValue(unitIdentity);next.definitionId=unit.definitionId;next.lastContactWorkJ=0;pack.condition.elements[index]=next;
             state.RemoveUnit(unit);
             TireDynamics.SyncSummary(pack.condition);

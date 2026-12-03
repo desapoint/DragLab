@@ -65,6 +65,7 @@ namespace DragLab.Domain.Mechanics
             state.RemoveUnit(unit);
             int index=Array.IndexOf(part.condition.elements,old);
             state.AppendUnit(new LooseEngineElement{definitionId=part.definitionId,unitPrice=Price(definition,part.condition),element=old.Copy()});
+            CartApplyWorkingSet.RecordPayableDisplacement(state, old.id);
             part=state.EditPart(part);
             part.condition.elements[index]=replacement;RefreshAggregate(part.condition);part.condition.serviceCount++;part.condition.lastService="Individual "+old.role+" replaced / cylinder "+(old.cylinder+1);
         }

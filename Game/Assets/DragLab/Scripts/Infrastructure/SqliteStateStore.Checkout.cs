@@ -72,6 +72,7 @@ namespace DragLab.Infrastructure
                         Schema4CheckoutTables.ApplyScopedRows(db, command.Rows);
                         ApplyCheckoutIntegrity(db, command.Rows, aggregate);
                         VerifyCheckoutProjections(db, command.Rows);
+                        VerifyCheckoutHoldState(db);
                         VerifyCheckoutAssets(db, command);
                         var nextEconomy = new SqliteEconomyState(command.Result.CashAfter, command.Result.LedgerAfter,
                             command.Intent.AcceptedTick).AsStateRecord();
@@ -132,9 +133,10 @@ namespace DragLab.Infrastructure
         static void VerifyCheckoutCommerce(SqliteNative db, TypedCheckoutWriteCommand command)
         {
             bool hasHold = db.Scalar("SELECT 1 FROM parts_cart_hold WHERE singleton=1") != null;
-            bool removes = command.Rows.Any(delta => delta.Key.TableName == "parts_cart_hold" && delta.After == null);
-            var disposition = hasHold ? removes ? CheckoutReceiptHoldDisposition.Released : CheckoutReceiptHoldDisposition.Retained
-                : CheckoutReceiptHoldDisposition.None;
+            var header = command.Rows.SingleOrDefault(delta => delta.Key.TableName == TypedCartHoldRecords.HeaderTable);
+            bool keepsHold = header == null ? hasHold : header.After != null;
+            var disposition = keepsHold ? CheckoutReceiptHoldDisposition.Retained :
+                hasHold ? CheckoutReceiptHoldDisposition.Released : CheckoutReceiptHoldDisposition.None;
             if (disposition != command.Result.HoldDisposition)
                 throw new InvalidDataException("Checkout disposition disagrees with the durable reservation.");
             var expectedDebits = new Dictionary<(long Generation, long Order), long>();
@@ -157,9 +159,6 @@ namespace DragLab.Infrastructure
             foreach (var delta in command.Rows)
             {
                 if (CheckoutRowsEqual(delta.Before, delta.After)) continue;
-                if (CheckoutHoldTables.Contains(delta.Key.TableName, StringComparer.Ordinal) &&
-                    (disposition != CheckoutReceiptHoldDisposition.Released || delta.After != null))
-                    throw new InvalidDataException("Checkout can only remove the complete durable reservation.");
                 if (delta.Key.TableName == "owners" || delta.Key.TableName == "parts_commerce_epoch" || delta.Key.TableName == "new_part_aliases")
                     throw new InvalidDataException("Checkout cannot change owner roots, market epochs or stock aliases.");
                 if (delta.Key.TableName == "new_part_stock")
@@ -176,6 +175,23 @@ namespace DragLab.Infrastructure
             }
             if (expectedDebits.Count != 0)
                 throw new InvalidDataException("Checkout stock debit disagrees with its supply receipt.");
+        }
+
+        static void VerifyCheckoutHoldState(SqliteNative db)
+        {
+            var holdRows = CheckoutHoldTables.SelectMany(table => Schema4CheckoutTables.ReadScopedGroup(db, table, ("singleton", 1L))).ToArray();
+            if (holdRows.Length == 0) return;
+            var epoch = Schema4CheckoutTables.ReadScopedGroup(db, "parts_commerce_epoch", ("singleton", 1L)).Single();
+            VerifyCheckoutRow(db, epoch, epoch, true);
+            var generation = checked((int)epoch.ReadInt64("market_generation"));
+            var completedRuns = checked((int)epoch.ReadInt64("completed_runs"));
+            var hold = TypedCartHoldRecords.Restore(holdRows, generation, completedRuns);
+            foreach (var row in holdRows) VerifyCheckoutRow(db, row, row, true);
+            if (completedRuns <= hold.expiresRun && db.Scalar("SELECT 1 FROM parts_cart_supply h " +
+                "JOIN new_part_aliases a ON a.market_generation=h.market_generation AND a.definition_id=h.definition_id " +
+                "JOIN new_part_stock s ON s.market_generation=a.market_generation AND s.stock_order=a.stock_order " +
+                "WHERE h.singleton=1 AND h.market_generation=? GROUP BY s.stock_order HAVING SUM(h.units)>s.units LIMIT 1", (long)generation) != null)
+                throw new InvalidDataException("Checkout would leave a reservation beyond its current stock.");
         }
 
         static bool CheckoutRowsEqual(TypedStateRecord before, TypedStateRecord after)

@@ -152,7 +152,7 @@ namespace DragLab.Infrastructure
             return values;
         }
 
-        static void Validate(CheckoutReceiptResultBody value)
+        internal static void Validate(CheckoutReceiptResultBody value)
         {
             if (!StateCommandIdentity.ValidToken(value.CarId, 192) || !StateCommandIdentity.ValidToken(value.ReceiptId, 192))
                 throw Invalid("Checkout result has an invalid target or receipt identity.");

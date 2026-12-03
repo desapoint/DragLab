@@ -9,12 +9,20 @@ namespace DragLab.Domain.Mechanics
     {
         internal readonly int RowIndex, QuantityOrdinal, StockSourceOrdinal;
         internal readonly int LocalUnits, HeldUnits, CurrentGenerationHeldUnits, ExpressUnits, Fee;
+        internal readonly string StockAliasId;
+        internal readonly int SourceShelfUnits, SourceInitialUnits, SourceDeliveryPercent, SourceMarketGeneration;
 
-        internal CartPayableSupplyEffect(CartApplyRowEffect effect, int stockSourceOrdinal, int held, int currentHeld)
+        internal CartPayableSupplyEffect(CartApplyRowEffect effect, int stockSourceOrdinal, int held, int currentHeld,
+            string stockAliasId, NewPartStock source, int sourceMarketGeneration)
         {
             RowIndex = effect.RowIndex;
             QuantityOrdinal = effect.QuantityOrdinal;
             StockSourceOrdinal = stockSourceOrdinal;
+            StockAliasId = stockAliasId;
+            SourceShelfUnits = source?.units ?? 0;
+            SourceInitialUnits = source?.initialUnits ?? 0;
+            SourceDeliveryPercent = source?.deliveryPercent ?? 10;
+            SourceMarketGeneration = sourceMarketGeneration;
             LocalUnits = checked(effect.Quote.LocalUnits - held);
             HeldUnits = held;
             CurrentGenerationHeldUnits = currentHeld;
@@ -27,23 +35,51 @@ namespace DragLab.Domain.Mechanics
     internal sealed class ScopedCartPayment
     {
         readonly string[] finalIds;
+        readonly CartReservationState holdBefore;
         internal readonly OrderedCartApplyResult Changes;
+        internal readonly string CarId;
+        internal readonly CartRowsSnapshot Rows;
+        internal readonly long IssuedTicks, AcceptedTicks, LedgerRevision, StorageCommit;
         internal readonly IReadOnlyList<CartPayableSaleEffect> Sales;
         internal readonly IReadOnlyList<CartPayableSupplyEffect> Supply;
+        internal readonly IReadOnlyList<(int RowIndex, string Id)> Displacements;
         internal readonly bool ReleasesHold;
 
-        ScopedCartPayment(OrderedCartApplyResult changes, CartPayableSaleEffect[] sales, bool releasesHold,
-            string[] finalIds, CartPayableSupplyEffect[] supply)
+        ScopedCartPayment(PlayerProfile owner, string carId, CartRowsSnapshot rows, long issuedTicks, long acceptedTicks,
+            OrderedCartApplyResult changes, CartPayableSaleEffect[] sales, bool releasesHold,
+            string[] finalIds, CartPayableSupplyEffect[] supply, (int RowIndex, string Id)[] displacements)
         {
             Changes = changes;
+            CarId = carId;
+            Rows = rows;
+            IssuedTicks = issuedTicks;
+            AcceptedTicks = acceptedTicks;
+            LedgerRevision = owner.revision;
+            StorageCommit = owner.storageCommit;
             Sales = Array.AsReadOnly(sales);
             Supply = Array.AsReadOnly(supply);
+            Displacements = Array.AsReadOnly(displacements);
             ReleasesHold = releasesHold;
             this.finalIds = finalIds;
+            holdBefore = CopyHold(owner.inventory.cart);
         }
 
         internal string ResolveIdentity(CartApplyIdentityRef identity)
             => identity.IsVirtual ? finalIds[identity.TokenOrdinal] : identity.ExistingId;
+
+        internal CartReservationState CopyHoldBefore() => CopyHold(holdBefore);
+
+        static CartReservationState CopyHold(CartReservationState hold)
+            => hold == null ? null : new CartReservationState
+            {
+                carId = hold.carId, version = hold.version, createdRun = hold.createdRun,
+                expiresRun = hold.expiresRun, generation = hold.generation,
+                lines = hold.lines.Select(line => line.Copy()).ToList(),
+                supply = hold.supply.Select(row => new ReservedPartSupply
+                {
+                    definitionId = row.definitionId, generation = row.generation, units = row.units
+                }).ToList()
+            };
 
         // The caller owns the cart quote and must provide the settled Total for these exact rows.
         // Payable sale expiry, reservations and included assets are validated separately from that Total.
@@ -88,8 +124,9 @@ namespace DragLab.Domain.Mechanics
 
             InitializeNewPartHardware(state);
             var changes = state.CaptureChanges();
-            return new ScopedCartPayment(changes, saleEffects, releasesHold, state.CapturePayableIds(),
-                CaptureSupply(owner, changes.Effects));
+            return new ScopedCartPayment(owner, carId, CartRowsSnapshot.Capture(rows), issuedTicks, acceptedTicks,
+                changes, saleEffects, releasesHold, state.CapturePayableIds(), CaptureSupply(owner, state, changes.Effects),
+                state.CapturePayableDisplacements());
         }
 
         static void InitializeNewPartHardware(CartApplyWorkingSet state)
@@ -121,9 +158,10 @@ namespace DragLab.Domain.Mechanics
             }
         }
 
-        static CartPayableSupplyEffect[] CaptureSupply(PlayerProfile owner, CartApplyRowEffect[] effects)
+        static CartPayableSupplyEffect[] CaptureSupply(PlayerProfile owner, CartApplyWorkingSet workspace, CartApplyRowEffect[] effects)
         {
             var result = new List<CartPayableSupplyEffect>();
+            var sources = new Dictionary<string, (int Ordinal, string Alias)>(StringComparer.Ordinal);
             foreach (var effect in effects)
             {
                 if (effect.Quote == null) continue;
@@ -149,12 +187,39 @@ namespace DragLab.Domain.Mechanics
                 // A supported sparse shelf can consume a hold without a resolved
                 // current stock row. Only report held units that debited that row.
                 if (stockOrdinal < 0) currentHeld = 0;
-                var line = new CartPayableSupplyEffect(effect, stockOrdinal, held, currentHeld);
+                if (!sources.TryGetValue(effect.DefinitionId, out var witness))
+                {
+                    if (!workspace.TryReadPaymentStockSource(effect.DefinitionId, out var shelf))
+                        throw new InvalidOperationException("Checkout cannot witness the current product shelf.");
+                    witness = (shelf.Ordinal, shelf.Ordinal < 0 ? null : FindStockAlias(workspace.Catalog,
+                        owner.inventory.market.parts[shelf.Ordinal], effect.DefinitionId));
+                    sources.Add(effect.DefinitionId, witness);
+                }
+                if (stockOrdinal >= 0 && stockOrdinal != witness.Ordinal)
+                    throw new InvalidOperationException("Checkout stock debit disagrees with its live shelf source.");
+                var line = new CartPayableSupplyEffect(effect, witness.Ordinal, held, currentHeld,
+                    witness.Alias, witness.Ordinal < 0 ? null : owner.inventory.market.parts[witness.Ordinal],
+                    owner.inventory.market.generation);
                 if (line.LocalUnits < 0 || stockDebit != checked(line.LocalUnits + currentHeld))
                     throw new InvalidOperationException("Recorded stock and reservation consumption disagree with the payable line.");
                 result.Add(line);
             }
             return result.ToArray();
+        }
+
+        static string FindStockAlias(ICartCatalogRead catalog, NewPartStock source, string definitionId)
+        {
+            if (source.definitions.Contains(definitionId)) return definitionId;
+            var product = PartProductValue.Capture(catalog.FindDefinition(definitionId));
+            foreach (string id in source.definitions)
+            {
+                var definition = catalog.FindDefinition(id);
+                if (definition == null) continue;
+                if (!product.TryProductEquivalent(PartProductValue.Capture(definition), out bool equivalent))
+                    throw new InvalidOperationException("Unsupported product value in payable stock lookup.");
+                if (equivalent) return id;
+            }
+            throw new InvalidOperationException("Payable stock has no authored alias for the accepted product.");
         }
     }
 }
