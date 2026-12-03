@@ -1,16 +1,19 @@
+using System;
 using UnityEngine.UIElements;
 
 namespace DragLab.Runtime
 {
     internal sealed partial class NativeMenuShell
     {
-        internal void ShowIncompatibleSaveDialog(string status)
+        internal void ShowIncompatibleSaveDialog(string status, Action retry = null)
         {
             root.RemoveFromClassList("hidden");
-            OpenDialog("Save reset required",
-                "This save uses an incompatible component format that cannot be loaded by the updated tire system. " +
-                "A new save is required to continue. The previous files will be archived locally.",
-                new[]
+            bool canReset = retry == null;
+            OpenDialog(canReset ? "Save reset required" : "Save unavailable",
+                canReset
+                    ? "The current save could not be loaded. Starting a new game archives the previous save files."
+                    : "The save directory could not be opened. Retry once it is available.",
+                canReset ? new[]
                 {
                     new DialogAction("Reset and start new game", () =>
                     {
@@ -20,7 +23,7 @@ namespace DragLab.Runtime
                             if(notice != null) notice.text = error;
                         }
                     }, true)
-                },
+                } : new[] { new DialogAction("Retry", retry, true) },
                 populate:content =>
                 {
                     if(!string.IsNullOrEmpty(status))

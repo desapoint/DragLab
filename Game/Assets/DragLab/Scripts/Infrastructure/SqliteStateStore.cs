@@ -804,6 +804,13 @@ namespace DragLab.Infrastructure
         internal static string ExportJson(string path)
         {
             string preferencePath=Path.Combine(Path.GetDirectoryName(path),"driving-settings.json");
+            if(ProfileStore.SelectedUsesSchema4(Primary(path)))
+            {
+                var current=ReadSchema4(path,MechanicsTransactions.Catalog()).LoadedProfile;
+                if(current==null)throw new InvalidDataException("Unable to materialize the current profile for external JSON export.");
+                DrivingPreferences.ApplyLoadedValues(current,preferencePath);
+                return JsonUtility.ToJson(current);
+            }
             var state=ReadState(path,null,result=>
             {
                 if(result.ValidatedMigrationProfile!=null)return result.ValidatedMigrationProfile;

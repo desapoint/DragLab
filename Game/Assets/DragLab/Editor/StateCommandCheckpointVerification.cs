@@ -232,6 +232,22 @@ namespace DragLab.Editor
             Debug.Log("S07 existing typed refill writer regression RESULT PASS");
         }
 
+        public static void RunSelectedSchema4Slot()
+        {
+            if (!Application.isBatchMode || EditorApplication.isPlaying)
+                throw new InvalidOperationException("Use a separate batch Editor outside Play Mode.");
+            var args = Environment.GetCommandLineArgs();
+            int at = Array.IndexOf(args, "--draglab-s07-selected-run");
+            if (at < 0 || at + 1 >= args.Length ||
+                !System.Text.RegularExpressions.Regex.IsMatch(args[at + 1], @"\Adiagnostic-[a-z0-9-]{1,45}\z"))
+                throw new ArgumentException("Provide --draglab-s07-selected-run diagnostic-<name>.");
+            string output = Path.GetFullPath(Path.Combine(Application.dataPath, "../../reports/save-refactor/S07LIVE", args[at + 1]));
+            if (Directory.Exists(output)) throw new IOException("Choose a new selected-slot run directory.");
+            SqlitePluginSetup.Configure();
+            Schema4SelectedSlotChecks.Run(output);
+            Debug.Log("S07 selected schema 4 slot RESULT PASS");
+        }
+
         // Later checkpoints must select their own report root explicitly, so a
         // regression cannot silently replace an earlier checkpoint's evidence.
         public static void RunTypedFluidRefillPilotCheckpoint()

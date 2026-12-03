@@ -102,6 +102,15 @@ namespace DragLab.Runtime
             career = Resources.LoadAll<CareerEventDefinition>("Data/Events");
             if (vehicles.Length == 0) { Debug.LogError("Run DragLab > Prepare First Slice in the editor."); enabled = false; return; }
             Array.Sort(career, (a, b) => a.reputationRequired.CompareTo(b.reputationRequired));
+            if (!ProfileStore.TryAcquireSelectedStorage(out var storageUnavailable))
+            {
+                resetRequired = true;
+                nativeMenu = gameObject.AddComponent<NativeMenuShell>();
+                nativeMenu.Initialize(this);
+                nativeMenu.ShowIncompatibleSaveDialog(storageUnavailable,
+                    () => SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex));
+                return;
+            }
             if (!PreferenceCommit.Recover(out var settingsRecoveryError)) { Debug.LogError(settingsRecoveryError); enabled = false; return; }
             profile = ProfileStore.Load(true);
             if(ProfileStore.ResetRequired)

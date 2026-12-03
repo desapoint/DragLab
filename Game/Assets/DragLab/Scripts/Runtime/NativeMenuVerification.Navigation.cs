@@ -153,7 +153,7 @@ namespace DragLab.Runtime
                 report.Append(File.ReadAllText(beforeReport,System.Text.Encoding.UTF8));checks+=int.Parse(File.ReadAllText(marker,System.Text.Encoding.UTF8));
                 Check(!game.ResetRequired&&!ProfileStore.ResetRequired&&game.Profile.firstPurchasePending&&game.Profile.cars.Count==0,"Explicit reset reloads the scene into the empty starting dealership");
                 Check(game.Profile.driving.wearMode==WearMode.Partial&&game.Profile.driving.shifting==ShiftMode.Sequential,"Startup reset preserves separate driving preferences");
-                foreach(string suffix in new[]{"",".bak",".reset-generation",".reset-intent"}){string original=File.ReadAllText(Path.Combine(folder,"reset-original"+suffix+".bin"),System.Text.Encoding.UTF8);Check(Directory.GetFiles(folder,"save-slot-1.sqlite3"+suffix+".before-reset-*").Any(file=>File.ReadAllText(file,System.Text.Encoding.UTF8)==original),"Startup reset archives original save-family file / "+suffix);}
+                foreach(string suffix in new[]{"",".bak",".reset-generation",".reset-intent"}){string original=File.ReadAllText(Path.Combine(folder,"reset-original"+suffix+".bin"),System.Text.Encoding.UTF8);Check(Directory.GetFiles(folder,ExpectedSaveName+suffix+".before-reset-*").Any(file=>File.ReadAllText(file,System.Text.Encoding.UTF8)==original),"Startup reset archives original save-family file / "+suffix);}
                 Check(ProfileStore.Load().firstPurchasePending&&!ProfileStore.ResetRequired,"Fresh startup database remains loadable after scene reload");
                 yield return Capture("incompatible-save-reset-complete");yield break;
             }

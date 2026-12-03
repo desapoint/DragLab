@@ -28,7 +28,7 @@ namespace DragLab.Infrastructure
         {
             if (migrations == null) throw new InvalidOperationException("Prepare schema 4 save capture on its owner thread.");
             if (!File.Exists(path)) throw new FileNotFoundException("Schema 4 save database is missing.", path);
-            return new SqliteNative(path);
+            return new SqliteNative(path, create: false);
         }
 
         static void CreateSchema4RecoveryCopy(string path, SqliteNative source)

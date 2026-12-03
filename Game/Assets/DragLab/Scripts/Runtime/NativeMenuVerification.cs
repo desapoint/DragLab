@@ -19,6 +19,8 @@ namespace DragLab.Runtime
         float started;
         float timeoutSeconds=360;
         readonly StringBuilder report = new StringBuilder("Native navigation / Settings shell verification\n");
+        static string ExpectedSaveName => Array.IndexOf(Environment.GetCommandLineArgs(), "--draglab-verify-current-save") >= 0
+            ? "save-slot-1.v4.sqlite3" : "save-slot-1.sqlite3";
         internal static void AttachIfRequested(PrototypeGame game, NativeMenuShell shell)
         {
             var args = Environment.GetCommandLineArgs();
@@ -94,7 +96,7 @@ namespace DragLab.Runtime
             yield return new WaitForSecondsRealtime(.5f);
             using (var input = new WindowsKeyboardProbe())
             {
-                Check(ProfileStore.FilePath == Path.Combine(folder, "save-slot-1.sqlite3"), "Profile isolated from player assets");
+                Check(ProfileStore.FilePath == Path.Combine(folder, ExpectedSaveName), "Profile isolated from player assets");
                 var args = Environment.GetCommandLineArgs();
                 int preferenceInterruption = Array.IndexOf(args, "--draglab-preference-interruption-stage");
                 if (preferenceInterruption >= 0)

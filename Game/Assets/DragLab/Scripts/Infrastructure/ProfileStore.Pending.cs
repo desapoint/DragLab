@@ -23,6 +23,7 @@ namespace DragLab.Infrastructure
             internal PlayerProfile Candidate;
             internal string Path, Slot;
             internal long Epoch;
+            internal bool Schema4;
             internal long CandidateRevision, CandidateStorageCommit, ExpectedCommit;
             internal SqliteTypedProfileData CapturedTypedData;
             internal PreparedReservedBuildPublication ReservedBuildPublication;
@@ -39,7 +40,12 @@ namespace DragLab.Infrastructure
             if(candidate==null)throw new ArgumentNullException(nameof(candidate));
             if(pendingValidatedSave!=null)throw new InvalidOperationException("A validated save is already pending completion.");
             if(!CanBeginLegacyWrite()||writeBlocked)throw new InvalidOperationException("Save writes are blocked or another save operation is retained.");
+            if(!TryAcquireSelectedStorage(out string storageError))throw new InvalidOperationException(storageError);
             string saveSlot, path;long saveEpoch;CaptureSelectedContext(out saveSlot,out path,out saveEpoch);
+            // Freeze the selected storage contract with the path before capturing
+            // anything. The worker must use the same contract as the owner capture.
+            bool schema4=SelectedUsesSchema4(path);
+            if(schema4)SqliteStateStore.PrepareSelectedSchema4();
             string build=Application.version;
             RaceCheckpointStore.Drain();string warning;
             RaceCheckpointStore.Merge(path,candidate,false,out warning);
@@ -47,18 +53,21 @@ namespace DragLab.Infrastructure
             bool profileSave=(ValidatedSaveMeasurement!=null);
             var trace=profileSave?new SqliteStateStore.SaveTrace():null;
             long captureStart=profileSave?System.Diagnostics.Stopwatch.GetTimestamp():0;
-            var snapshot=SqliteStateStore.LegacyCaptureManaged(candidate,build,trace);
+            var snapshot=schema4
+                ?SqliteStateStore.CaptureSchema4Legacy(candidate,build,trace)
+                :SqliteStateStore.LegacyCaptureManaged(candidate,build,trace);
             var reservedPublication=PrepareReservedBuildPublication(source,candidate,saveSlot,path,saveEpoch);
             if(trace!=null)trace.Elapsed("owner complete capture",captureStart);
             long dispatched=profileSave?System.Diagnostics.Stopwatch.GetTimestamp():0;
             var task=Task.Run(()=>{
                 long workStart=profileSave?System.Diagnostics.Stopwatch.GetTimestamp():0;
                 if(trace!=null)trace.Elapsed("worker dispatch wait",dispatched);
-                SqliteStateStore.WriteLegacy(path,snapshot);
+                WriteSelected(path,snapshot,schema4);
                 if(trace!=null)trace.Elapsed("entire save worker",workStart);
                 return new ValidatedSaveResult{commit=snapshot.committed,trace=trace,ownerReceipt=snapshot.OwnerReceipt,path=path,slot=saveSlot,epoch=saveEpoch};
             });
             pendingValidatedSave=new ValidatedSaveTicket{Candidate=candidate,Path=path,Slot=saveSlot,Epoch=saveEpoch,
+                Schema4=schema4,
                 CandidateRevision=candidate.revision,CandidateStorageCommit=candidate.storageCommit,ExpectedCommit=snapshot.expectedCommit,
                 CapturedTypedData=snapshot.typedData,ReservedBuildPublication=reservedPublication,Task=task};
             return task;
@@ -73,7 +82,8 @@ namespace DragLab.Infrastructure
             {
                 var completed=save.GetAwaiter().GetResult();
                 if(completed==null||completed.path!=ticket.Path||completed.slot!=ticket.Slot||completed.epoch!=ticket.Epoch||
-                    !ContextMatches(ticket.Slot,ticket.Path,ticket.Epoch)||!ReferenceEquals(candidate,ticket.Candidate))
+                    !ContextMatches(ticket.Slot,ticket.Path,ticket.Epoch)||SelectedUsesSchema4(ticket.Path)!=ticket.Schema4||
+                    !ReferenceEquals(candidate,ticket.Candidate))
                     throw new InvalidOperationException("Validated save completion no longer matches the selected owner context.");
                 bool candidateOwnerMatches=candidate.storageCommit==ticket.CandidateStorageCommit&&ticket.ReservedBuildPublication.MatchesJobs(candidate);
                 candidate.storageCommit=completed.commit;

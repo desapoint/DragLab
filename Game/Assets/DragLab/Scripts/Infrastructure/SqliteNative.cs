@@ -50,8 +50,12 @@ namespace DragLab.Infrastructure
             int mode = readOnly ? 1 : 2 | (create ? 4 : 0);
             int result=sqlite3_open_v2(Utf8(path),out handle,mode|0x10000,IntPtr.Zero);
             if(result!=0){string error=String(sqlite3_errmsg(handle));Dispose();throw new IOException("SQLite open: "+error);}
-            sqlite3_busy_timeout(handle,1500);Exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;");
-            if(!readOnly)Exec("PRAGMA synchronous=FULL;");
+            try
+            {
+                sqlite3_busy_timeout(handle,1500);Exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;");
+                if(!readOnly)Exec("PRAGMA synchronous=FULL;");
+            }
+            catch { Dispose(); throw; }
         }
         void Check(int code){if(code!=0)throw new IOException("SQLite "+code+": "+String(sqlite3_errmsg(handle)));}
         public void Exec(string sql)=>Check(sqlite3_exec(handle,Utf8(sql),IntPtr.Zero,IntPtr.Zero,IntPtr.Zero));
