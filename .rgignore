@@ -11,7 +11,6 @@
 /Game/Builds/
 /Game/build/
 /Game/.utmp/
-/Game/.gradle/
 /Game/Il2CppOutputProject/
 /Game/TestResults/
 /Game/MemoryCaptures/
@@ -25,9 +24,15 @@
 /Game/*.VC.db
 .vs/
 .idea/
+
+# Tool caches can also be created beside a script or in copied projects.
+.gradle/
+.dotnet/
+.test-bin/
+.venv/
+node_modules/
 __pycache__/
 .pytest_cache/
-/tools/.test-bin/
 /tools/backfire-v8-preview/
 
 # Local metadata, attachments and duplicate art exports.
@@ -171,17 +176,13 @@ __pycache__/
 /reports/**/MemoryCaptures/
 /reports/**/Recordings/
 /reports/**/.utmp/
-/reports/**/.gradle/
 /reports/**/Il2CppOutputProject/
-/reports/**/.dotnet/
 /reports/**/*_Data/
 /reports/**/*_BackUpThisFolder_ButDontShipItWithYourGame/
 /reports/**/*_BurstDebugInformation_DoNotShip/
 /reports/**/[Bb]in/
 /reports/**/[Oo]bj/
-/reports/**/.test-bin/
 /reports/**/TestResults/
-/reports/**/node_modules/
 
 # Large generated artifacts in report directories with mixed contents.
 /reports/**/*.log
