@@ -13,16 +13,25 @@ ROOT = Path(__file__).resolve().parents[1]
 GENERATED_DIRS = (
     "Game/Builds",
     "Game/Library",
+    "Game/.gradle",
+    "Game/Il2CppOutputProject",
+    "Game/TestResults",
     "tools/.pytest_cache",
     "reports/branch-audit/pricing",
     "reports/audio-previews/one-run",
     "reports/audio-pop-comparison/one-run",
     "reports/player-fixtures",
     "reports/scene-fixtures",
+    "reports/interface-screenshots",
+    "reports/interface-comparison",
+    "reports/screenshot-tool-fixture",
     "reports/validation-batches",
     "reports/copied-run/reports/audio-settings-fixtures",
     "reports/copied-run/reports/player-fixtures",
     "reports/copied-run/reports/scene-fixtures",
+    "reports/copied-run/reports/interface-screenshots",
+    "reports/copied-run/reports/interface-comparison",
+    "reports/copied-run/reports/screenshot-tool-fixture",
     "reports/copied-run/reports/validation-batches",
     "reports/copied-run/reports/save-refactor/S06D2B1L1D",
     "reports/copied-run/reports/save-refactor/s06-scaled-save-fixtures",
@@ -45,6 +54,7 @@ GENERATED_DIRS = (
     "reports/save-refactor/S07ReceiptProbe",
 )
 VERSIONED_EVIDENCE = "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv"
+GENERATED_SUITE_SUMMARY = "reports/unity-suite-results.csv"
 REQUIRED_PATHS = (
     "Game/Assets/TestFixture.cs",
     "Game/Assets/Vehicle.asset",
@@ -96,6 +106,7 @@ def main():
             sentinel = fixture / directory / "run" / "sentinel.md"
             sentinel.parent.mkdir(parents=True, exist_ok=True)
             sentinel.write_text("Generated test output\n", encoding="utf-8")
+        (fixture / GENERATED_SUITE_SUMMARY).write_text("Test,Status\nSmoke,PASS\n", encoding="utf-8")
 
         visible, trace = discover(fixture, debug=True)
         for directory in GENERATED_DIRS:

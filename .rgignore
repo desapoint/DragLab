@@ -10,6 +10,9 @@
 /Game/Builds/
 /Game/build/
 /Game/.utmp/
+/Game/.gradle/
+/Game/Il2CppOutputProject/
+/Game/TestResults/
 /Game/MemoryCaptures/
 /Game/Recordings/
 /Game/*.csproj
@@ -37,13 +40,14 @@ __pycache__/
 /Game/reports/
 /reports/**/player-fixtures/
 /reports/**/scene-fixtures/
-/reports/interface-screenshots/
-/reports/interface-comparison/
-/reports/screenshot-tool-fixture/
+/reports/**/interface-screenshots/
+/reports/**/interface-comparison/
+/reports/**/screenshot-tool-fixture/
 # Manifests, status files, Unity logs and CSVs for each validation run.
 /reports/**/validation-batches/
 # Compatibility for CSVs left by the old runner layout.
 /reports/validation-*-20*.csv
+/reports/unity-suite-results.csv
 /reports/visual-validator-temp/
 /reports/**/audio-settings-fixtures/
 /reports/phases/*/validation-*/
