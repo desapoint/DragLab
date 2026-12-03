@@ -158,7 +158,7 @@ namespace DragLab.Domain.Mechanics
                 bool useReserved = matches || includeOwnerReservation && owner.inventory.cart?.carId == carId;
                 var catalog = scope.GetCatalog();
                 scope.PinCatalog(fence);
-                using (market = ScopedMarketReadSet.OpenBorrowed(owner, catalog))
+                using (market = scope.OpenTotalMarket(catalog))
                 {
                     ScopedMarketReadSet.ScopedSupplyLedger ledger;
                     using (CartQueryWorkTiming.Measure(QueryPhase.TotalMarketSetup))
@@ -1092,6 +1092,7 @@ namespace DragLab.Domain.Mechanics
     {
         readonly bool includeReadProvenance;
         readonly bool trustTypedVehicleListingsProof;
+        ScopedMarketReadSet.CheckoutAliasRead checkoutAliases;
         internal bool PublishTypedVehicleListingsProof { get; }
         PlayerProfile owner;
         MechanicalCatalog catalogSource;
@@ -1117,7 +1118,8 @@ namespace DragLab.Domain.Mechanics
         }
 
         internal CartQueryOperationScope(PlayerProfile owner, bool includeReadProvenance = true,
-            bool trustTypedVehicleListingsProof = false, bool publishTypedVehicleListingsProof = false)
+            bool trustTypedVehicleListingsProof = false, bool publishTypedVehicleListingsProof = false,
+            ScopedMarketReadSet.CheckoutAliasRead checkoutAliases = null)
         {
 #if UNITY_EDITOR
             System.Threading.Interlocked.Increment(ref scopesOpenedForChecks);
@@ -1125,10 +1127,18 @@ namespace DragLab.Domain.Mechanics
             this.owner = owner;
             this.includeReadProvenance = includeReadProvenance;
             this.trustTypedVehicleListingsProof = trustTypedVehicleListingsProof;
+            this.checkoutAliases = checkoutAliases;
             PublishTypedVehicleListingsProof = publishTypedVehicleListingsProof;
         }
 
         internal CartQueryProvenanceFence CreateFence() => new CartQueryProvenanceFence(includeReadProvenance);
+
+        internal ScopedMarketReadSet OpenTotalMarket(ICartCatalogRead marketCatalog)
+        {
+            Check();
+            return checkoutAliases == null ? ScopedMarketReadSet.OpenBorrowed(owner, marketCatalog) :
+                ScopedMarketReadSet.OpenBorrowedForCheckout(owner, marketCatalog, checkoutAliases);
+        }
 
         internal PlayerProfile Owner
         {
@@ -1216,6 +1226,7 @@ namespace DragLab.Domain.Mechanics
             catalogSource = null;
             deferredCatalog?.Clear();
             deferredCatalog = null;
+            checkoutAliases = null;
             owner = null;
         }
     }

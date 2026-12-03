@@ -62,8 +62,10 @@ namespace DragLab.Runtime
             var rows = input.ToOwnedLines();
             policy ??= ValuationPolicy.Defaults();
             var policyValues = CheckoutValuationPolicySnapshot.Capture(policy);
-            var quoted = Evaluate(owner, car.instanceId, input, nowTicks, policy);
-            var sources = new PrototypeGame.CartPreviewSources(owner, car, rows, forCheckout: true);
+            using var aliases = new ScopedMarketReadSet.CheckoutAliasRead(owner);
+            using var scope = OpenTotalScope(owner, aliases);
+            var quoted = Evaluate(owner, scope, car.instanceId, input, nowTicks, policy);
+            var sources = new PrototypeGame.CartPreviewSources(owner, car, rows, forCheckout: true, checkoutAliases: aliases);
             if (!sources.MatchesCheckoutStock(quoted.PurchaseRows)) throw new InvalidOperationException(Changed);
             var catalog = owner.catalog;
             PartDefinition[] cold = null;
@@ -114,6 +116,7 @@ namespace DragLab.Runtime
             IReadOnlyList<PartCartLine> currentDraft,
             long nowTicks, ValuationPolicy policy)
         {
+            using var aliases = new ScopedMarketReadSet.CheckoutAliasRead(owner);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             using (var freshnessTiming = FramePacingProbe.MeasureCheckoutWork(0, FramePacingProbe.CheckoutPhase.AcceptFreshness))
             {
@@ -128,7 +131,7 @@ namespace DragLab.Runtime
 
             // The same-revision dependency check catches equal-price asset or shelf changes.
             // A fresh total also checks the complete ordered cart and sale authorization.
-            if (!sources.Matches(owner) || !CatalogMatches(owner.catalog))
+            if (!sources.Matches(owner, aliases) || !CatalogMatches(owner.catalog))
                 throw new InvalidOperationException(Changed);
             policy ??= ValuationPolicy.Defaults();
             if (!policyValues.Matches(policy))
@@ -138,16 +141,15 @@ namespace DragLab.Runtime
             }
 #endif
 
-            // Reuse the borrowed catalogue lookup only within this uninterrupted
-            // owner turn. Pricing and payment still have independent supply state.
-            using var scope = new CartQueryOperationScope(owner, includeReadProvenance: false, trustTypedVehicleListingsProof: true);
+            // Share the read-only lookups for this owner turn. Pricing and payment
+            // keep independent ledgers and resolve product fallback separately.
+            using var scope = OpenTotalScope(owner, aliases);
             CartQueryTotalResult current;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             using (var totalTiming = FramePacingProbe.MeasureCheckoutWork(0, FramePacingProbe.CheckoutPhase.AcceptTotal))
             {
 #endif
-            current = RequireTotal(OrderedCartQueryProjection.EvaluateCheckoutTotal(scope, Terms.CarId, input,
-                PrototypeGame.CartReservationsForQuery(owner), policy, new CartQueryClockInput(nowTicks)));
+            current = Evaluate(owner, scope, Terms.CarId, input, nowTicks, policy);
             if (!SameTerms(quoted, current) || owner.cash < current.Total)
                 throw new InvalidOperationException("Insufficient cash or changed prices; nothing purchased.");
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
@@ -156,7 +158,8 @@ namespace DragLab.Runtime
             using var paymentTiming = FramePacingProbe.MeasureCheckoutWork(0, FramePacingProbe.CheckoutPhase.AcceptPayment);
 #endif
 
-            var payment = ScopedCartPayment.Apply(owner, Terms.CarId, input, current, policy, Terms.IssuedTick, nowTicks, scope.GetCatalog());
+            var payment = ScopedCartPayment.Apply(owner, Terms.CarId, input, current, policy, Terms.IssuedTick, nowTicks,
+                scope.GetCatalog(), checkoutAliases: aliases);
             if (!MatchesPaymentSupply(payment, current.PurchaseRows)) throw new InvalidOperationException(Changed);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             paymentTiming?.Complete();
@@ -172,15 +175,14 @@ namespace DragLab.Runtime
             return car;
         }
 
-        static CartQueryTotalResult Evaluate(PlayerProfile owner, string carId, CartQueryInput input,
-            long nowTicks, ValuationPolicy policy)
-        {
-            var result = OrderedCartQueryProjection.Evaluate(owner, carId, input, PrototypeGame.CartReservationsForQuery(owner),
-                CartQueryPurpose.TotalOnly, CartQueryOutputRequest.None, policy, new CartQueryClockInput(nowTicks),
-                validateBlocks: true, includeOwnerReservation: false, includeReadProvenance: false,
-                trustTypedVehicleListingsProof: true, useSparseTotalLedger: true, includeHeldWithoutShelf: true);
-            return RequireTotal(result);
-        }
+        static CartQueryOperationScope OpenTotalScope(PlayerProfile owner, ScopedMarketReadSet.CheckoutAliasRead aliases)
+            => new CartQueryOperationScope(owner, includeReadProvenance: false,
+                trustTypedVehicleListingsProof: true, checkoutAliases: aliases);
+
+        static CartQueryTotalResult Evaluate(PlayerProfile owner, CartQueryOperationScope scope, string carId,
+            CartQueryInput input, long nowTicks, ValuationPolicy policy)
+            => RequireTotal(OrderedCartQueryProjection.EvaluateCheckoutTotal(scope, carId, input,
+                PrototypeGame.CartReservationsForQuery(owner), policy, new CartQueryClockInput(nowTicks)));
 
         static CartQueryTotalResult RequireTotal(CartQueryResult result)
         {

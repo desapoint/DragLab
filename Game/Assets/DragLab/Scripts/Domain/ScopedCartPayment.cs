@@ -86,7 +86,7 @@ namespace DragLab.Domain.Mechanics
         // This function never publishes or writes to the borrowed owner.
         internal static ScopedCartPayment Apply(PlayerProfile owner, string carId, CartQueryInput input,
             CartQueryTotalResult validatedTotal, ValuationPolicy policy, long issuedTicks, long acceptedTicks,
-            ICartCatalogRead borrowedCatalog = null)
+            ICartCatalogRead borrowedCatalog = null, ScopedMarketReadSet.CheckoutAliasRead checkoutAliases = null)
         {
             if (owner == null) throw new ArgumentNullException(nameof(owner));
             if (input == null || input.SourceWasNull || input.HasCaptureError || input.Count < 1 || input.Count > 100)
@@ -94,7 +94,7 @@ namespace DragLab.Domain.Mechanics
             if (validatedTotal == null || !validatedTotal.Success || !validatedTotal.HasTotal)
                 throw new ArgumentException("Checkout requires a validated payable total.", nameof(validatedTotal));
             policy = policy ?? ValuationPolicy.Defaults();
-            using var state = CartApplyWorkingSet.OpenPayment(owner, borrowedCatalog);
+            using var state = CartApplyWorkingSet.OpenPayment(owner, borrowedCatalog, checkoutAliases);
             int cashBefore = state.Cash;
             if (cashBefore < validatedTotal.Total)
                 throw new InvalidOperationException("Insufficient cash or changed prices; nothing purchased.");

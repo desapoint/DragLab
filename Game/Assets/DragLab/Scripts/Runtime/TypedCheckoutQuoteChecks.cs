@@ -139,20 +139,29 @@ namespace DragLab.Runtime
 
                 var stockIndex = owner.inventory.market.index;
                 var stock = PartsMarket.Stock(owner, owner.catalog.Find(rows[0].definitionId));
+                var warmedStockIndex = owner.inventory.market.index;
                 owner.inventory.market.index = stockIndex;
-                Check(stock != null, "fixture exposes exact held product stock delivery facts");
+                Check(stock != null && warmedStockIndex != null, "fixture exposes exact held product stock delivery facts and a warm index");
                 var stockQuote = TypedCheckoutQuote.Issue(owner, rows, now, 300, policy);
                 int delivery = stock.deliveryPercent;
                 stock.deliveryPercent = delivery == 99 ? 98 : delivery + 1;
                 Reject(stockQuote, owner, rows, now, policy, "same-revision stock delivery mutation is stale");
                 stock.deliveryPercent = delivery;
-                var duplicateAliasQuote = TypedCheckoutQuote.Issue(owner, rows, now, 300, policy);
-                stock.definitions.Add(stock.definitions[0]);
+                owner.inventory.market.index = warmedStockIndex;
                 try
                 {
-                    Reject(duplicateAliasQuote, owner, rows, now, policy, "malformed live shelf is rejected even with an existing stock index");
+                    var duplicateAliasQuote = TypedCheckoutQuote.Issue(owner, rows, now, 300, policy);
+                    stock.definitions.Add(stock.definitions[0]);
+                    try
+                    {
+                        Reject(duplicateAliasQuote, owner, rows, now, policy,
+                            "malformed live shelf is rejected even with an existing stock index");
+                    }
+                    finally { stock.definitions.RemoveAt(stock.definitions.Count - 1); }
+                    Check(duplicateAliasQuote.Accept(owner, rows, now, policy) != null,
+                        "repaired live aliases are observed in the next owner turn without replacing the warm index");
                 }
-                finally { stock.definitions.RemoveAt(stock.definitions.Count - 1); }
+                finally { owner.inventory.market.index = stockIndex; }
 
                 CheckHeldWithoutShelf(owner, rows, stock, now, policy, Check);
 

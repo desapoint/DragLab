@@ -47,7 +47,7 @@ namespace DragLab.Runtime
             readonly string selectedOwnedVehicleId, selectedVehicleId;
 
             internal CartPreviewSources(PlayerProfile owner, OwnedCar selected, IReadOnlyList<PartCartLine> lines,
-                bool forCheckout = false)
+                bool forCheckout = false, ScopedMarketReadSet.CheckoutAliasRead checkoutAliases = null)
             {
                 this.forCheckout = forCheckout;
                 MechanicalCatalog authored = owner.catalog;
@@ -191,7 +191,7 @@ namespace DragLab.Runtime
                     foreach (var line in lines)
                         if ((line.action == CartAction.NewSet || line.action == CartAction.NewUnits) && seen.Add(line.definitionId))
                             stockIds.Add(line.definitionId);
-                    stock = CaptureStock(owner, stockIds, forCheckout);
+                    stock = CaptureStock(owner, stockIds, forCheckout, checkoutAliases);
                     checkoutAliasDefinitions = forCheckout && stock != null
                         ? stock.SelectMany(row => row.Aliases ?? Array.Empty<string>()).Distinct(StringComparer.Ordinal)
                             .Select(id => (id, authored.Find(id)?.Copy())).ToArray()
@@ -215,9 +215,11 @@ namespace DragLab.Runtime
             static (string Id, int Units, int Generation)[] HoldSupply(CartReservationState state)
                 => state?.supply?.Select(s => (s?.definitionId, s?.units ?? -1, s?.generation ?? -1)).ToArray();
 
-            static (string Id, WeakReference<NewPartStock> Row, int Units, int Initial, int Delivery, int Generation, bool Discovered, int Source, string[] Aliases)[] CaptureStock(PlayerProfile owner, IEnumerable<string> ids, bool forCheckout)
+            static (string Id, WeakReference<NewPartStock> Row, int Units, int Initial, int Delivery, int Generation, bool Discovered, int Source, string[] Aliases)[] CaptureStock(PlayerProfile owner, IEnumerable<string> ids, bool forCheckout,
+                ScopedMarketReadSet.CheckoutAliasRead checkoutAliases = null)
             {
-                using var shelf = ScopedMarketReadSet.OpenBorrowed(owner);
+                using var shelf = checkoutAliases == null ? ScopedMarketReadSet.OpenBorrowed(owner) :
+                    ScopedMarketReadSet.OpenBorrowedForCheckout(owner, checkoutAliases);
                 var captured = new List<(string, WeakReference<NewPartStock>, int, int, int, int, bool, int, string[])>();
                 foreach (string id in ids)
                 {
@@ -236,7 +238,7 @@ namespace DragLab.Runtime
                 return captured.ToArray();
             }
 
-            internal bool Matches(PlayerProfile current)
+            internal bool Matches(PlayerProfile current, ScopedMarketReadSet.CheckoutAliasRead checkoutAliases = null)
             {
                 if (!SameSource(owner, current) || !context.IsCurrent() || !SameSource(catalog, current.catalog) ||
                     current.catalog.AuthoringRevision != catalogRevision || current.revision != revision || current.storageCommit != storageCommit ||
@@ -333,7 +335,7 @@ namespace DragLab.Runtime
                 if (forCheckout)
                 {
                     if (stock == null) return false;
-                    return CheckoutStockMatches(current);
+                    return CheckoutStockMatches(current, checkoutAliases);
                 }
                 bool hasMissingStock = false;
                 foreach (var item in stock)
@@ -353,11 +355,12 @@ namespace DragLab.Runtime
                 return true;
             }
 
-            bool CheckoutStockMatches(PlayerProfile current)
+            bool CheckoutStockMatches(PlayerProfile current, ScopedMarketReadSet.CheckoutAliasRead checkoutAliases)
             {
                 using var measure = CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.SourceStock);
                 var shelfRows = current.inventory.market.parts;
-                using var shelf = ScopedMarketReadSet.OpenBorrowed(current);
+                using var shelf = checkoutAliases == null ? ScopedMarketReadSet.OpenBorrowed(current) :
+                    ScopedMarketReadSet.OpenBorrowedForCheckout(current, checkoutAliases);
                 // Resolve all requested IDs before reporting a mismatch, as the
                 // old shelf capture did. Later invalid stock must still surface.
                 bool matches = true;

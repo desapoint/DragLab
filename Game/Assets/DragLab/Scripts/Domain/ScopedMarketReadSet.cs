@@ -20,20 +20,107 @@ namespace DragLab.Domain.Mechanics
         readonly HashSet<ScopedSupplyLedger> ledgers = new HashSet<ScopedSupplyLedger>();
         MechanicalCatalog.LookupScope catalog;
         ICartCatalogRead sharedCatalog;
+        CheckoutAliasRead checkoutAliases;
+        bool forceCheckoutAliases;
         int nextHoldGroup;
         bool disposed;
         bool? usingCartReservationOverride;
         bool browserReservationCleared;
 
-        ScopedMarketReadSet(PlayerProfile value,ICartCatalogRead reader=null)
+        ScopedMarketReadSet(PlayerProfile value,ICartCatalogRead reader=null, CheckoutAliasRead aliases=null)
         {
             owner = value;
             sharedCatalog=reader;
+            checkoutAliases=aliases;
         }
 
         internal static ScopedMarketReadSet OpenBorrowed(PlayerProfile owner) => new ScopedMarketReadSet(owner);
         internal static ScopedMarketReadSet OpenBorrowed(PlayerProfile owner,ICartCatalogRead reader) => new ScopedMarketReadSet(owner,reader);
+        internal static ScopedMarketReadSet OpenBorrowedForCheckout(PlayerProfile owner, CheckoutAliasRead aliases)
+        {
+            aliases?.Validate(owner);
+            return new ScopedMarketReadSet(owner, null, aliases);
+        }
+        internal static ScopedMarketReadSet OpenBorrowedForCheckout(PlayerProfile owner, ICartCatalogRead reader,
+            CheckoutAliasRead aliases)
+        {
+            aliases?.Validate(owner);
+            return new ScopedMarketReadSet(owner, reader, aliases);
+        }
         internal bool IsDisposed => disposed;
+
+        // Immutable raw alias lookup shared by the checkout owner turn. Every
+        // market scope keeps its own quantity, hold and fallback overlays.
+        internal sealed class CheckoutAliasRead : IDisposable
+        {
+            readonly PlayerProfile owner;
+            readonly PartsStockState market;
+            Dictionary<string, NewPartStock> aliases;
+            bool disposed;
+#if UNITY_EDITOR
+            internal int BuildCount { get; private set; }
+#endif
+
+            internal CheckoutAliasRead(PlayerProfile owner)
+            {
+                this.owner = owner;
+                market = owner?.inventory?.market;
+            }
+
+            void Check()
+            {
+                if (disposed) throw new ObjectDisposedException(nameof(CheckoutAliasRead));
+                if (owner == null || !ReferenceEquals(owner.inventory?.market, market))
+                    throw new InvalidOperationException("Checkout market changed during alias read.");
+            }
+
+            internal void ThrowIfDisposed()
+            {
+                if (disposed) throw new ObjectDisposedException(nameof(CheckoutAliasRead));
+            }
+
+            internal void Validate(PlayerProfile candidate)
+            {
+                Check();
+                if (!ReferenceEquals(owner, candidate))
+                    throw new InvalidOperationException("Checkout alias read belongs to another owner.");
+            }
+
+            internal void EnsureForScope(PlayerProfile candidate)
+            {
+                Validate(candidate);
+                EnsureBuilt();
+            }
+
+            internal bool TryGetForScope(PlayerProfile candidate, string id, out NewPartStock row)
+            {
+                ThrowIfDisposed();
+                if (!ReferenceEquals(owner, candidate))
+                    throw new InvalidOperationException("Checkout alias read belongs to another owner.");
+                return aliases.TryGetValue(id, out row);
+            }
+
+            void EnsureBuilt()
+            {
+                Check();
+                if (aliases != null) return;
+                var built = new Dictionary<string, NewPartStock>(market.parts?.Count ?? 0, StringComparer.Ordinal);
+                foreach (var row in market.parts)
+                    foreach (string id in row.definitions)
+                        built.Add(id, row);
+                aliases = built;
+#if UNITY_EDITOR
+                BuildCount++;
+#endif
+            }
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                disposed = true;
+                aliases = null;
+            }
+        }
 
         internal void SetUsingCartReservation(bool value)
         {
@@ -66,6 +153,7 @@ namespace DragLab.Domain.Mechanics
         {
             Check();
             var market = owner.inventory.market;
+            if (inspectLiveAliases) forceCheckoutAliases = true;
             if (stockIndex == null && (market.index == null || inspectLiveAliases))
             {
                 try { EnsureColdStockIndex(market, inspectLiveAliases); }
@@ -194,6 +282,7 @@ namespace DragLab.Domain.Mechanics
         void Check()
         {
             if (disposed) throw new ObjectDisposedException(nameof(ScopedMarketReadSet));
+            checkoutAliases?.ThrowIfDisposed();
         }
 
         NewPartStock StockReferenceForGroup(int group)
@@ -252,6 +341,16 @@ namespace DragLab.Domain.Mechanics
         void EnsureColdStockIndex(PartsStockState market, bool inspectLiveAliases = false)
         {
             if(stockIndex!=null||market.index!=null&&!inspectLiveAliases)return;
+            if (checkoutAliases != null)
+            {
+                try { checkoutAliases.EnsureForScope(owner); }
+                catch (ArgumentException error)
+                {
+                    coldStockIndexFailure = error;
+                    throw;
+                }
+                return;
+            }
             stockIndex=new Dictionary<string,NewPartStock>(StringComparer.Ordinal);
             try
             {
@@ -267,12 +366,14 @@ namespace DragLab.Domain.Mechanics
         {
             if(stockIndex!=null)return stockIndex.TryGetValue(id,out stock);
             if(stockAliases!=null&&stockAliases.TryGetValue(id,out stock))return true;
+            if (checkoutAliases != null && (forceCheckoutAliases || market.index == null))
+                return checkoutAliases.TryGetForScope(owner, id, out stock);
             return market.index.TryGetValue(id,out stock);
         }
         void CacheStockAlias(PartsStockState market,string id,NewPartStock row)
         {
             if(stockIndex!=null)stockIndex[id]=row;
-            else {if(stockAliases==null)stockAliases=new Dictionary<string,NewPartStock>(market.index.Comparer);stockAliases[id]=row;}
+            else {if(stockAliases==null)stockAliases=new Dictionary<string,NewPartStock>(market.index?.Comparer ?? StringComparer.Ordinal);stockAliases[id]=row;}
         }
 
         StockResolution SnapshotStock(NewPartStock row)
@@ -356,7 +457,7 @@ namespace DragLab.Domain.Mechanics
             stockIndex = null;
             stockAliases = null;
             stockOverlay.Clear(); holdOverlay.Clear(); stockGroups.Clear(); stockGroupRows.Clear(); holdGroups.Clear();
-            catalog?.Dispose(); catalog=null; sharedCatalog=null; usingCartReservationOverride=null; owner = null; disposed = true;
+            catalog?.Dispose(); catalog=null; sharedCatalog=null; checkoutAliases=null; usingCartReservationOverride=null; owner = null; disposed = true;
         }
 
     internal sealed class ScopedSupplyLedger

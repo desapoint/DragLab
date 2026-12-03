@@ -141,6 +141,7 @@ namespace DragLab.Runtime
             ComparePayment(report, "wet-clutch-purchase", baseline, carId, wetRows, policy,
                 CartPreviewCharacterizationFixtures.FixedNowTicks + 3500, false, null, null, wetClutch.id);
             FailureVectors(report, baseline, carId, holdRows, policy, CartPreviewCharacterizationFixtures.FixedNowTicks + 4000);
+            CheckoutAliasSharing(report, baseline);
         }
 
         static void ComparePayment(Report report, string name, PlayerProfile source, string carId, PartCartLine[] rows,
@@ -154,10 +155,14 @@ namespace DragLab.Runtime
             var total = QueryTotal(owner, carId, rows, policy, now);
             long jsonBefore = RuntimeDataEncodingProbe.CurrentThreadJsonCallCount;
             ScopedCartPayment payment;
+            // Force the checkout turn through its own cold alias snapshot even
+            // when the standalone query above accessed an in-memory index.
+            owner.inventory.market.index = null;
+            using var aliases = new ScopedMarketReadSet.CheckoutAliasRead(owner);
             using (RuntimeDataEncodingProbe.Measure("s07-scoped-payment/" + name))
             {
                 using var scope = new CartQueryOperationScope(owner, includeReadProvenance: false,
-                    trustTypedVehicleListingsProof: true);
+                    trustTypedVehicleListingsProof: true, checkoutAliases: aliases);
                 var refreshed = OrderedCartQueryProjection.EvaluateCheckoutTotal(scope, carId, input,
                     ReservedBuildContext.FromImportedResults(null), policy, new CartQueryClockInput(now));
                 report.Check("live-checkout-total/" + name,
@@ -165,8 +170,12 @@ namespace DragLab.Runtime
                     refreshed.TotalResult.Total == total.Total,
                     "The live checkout scope produces the same fresh total as the standalone evaluator.");
                 payment = ScopedCartPayment.Apply(owner, carId, input, refreshed.TotalResult, policy,
-                    issuedTicks: now, acceptedTicks: now + 1, borrowedCatalog: scope.GetCatalog());
+                    issuedTicks: now, acceptedTicks: now + 1, borrowedCatalog: scope.GetCatalog(), checkoutAliases: aliases);
             }
+            int expectedBuilds = CartReservations.Active(owner) || rows.Any(row =>
+                row.action == CartAction.NewSet || row.action == CartAction.NewUnits) ? 1 : 0;
+            report.Check("aliases/shared-owner-turn/" + name, aliases.BuildCount == expectedBuilds,
+                "ownerTurnBuilds=" + aliases.BuildCount + ";expected=" + expectedBuilds);
             long jsonDelta = RuntimeDataEncodingProbe.CurrentThreadJsonCallCount - jsonBefore;
 
             var quote = LegacyPayableCartReference.Issue(referenceOwner, carId, rows, now, 60, policy);
@@ -380,6 +389,88 @@ namespace DragLab.Runtime
             report.Check("failure/missing-total-rejected", invalidTotal != null && invalidTotal.Contains("validated payable total") &&
                 JsonUtility.ToJson(invalid) == invalidBefore,
                 "error=" + (invalidTotal ?? "none") + ";ownerUnchanged=" + (JsonUtility.ToJson(invalid) == invalidBefore));
+        }
+
+        static void CheckoutAliasSharing(Report report, PlayerProfile source)
+        {
+            var owner = Clone(source);
+            var stock = owner.inventory.market.parts.FirstOrDefault(row => row != null && row.units > 0 &&
+                row.definitions != null && row.definitions.Any(id => owner.catalog.Find(id) != null));
+            if (stock == null)
+            {
+                report.Check("aliases/stale-index-live-read", false, "Fixture has no stocked definition alias.");
+                return;
+            }
+            string alias = stock.definitions.First(id => owner.catalog.Find(id) != null);
+            var definition = owner.catalog.Find(alias);
+            int sourceUnits = stock.units;
+            if (definition == null)
+            {
+                report.Check("aliases/stale-index-live-read", false, "Fixture alias has no catalog definition.");
+                return;
+            }
+            var wrongRow = owner.inventory.market.parts.FirstOrDefault(row => row != null && !ReferenceEquals(row, stock) &&
+                row.definitions != null && row.definitions.Any(id => owner.catalog.Find(id) != null));
+            if (wrongRow == null)
+            {
+                report.Check("aliases/stale-index-live-read", false, "Fixture has no second stock row for stale-index injection.");
+                return;
+            }
+            // Warm the in-memory market index, then deliberately point its alias
+            // at a different shelf row while leaving the live row data intact.
+            PartsMarket.Stock(owner, definition);
+            owner.inventory.market.index[alias] = wrongRow;
+            int staleOrdinal;
+            using (var staleMarket = ScopedMarketReadSet.OpenBorrowed(owner))
+            {
+                bool staleFound = staleMarket.TryReadStockSource(definition, out var staleSource);
+                staleOrdinal = staleSource.Ordinal;
+                report.Check("aliases/stale-index-control", staleFound && staleOrdinal == owner.inventory.market.parts.IndexOf(wrongRow),
+                    "observedStaleOrdinal=" + staleOrdinal + ";injectedWrongOrdinal=" + owner.inventory.market.parts.IndexOf(wrongRow));
+            }
+            using (var aliases = new ScopedMarketReadSet.CheckoutAliasRead(owner))
+            {
+                using (var market = ScopedMarketReadSet.OpenBorrowedForCheckout(owner, aliases))
+                {
+                    bool found = market.TryReadStockSource(definition, out var sourceRow, inspectLiveAliases: true);
+                    report.Check("aliases/stale-index-live-read", found && staleOrdinal != sourceRow.Ordinal &&
+                        sourceRow.Ordinal == owner.inventory.market.parts.IndexOf(stock),
+                        "staleIndexOrdinal=" + owner.inventory.market.parts.IndexOf(wrongRow) +
+                        ";liveOrdinal=" + sourceRow.Ordinal + ";expectedOrdinal=" + owner.inventory.market.parts.IndexOf(stock));
+                }
+                report.Check("aliases/live-read-builds-once", aliases.BuildCount == 1,
+                    "readerBuilds=" + aliases.BuildCount);
+            }
+
+            // Move an existing alias between owner turns. This fixture covers the
+            // complete catalogue, so there is no unassigned alias to add.
+            string nextAlias = wrongRow.definitions.First(id => owner.catalog.Find(id) != null);
+            wrongRow.definitions.Remove(nextAlias);
+            stock.definitions.Add(nextAlias);
+            var nextDefinition = owner.catalog.Find(nextAlias);
+            owner.inventory.market.index = null;
+            using (var aliases = new ScopedMarketReadSet.CheckoutAliasRead(owner))
+            {
+                using var first = ScopedMarketReadSet.OpenBorrowedForCheckout(owner, aliases);
+                using var second = ScopedMarketReadSet.OpenBorrowedForCheckout(owner, aliases);
+                bool decodedNewAlias = first.TryReadStockSource(nextDefinition, out var freshSource);
+                int beforeFirst = first.Available(nextDefinition);
+                int beforeSecond = second.Available(nextDefinition);
+                var firstTake = first.Consume(nextDefinition, 1);
+                int afterFirst = first.Available(nextDefinition);
+                var secondTake = second.Consume(nextDefinition, 1);
+                int afterSecond = second.Available(nextDefinition);
+                bool independent = decodedNewAlias && freshSource.Ordinal == owner.inventory.market.parts.IndexOf(stock) &&
+                    firstTake.Quote.LocalUnits > 0 && secondTake.Quote.LocalUnits > 0 &&
+                    afterFirst < beforeFirst && afterSecond < beforeSecond && beforeFirst == beforeSecond &&
+                    stock.units == sourceUnits;
+                report.Check("aliases/next-owner-turn-and-independent-overlays",
+                    aliases.BuildCount == 1 && independent,
+                    "nextOwnerTurnBuilds=" + aliases.BuildCount + ";newAliasOrdinal=" + freshSource.Ordinal +
+                    ";expectedOrdinal=" + owner.inventory.market.parts.IndexOf(stock) + ";before=" + beforeFirst +
+                    ";firstLocal=" + firstTake.Quote.LocalUnits + ";firstAfter=" + afterFirst +
+                    ";secondLocal=" + secondTake.Quote.LocalUnits + ";secondAfter=" + afterSecond);
+            }
         }
 
         static string CaptureError(Action action)
