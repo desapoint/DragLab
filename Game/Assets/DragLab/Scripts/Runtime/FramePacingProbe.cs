@@ -92,6 +92,41 @@ namespace DragLab.Runtime
         string[] partsSamplePhases;
         int partsSampleCount;
         bool measureCartQueryWork,cartQueryMeasured,partsWorkMeasured;
+        bool measureCheckoutWork, checkoutPending;
+        int checkoutSequence;
+        const int CheckoutWorkCapacity = 256;
+        List<CheckoutWorkRow> checkoutWorkRows;
+        internal enum CheckoutPhase { QuoteIssue, Accept, HeldDealerPresence, Assemble, QuoteRecheck, OwnerPatch, QueueCommit, Publish, Reconcile, Recovery }
+        struct CheckoutWorkRow { public int operation, frame; public CheckoutPhase phase; public long ticks, bytes; public bool success; }
+        internal static bool CheckoutWorkEnabled => instance != null && instance.measureCheckoutWork;
+        internal static void SetCheckoutPending(bool pending) { if (CheckoutWorkEnabled) instance.checkoutPending = pending; }
+        internal static int BeginCheckoutWork() => CheckoutWorkEnabled ? ++instance.checkoutSequence : 0;
+        internal static CheckoutWorkScope MeasureCheckoutWork(int operation, CheckoutPhase phase)
+            => CheckoutWorkEnabled && instance.checkoutWorkRows != null && instance.checkoutWorkRows.Count < CheckoutWorkCapacity
+                ? new CheckoutWorkScope(instance, operation, phase) : null;
+        internal sealed class CheckoutWorkScope : IDisposable
+        {
+            readonly FramePacingProbe owner;
+            readonly int operation;
+            readonly CheckoutPhase phase;
+            readonly long start, allocated;
+            bool success;
+            internal CheckoutWorkScope(FramePacingProbe probe, int operation, CheckoutPhase phase)
+            {
+                owner = probe;
+                this.operation = operation; this.phase = phase;
+                success = false;
+                start = Stopwatch.GetTimestamp();
+                allocated = GC.GetAllocatedBytesForCurrentThread();
+            }
+            internal void Complete() => success = true;
+            public void Dispose()
+            {
+                long bytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
+                owner.checkoutWorkRows.Add(new CheckoutWorkRow { operation = operation, frame = Time.frameCount,
+                    phase = phase, ticks = Stopwatch.GetTimestamp() - start, bytes = bytes, success = success });
+            }
+        }
         long cartListingProofHits,cartListingValidationRuns;
         int cartRefreshDepth;
         string folder;
@@ -222,6 +257,8 @@ namespace DragLab.Runtime
             instance = new GameObject("Opt-in frame pacing diagnostics").AddComponent<FramePacingProbe>();
             instance.folder = Path.GetFullPath(args[index + 1]);
             instance.measureCartQueryWork = Array.IndexOf(args, "--draglab-cart-query-work-probe") >= 0;
+            instance.measureCheckoutWork = Array.IndexOf(args, "--draglab-checkout-work-probe") >= 0;
+            if (instance.measureCheckoutWork) instance.checkoutWorkRows = new List<CheckoutWorkRow>(CheckoutWorkCapacity);
             if (Array.IndexOf(args, "--draglab-parts-work-probe") >= 0)
             {
                 instance.partsTicks = new long[(int)PartsPhase.Count];
@@ -424,8 +461,18 @@ namespace DragLab.Runtime
                 }
             }
             WritePartsWork();
+            if (measureCheckoutWork && !checkoutPending) WriteCheckoutWork();
             gcAllocated.Dispose();
             WriteEngineMarkerRows();
+        }
+        void WriteCheckoutWork()
+        {
+            if (checkoutWorkRows.Count == 0) return;
+            using var writer = new StreamWriter(Path.Combine(folder, "checkout-work.csv"), false, new UTF8Encoding(false));
+            writer.WriteLine("operation,frame,phase,elapsedMs,mainThreadAllocatedBytes,success");
+            foreach (var row in checkoutWorkRows)
+                writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0},{1},{2},{3:F4},{4},{5}", row.operation,
+                    row.frame, row.phase, row.ticks * 1000.0 / Stopwatch.Frequency, row.bytes, row.success ? 1 : 0));
         }
         void WriteEngineMarkerRows()
         {

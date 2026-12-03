@@ -18,6 +18,9 @@ namespace DragLab.Runtime
         ScopedCartPayment payment;
         bool preparing;
         bool canceledAfterBaseline;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        int checkoutWorkOperation;
+#endif
 
         internal TypedCheckoutOperation(TypedCheckoutCoordinator coordinator)
             => this.coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
@@ -33,10 +36,19 @@ namespace DragLab.Runtime
             if (coordinator.HasPending || lease != null || acceptedQuote == null)
             { error = "A free checkout operation and an active quote are required."; return false; }
 
-            return ProfileStore.TryBeginTypedOperation(owner, coordinator,
+            bool began = ProfileStore.TryBeginTypedOperation(owner, coordinator,
                 (ProfileStore.TypedOwnerLease admitted, TypedSaveSlotBinding binding, out string startError) =>
                 {
-                    var acceptedPayment = acceptedQuote.AcceptLeased(owner, admitted, draft, acceptedTick, policy);
+                    ScopedCartPayment acceptedPayment;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                    using (var scope = FramePacingProbe.MeasureCheckoutWork(0, FramePacingProbe.CheckoutPhase.Accept))
+                    {
+#endif
+                    acceptedPayment = acceptedQuote.AcceptLeased(owner, admitted, draft, acceptedTick, policy);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                    scope?.Complete();
+                    }
+#endif
                     var request = CheckoutBaselineRequest.FromPayment(acceptedQuote.Terms.CarId, acceptedPayment);
                     // Worker dispatch captures only these detached keys and the durable owner proof.
                     if (!coordinator.TryBegin(binding, acceptedQuote.OwnerReceipt, request, out startError)) return false;
@@ -44,6 +56,14 @@ namespace DragLab.Runtime
                     payment = acceptedPayment;
                     return true;
                 }, out lease, out error);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            if (began)
+            {
+                checkoutWorkOperation = FramePacingProbe.BeginCheckoutWork();
+                FramePacingProbe.SetCheckoutPending(true);
+            }
+#endif
+            return began;
         }
 
         internal void Poll()
@@ -66,17 +86,55 @@ namespace DragLab.Runtime
                 if (!ProfileStore.TryGetRetainedCommandOwner(lease, out _, out _))
                     throw new InvalidOperationException("The selected checkout owner changed before preparation.");
                 var baseline = coordinator.PendingBaseline;
-                var command = CheckoutCommandAssembly.Prepare(quote.Terms, quote.Terms.QuoteId, payment, baseline,
-                    CheckoutCommandAssembly.CaptureHeldDealerPresence(lease.Profile, baseline));
-                preparePublication?.Invoke(payment, baseline, command);
-                quote.VerifyOwnerForAssembly(lease);
-                ProfileStore.PrepareTypedCheckoutPublication(lease, payment, baseline, command);
-                if (coordinator.TryCommit(command, out error))
+                IReadOnlyList<string> heldDealerIds;
+                TypedCheckoutWriteCommand command;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                using (var scope = FramePacingProbe.MeasureCheckoutWork(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.HeldDealerPresence))
                 {
-                    quote = null;
-                    payment = null;
-                    return true;
+#endif
+                    heldDealerIds = CheckoutCommandAssembly.CaptureHeldDealerPresence(lease.Profile, baseline);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                    scope?.Complete();
                 }
+                using (var scope = FramePacingProbe.MeasureCheckoutWork(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.Assemble))
+                {
+#endif
+                    command = CheckoutCommandAssembly.Prepare(quote.Terms, quote.Terms.QuoteId, payment, baseline, heldDealerIds);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                    scope?.Complete();
+                }
+#endif
+                preparePublication?.Invoke(payment, baseline, command);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                using (var scope = FramePacingProbe.MeasureCheckoutWork(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.QuoteRecheck))
+                {
+#endif
+                    quote.VerifyOwnerForAssembly(lease);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                    scope?.Complete();
+                }
+                using (var scope = FramePacingProbe.MeasureCheckoutWork(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.OwnerPatch))
+                {
+#endif
+                    ProfileStore.PrepareTypedCheckoutPublication(lease, payment, baseline, command);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                    scope?.Complete();
+                }
+                using (var scope = FramePacingProbe.MeasureCheckoutWork(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.QueueCommit))
+                {
+#endif
+                    if (coordinator.TryCommit(command, out error))
+                    {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                        scope?.Complete();
+#endif
+                        quote = null;
+                        payment = null;
+                        return true;
+                    }
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                }
+#endif
             }
             catch (Exception ex) { error = ex.Message; }
             finally { preparing = false; }
@@ -97,11 +155,32 @@ namespace DragLab.Runtime
             return true;
         }
 
-        internal bool TryReconcile(out string error) => coordinator.TryReconcile(out error);
+        internal bool TryReconcile(out string error)
+        {
+            bool reconciled;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            using (var scope = FramePacingProbe.MeasureCheckoutWork(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.Reconcile))
+            {
+#endif
+                reconciled = coordinator.TryReconcile(out error);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                if (reconciled) scope?.Complete();
+            }
+#endif
+                return reconciled;
+        }
 
         internal bool TryPublish(out string error)
         {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            using (var scope = FramePacingProbe.MeasureCheckoutWork(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.Publish))
+            {
+#endif
             if (!ProfileStore.TryPublishTypedCheckout(Lease, out error)) return false;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                scope?.Complete();
+            }
+#endif
             Clear();
             return true;
         }
@@ -118,16 +197,21 @@ namespace DragLab.Runtime
                 return false;
             }
 
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            using (var scope = FramePacingProbe.MeasureCheckoutWork(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.Recovery))
+            {
+#endif
             if (!ProfileStore.TryControlledRecoveryLoad(lease, out var loaded, out var receipt, out error)) return false;
             var result = committed.Result;
             try
             {
-                // The controlled load authenticated this exact intent and result
-                // inside the same SQLite snapshot it used to materialize the owner.
                 if (!ProfileStore.TryCompleteControlledRecovery(lease, loaded, receipt, command.ExpectedBinding.ResetGeneration,
                     committed.DurableCommit.Value, result.LedgerAfter, out error)) return false;
                 recovered = loaded;
                 Clear();
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                scope?.Complete();
+#endif
                 return true;
             }
             catch (Exception failure)
@@ -139,6 +223,9 @@ namespace DragLab.Runtime
             {
                 if (recovered == null) ProfileStore.AbandonControlledRecoveryLoad(lease);
             }
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            }
+#endif
         }
 
         internal bool TryDismissTerminal(out string error)
@@ -161,6 +248,10 @@ namespace DragLab.Runtime
 
         void Clear()
         {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            FramePacingProbe.SetCheckoutPending(false);
+            checkoutWorkOperation = 0;
+#endif
             lease = null;
             quote = null;
             payment = null;

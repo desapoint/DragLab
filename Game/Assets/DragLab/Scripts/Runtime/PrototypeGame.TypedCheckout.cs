@@ -43,7 +43,16 @@ namespace DragLab.Runtime
             RefreshOwnerAfterCheckoutFailure();
             if (!RequestNativePartsLayoutWarmup(profile.catalog))
                 throw new InvalidOperationException("Preparing the parts catalogue. Open checkout again shortly.");
-            var quote = TypedCheckoutQuote.Issue(profile, cart, RuntimeEntropy.UtcNow.Ticks, Costs.quoteSeconds, PricingPolicy);
+            TypedCheckoutQuote quote;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            using (var scope = FramePacingProbe.MeasureCheckoutWork(0, FramePacingProbe.CheckoutPhase.QuoteIssue))
+            {
+#endif
+            quote = TypedCheckoutQuote.Issue(profile, cart, RuntimeEntropy.UtcNow.Ticks, Costs.quoteSeconds, PricingPolicy);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                scope?.Complete();
+            }
+#endif
             nativeCheckoutState = NativeCartCheckoutState.Idle;
             nativeCheckoutStatus = null;
             return quote;

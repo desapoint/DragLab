@@ -35,7 +35,14 @@ namespace DragLab.Runtime
         void Log(string message, string trace, LogType type)
         { if (type == LogType.Error || type == LogType.Exception || type == LogType.Assert) { errors++; report.AppendLine(message); } }
         void Check(bool ok, string label) { checks++; if (!ok) throw new InvalidOperationException(label); report.AppendLine("PASS: " + label); }
-        void Update() { if (started > 0 && Time.realtimeSinceStartup - started > timeoutSeconds) Finish(new TimeoutException("Native shell probe timeout")); }
+        void Update()
+        {
+#if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
+            ObserveScaledCheckoutState();
+#endif
+            if (started > 0 && Time.realtimeSinceStartup - started > timeoutSeconds)
+                Finish(new TimeoutException("Native shell probe timeout"));
+        }
         void Finish(Exception exception = null)
         {
             report.AppendLine("Checks: " + checks + " / runtime errors: " + errors);
@@ -110,6 +117,13 @@ namespace DragLab.Runtime
                 {
                     if (scaledSaveReplay + 1 >= args.Length) throw new ArgumentException("Scaled save replay needs a workload.");
                     yield return ScaledSaveChecks(input, args[scaledSaveReplay + 1]);
+                    yield break;
+                }
+                int scaledCheckout = Array.IndexOf(args, "--draglab-s07-scaled-checkout");
+                if (scaledCheckout >= 0)
+                {
+                    if (scaledCheckout + 1 >= args.Length) throw new ArgumentException("Scaled checkout replay needs a workload.");
+                    yield return TypedCheckoutScaledChecks(input, args[scaledCheckout + 1]);
                     yield break;
                 }
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-reset-required-only-verify")>=0){yield return IncompatibleSaveChecks(input);yield break;}
@@ -344,13 +358,13 @@ namespace DragLab.Runtime
         IEnumerator TogglePresentationForChecks() =>
             SetPresentationForChecks(!InterfaceComparison.IsReplacement(game.ComparisonRoute));
 
-        IEnumerator Click(WindowsKeyboardProbe input, string id)
+        IEnumerator Click(WindowsKeyboardProbe input, string id, Action onReleased = null)
         {
             var target = shell.Root.Q(id);
             if (target == null) throw new InvalidOperationException("Native click target is missing: " + id);
-            yield return Click(input, target);
+            yield return Click(input, target, onReleased);
         }
-        IEnumerator Click(WindowsKeyboardProbe input, VisualElement target)
+        IEnumerator Click(WindowsKeyboardProbe input, VisualElement target, Action onReleased = null)
         {
             if(target==null)throw new InvalidOperationException("Native click target is missing.");
             // Let layout settle and deliver pointer movement separately from the press.
@@ -365,6 +379,7 @@ namespace DragLab.Runtime
             yield return null;
             yield return new WaitForSecondsRealtime(.08f);
             input.MouseButtonAt((int)(rect.center.x * scale), (int)(rect.center.y * scale), false);
+            onReleased?.Invoke();
             yield return null;
             yield return new WaitForSecondsRealtime(.2f);
         }
