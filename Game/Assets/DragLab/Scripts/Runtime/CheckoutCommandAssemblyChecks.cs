@@ -343,7 +343,7 @@ namespace DragLab.Runtime
                 "strict reopen preserves every unrelated used listing and order");
         }
 
-        static TypedCheckoutWriteCommand Assemble(SqliteStateLoadResult initial, TypedSaveSlotBinding binding,
+        internal static TypedCheckoutWriteCommand Assemble(SqliteStateLoadResult initial, TypedSaveSlotBinding binding,
             PartCartLine row, string operationId, out ScopedCartPayment payment)
         {
             var owner = initial.LoadedProfile;

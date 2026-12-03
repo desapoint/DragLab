@@ -58,7 +58,7 @@ namespace DragLab.Infrastructure
                 {
                     // Ordinary backup work can finish after a newer reset. Only
                     // publish a copy from the current generation for this path.
-                    using (var current = new SqliteNative(path))
+                    using (var current = new SqliteNative(path, create: false))
                     {
                         current.Exec("BEGIN IMMEDIATE");
                         if (current.Scalar("PRAGMA user_version") != "4" ||

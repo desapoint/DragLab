@@ -215,6 +215,23 @@ namespace DragLab.Editor
             Debug.Log("S07 shared checkout owner lease regressions RESULT PASS");
         }
 
+        public static void RunAuxiliarySchemaRefillRegression()
+        {
+            if (!Application.isBatchMode || EditorApplication.isPlaying)
+                throw new InvalidOperationException("Use a separate batch Editor outside Play Mode.");
+            var args = Environment.GetCommandLineArgs();
+            int at = Array.IndexOf(args, "--draglab-s07-aux-run");
+            if (at < 0 || at + 1 >= args.Length ||
+                !System.Text.RegularExpressions.Regex.IsMatch(args[at + 1], @"\Adiagnostic-[a-z0-9-]{1,45}\z"))
+                throw new ArgumentException("Provide --draglab-s07-aux-run diagnostic-<name>.");
+            string checkpoint = "S07AUX/" + args[at + 1] + "/v3";
+            if (Directory.Exists(Path.Combine(Application.dataPath, "../../reports/save-refactor/", checkpoint)))
+                throw new IOException("Choose a new auxiliary regression directory.");
+            SqlitePluginSetup.Configure();
+            VerifyScopedManagedChecks(checkpoint, "typed-refill", TypedFluidRefillCommitChecks.Run);
+            Debug.Log("S07 existing typed refill writer regression RESULT PASS");
+        }
+
         // Later checkpoints must select their own report root explicitly, so a
         // regression cannot silently replace an earlier checkpoint's evidence.
         public static void RunTypedFluidRefillPilotCheckpoint()

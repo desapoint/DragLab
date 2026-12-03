@@ -322,12 +322,7 @@ namespace DragLab.Infrastructure
         }
         static SqliteNative Open(string path,bool create=true,Func<string,PlayerProfile> validateMigration=null)
             =>Open(path,create,validateMigration,out _);
-        static SqliteNative OpenCurrentForCommand(string path)
-        {
-            if(migrations==null)throw new InvalidOperationException("The state owner must prepare storage before dispatching typed commands.");
-            return Open(path,false,null,out _,true);
-        }
-        static SqliteNative Open(string path,bool create,Func<string,PlayerProfile> validateMigration,out PlayerProfile migratedProfile,bool requireCurrentSchema=false)
+        static SqliteNative Open(string path,bool create,Func<string,PlayerProfile> validateMigration,out PlayerProfile migratedProfile)
         {
             migratedProfile=null;
             if(File.Exists(path)&&!IsDatabase(path)&&!(create&&new FileInfo(path).Length==0)){string text=File.ReadAllText(path,Encoding.UTF8);if(text.TrimStart().StartsWith("{")){var version=StateRows.Fields(text.Trim()).FirstOrDefault(f=>f.Key=="saveVersion").Value;if(int.TryParse(version,out int contract)&&contract>MechanicsOwnership.SaveVersion)throw new NotSupportedException("Unexpected future save format; original preserved.");}throw new InvalidDataException("Not a SQLite save database.");}
@@ -337,8 +332,6 @@ namespace DragLab.Infrastructure
                 int version=int.Parse(db.Scalar("PRAGMA user_version"),CultureInfo.InvariantCulture),app=int.Parse(db.Scalar("PRAGMA application_id"),CultureInfo.InvariantCulture);
                 if(version>SchemaVersion)throw new NotSupportedException("Newer save database schema; writes are blocked.");
                 if(app!=0&&app!=ApplicationId)throw new NotSupportedException("Database belongs to another application.");
-                if(requireCurrentSchema&&version!=SchemaVersion)
-                    throw new NotSupportedException("Load and validate the current save schema before running typed commands.");
                 if(version==0&&db.Scalar("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1")!=null)throw new InvalidDataException("Unversioned populated database cannot be treated as a new save.");
                 if(version>0){var history=db.Query("SELECT version,checksum FROM schema_migrations ORDER BY version");if(history.Count!=version)throw new InvalidDataException("Incomplete migration history.");for(int i=0;i<history.Count;i++){if(int.Parse(history[i][0],CultureInfo.InvariantCulture)!=i+1||!HistoryMatches(migrations[i],history[i][1]))throw new NotSupportedException("Migration history does not match this build.");}}
                 if(version==1)VerifySchema1State(db,path,true);
@@ -1051,9 +1044,6 @@ namespace DragLab.Infrastructure
             }
         }
         internal static void DrainBackups(){System.Threading.Tasks.Task worker;lock(backupGate)worker=backupWorker;worker?.GetAwaiter().GetResult();}
-        internal static void WriteCheckpoint(string path,string run,string json){lock(gate){using(var db=Open(path,false)){db.Exec("BEGIN IMMEDIATE");try{using(var s=db.Prepare("INSERT INTO pending_checkpoints(run_id,payload) VALUES(?,?) ON CONFLICT(run_id) DO UPDATE SET payload=excluded.payload"))s.Execute(run,json);db.Exec("COMMIT");}catch{db.Exec("ROLLBACK");throw;}}}}
-        internal static string[] Checkpoints(string path){lock(gate){if(!File.Exists(path))return Array.Empty<string>();using(var db=Open(path,false))return db.Query("SELECT payload FROM pending_checkpoints ORDER BY run_id").Select(r=>r[0]).ToArray();}}
-        internal static void ClearCheckpoints(string path){lock(gate){if(!File.Exists(path))return;using(var db=Open(path,false))db.Exec("DELETE FROM pending_checkpoints");}}
         internal static void RecoverBackup(string primary,string backup){lock(gate){using(var db=Open(backup,false)){string temp=primary+".recover.tmp";if(File.Exists(temp))File.Delete(temp);db.Backup(temp);string corrupt=primary+".corrupt-"+DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;foreach(string suffix in new[]{"-wal","-shm","-journal"})if(File.Exists(primary+suffix))File.Move(primary+suffix,corrupt+suffix);if(File.Exists(primary))File.Replace(temp,primary,corrupt);else File.Move(temp,primary);}Invalidate();}}
         internal static void AtomicText(string path,string text){Directory.CreateDirectory(Path.GetDirectoryName(path));string temp=path+".tmp";using(var file=new FileStream(temp,FileMode.Create,FileAccess.Write,FileShare.None)){byte[] bytes=Encoding.UTF8.GetBytes(text);file.Write(bytes,0,bytes.Length);file.Flush(true);}if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);}
     }

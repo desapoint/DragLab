@@ -16,7 +16,7 @@ namespace DragLab.Infrastructure
     {
         [Serializable] sealed class Data { public int version=1; public long baseRevision; public RunCheckpoint checkpoint; }
         [Serializable] sealed class Envelope { public string payload, sha256; }
-        sealed class Request { public string path; public Data data; public string json; }
+        sealed class Request { public string path; public Data data; public string json; public long storageCommit; }
         static readonly object gate=new object();
         static Request pending;
         static Task worker;
@@ -51,7 +51,8 @@ namespace DragLab.Infrastructure
                     if(lastPath==profilePath&&lastRun==copy.runId&&copy.tick<=lastTick)throw new InvalidOperationException("Journal tick must advance.");
                     if(lastPath==profilePath&&lastRun==copy.runId)ValidateProgress(lastSnapshot,copy);
                     if(lastPath!=null&&lastPath!=profilePath&&worker!=null&&!worker.IsCompleted)throw new InvalidOperationException("Another profile journal is still writing.");
-                    var data=new Data {baseRevision=profile.revision,checkpoint=copy};pending=new Request {path=profilePath,data=data,json=JsonUtility.ToJson(data)};
+                    var data=new Data {baseRevision=profile.revision,checkpoint=copy};
+                    pending=new Request {path=profilePath,data=data,json=JsonUtility.ToJson(data),storageCommit=profile.storageCommit};
                     lastPath=profilePath;lastRun=copy.runId;lastTick=copy.tick;lastSnapshot=copy;
                     if(worker==null||worker.IsCompleted)worker=Task.Run((Action)WriteLoop);
                 }
@@ -65,7 +66,13 @@ namespace DragLab.Infrastructure
                 Request request;
                 lock(gate){request=pending;pending=null;if(request==null){worker=null;return;}}
                 try {
-                    if(ProfileStore.DatabasePath(request.path)){SqliteStateStore.WriteCheckpoint(request.path,request.data.checkpoint.runId,request.json);lock(gate)failure=null;continue;}
+                    if(ProfileStore.DatabasePath(request.path))
+                    {
+                        SqliteStateStore.WriteCheckpoint(request.path, request.data.checkpoint.runId, request.json,
+                            request.storageCommit, request.data.baseRevision);
+                        lock(gate)failure=null;
+                        continue;
+                    }
                     string path=JournalPath(request.path),temp=path+".tmp";
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
                     string payload=request.json;

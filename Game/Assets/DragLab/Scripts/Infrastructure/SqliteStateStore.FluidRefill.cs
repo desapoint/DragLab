@@ -34,15 +34,15 @@ namespace DragLab.Infrastructure
                     if (!File.Exists(actualBinding.CanonicalPath) || !IsDatabase(actualBinding.CanonicalPath))
                         return new TypedFluidRefillOutcome(TypedFluidRefillStatus.OutcomeUnknown, null,
                             "Selected save database is unavailable for receipt lookup.");
-                    using (var db = OpenCurrentForCommand(actualBinding.CanonicalPath))
+                    using (var db = OpenPreparedAuxiliaryPrimary(actualBinding.CanonicalPath))
                     {
-                        VerifyV3HeaderForCommand(db);
                         db.Exec("BEGIN IMMEDIATE");
                         bool committed = false;
                         bool commitStarted = false;
                         bool receiptChecked = false;
                         try
                         {
+                        int schema = VerifyAuxiliarySchema(db);
                         FailureInjection?.Invoke("fluid-refill:after-begin");
                         long generation = ReadNonnegativeMeta(db, "reset_generation");
                         long commit = ReadNonnegativeMeta(db, "commit_id");
@@ -162,7 +162,7 @@ namespace DragLab.Infrastructure
                             commitStarted = true;
                             db.Exec("COMMIT");
                             committed = true;
-                            ScheduleBackup(actualBinding.CanonicalPath);
+                            ScheduleBackup(actualBinding.CanonicalPath, schema);
                             FailureInjection?.Invoke("fluid-refill:after-commit-before-cache");
                             InvalidateRowsAfterTypedCommit(actualBinding.CanonicalPath, nextCommit);
                             ObserveCost("resident-cache-bytes", 0);
@@ -222,13 +222,13 @@ namespace DragLab.Infrastructure
                     ValidateBinding(command, actualBinding);
                     if (!File.Exists(actualBinding.CanonicalPath) || !IsDatabase(actualBinding.CanonicalPath))
                         return new TypedFluidRefillOutcome(TypedFluidRefillStatus.OutcomeUnknown, null, "Save database is unavailable for receipt reconciliation.");
-                    using (var db = OpenCurrentForCommand(actualBinding.CanonicalPath))
+                    using (var db = OpenPreparedAuxiliaryPrimary(actualBinding.CanonicalPath))
                     {
-                        VerifyV3HeaderForCommand(db);
                         db.Exec("BEGIN IMMEDIATE");
                         bool finished = false;
                         try
                         {
+                            VerifyAuxiliarySchema(db);
                             long generation = ReadNonnegativeMeta(db, "reset_generation");
                             long commit = ReadNonnegativeMeta(db, "commit_id");
                             ResolveResetIntent(actualBinding.CanonicalPath, generation, commit);
@@ -283,12 +283,6 @@ namespace DragLab.Infrastructure
                 !string.Equals(Path.GetFullPath(binding.CanonicalPath), binding.CanonicalPath,
                     Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                 throw new RefillRejectedException("Selected save binding changed.");
-        }
-        static void VerifyV3HeaderForCommand(SqliteNative db)
-        {
-            if (RefillScalar(db, "schema-header-excluded", "PRAGMA user_version") != SchemaVersion.ToString(CultureInfo.InvariantCulture) ||
-                RefillScalar(db, "schema-header-excluded", "PRAGMA application_id") != ApplicationId.ToString(CultureInfo.InvariantCulture))
-                throw new InvalidDataException("Direct typed refill requires the current migrated save schema.");
         }
         static long ReadNonnegativeMeta(SqliteNative db, string key)
         {

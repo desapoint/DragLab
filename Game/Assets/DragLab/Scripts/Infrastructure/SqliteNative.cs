@@ -45,9 +45,10 @@ namespace DragLab.Infrastructure
         internal bool IsInTransaction => handle == IntPtr.Zero
             ? throw new ObjectDisposedException(nameof(SqliteNative))
             : sqlite3_get_autocommit(handle) == 0;
-        public SqliteNative(string path,bool readOnly=false)
+        public SqliteNative(string path,bool readOnly=false,bool create=true)
         {
-            int result=sqlite3_open_v2(Utf8(path),out handle,readOnly?1|0x10000:2|4|0x10000,IntPtr.Zero);
+            int mode = readOnly ? 1 : 2 | (create ? 4 : 0);
+            int result=sqlite3_open_v2(Utf8(path),out handle,mode|0x10000,IntPtr.Zero);
             if(result!=0){string error=String(sqlite3_errmsg(handle));Dispose();throw new IOException("SQLite open: "+error);}
             sqlite3_busy_timeout(handle,1500);Exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;");
             if(!readOnly)Exec("PRAGMA synchronous=FULL;");

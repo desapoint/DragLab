@@ -24,7 +24,7 @@ namespace DragLab.Infrastructure
                     string path = binding.CanonicalPath;
                     if (path != Primary(path) || migrations == null || !IsDatabase(path))
                         return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, "Selected checkout database is unavailable.");
-                    using var db = new SqliteNative(path);
+                    using var db = new SqliteNative(path, create: false);
                     db.Exec("BEGIN IMMEDIATE");
                     bool verifiedAbsent = false;
                     try
