@@ -6,14 +6,17 @@ import subprocess
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from repository_discovery import source_files
+from repository_discovery import CHECKPOINT_RECEIPT, checkpoint_files, source_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED_DIRS = (
     "Game/Builds",
     "Game/Library",
+    "tools/.pytest_cache",
     "reports/branch-audit/pricing",
+    "reports/audio-previews/one-run",
+    "reports/audio-pop-comparison/one-run",
     "reports/player-fixtures",
     "reports/scene-fixtures",
     "reports/validation-batches",
@@ -21,21 +24,27 @@ GENERATED_DIRS = (
     "reports/copied-run/reports/player-fixtures",
     "reports/copied-run/reports/scene-fixtures",
     "reports/copied-run/reports/validation-batches",
+    "reports/copied-run/reports/save-refactor/S06D2B1L1D",
+    "reports/copied-run/reports/save-refactor/s06-scaled-save-fixtures",
+    "reports/copied-run/reports/save-refactor/diagnostic-reader",
     "reports/copied-run/Game/Library",
     "reports/copied-run/Game/Temp",
     "reports/copied-run/Game/Logs",
     "reports/copied-run/Game/UserSettings",
     "reports/copied-run/Game/Builds",
+    "reports/copied-run/Game/build",
     "reports/copied-run/Game/MemoryCaptures",
     "reports/copied-run/Game/Recordings",
     "reports/copied-run/Game/.utmp",
     "reports/copied-run/Game/.gradle",
     "reports/copied-run/Game/Library/Bee/Il2CppOutputProject",
     "reports/copied-run/Player/Il2CppOutputProject",
+    "reports/copied-run/tools/.test-bin",
     "reports/copied-run/TestResults",
     "reports/copied-run/viewer/node_modules",
     "reports/save-refactor/S07ReceiptProbe",
 )
+VERSIONED_EVIDENCE = "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv"
 REQUIRED_PATHS = (
     "Game/Assets/TestFixture.cs",
     "Game/Assets/Vehicle.asset",
@@ -44,7 +53,9 @@ REQUIRED_PATHS = (
     "Game/ProjectSettings/ProjectVersion.txt",
     "reports/phases/2a/before/legacy-earned-profile-v1.json",
     "reports/save-refactor/fixtures/cart-preview-legacy-trace-v1.txt",
-    "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv",
+    VERSIONED_EVIDENCE,
+    "reports/audio-previews/README.md",
+    "reports/audio-pop-comparison/README.md",
     "reports/copied-run/verification.txt",
 )
 
@@ -76,13 +87,13 @@ def main():
         shutil.copyfile(ROOT / ".rgignore", fixture / ".rgignore")
         # Use both rule sets, as rg does inside the repository.
         shutil.copyfile(ROOT / ".gitignore", fixture / ".gitignore")
-        (fixture / ".git").mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=fixture, check=True)
         for path in REQUIRED_PATHS:
             sentinel = fixture / path
             sentinel.parent.mkdir(parents=True, exist_ok=True)
             sentinel.write_text("Required test input or evidence\n", encoding="utf-8")
         for directory in GENERATED_DIRS:
-            sentinel = fixture / directory / "run" / "sentinel.txt"
+            sentinel = fixture / directory / "run" / "sentinel.md"
             sentinel.parent.mkdir(parents=True, exist_ok=True)
             sentinel.write_text("Generated test output\n", encoding="utf-8")
 
@@ -106,6 +117,12 @@ def main():
         ignored_folder.mkdir(parents=True)
         (ignored_folder / "Generated.cs").write_text("Generated C# source\n", encoding="utf-8")
         ignored_source.write_text("Generated C# source\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--force", "--", VERSIONED_EVIDENCE], cwd=fixture, check=True)
+        extra_receipt = Path(VERSIONED_EVIDENCE).with_name("pre-query-domain-sha256.txt")
+        (fixture / extra_receipt).write_text("Untracked local evidence\n", encoding="utf-8")
+        receipt = fixture / CHECKPOINT_RECEIPT
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_text("Prior archive integrity receipt\n", encoding="utf-8")
         config = fixture / "personal-rg-config"
         config.write_text("--no-ignore\n--glob=*.cs\n", encoding="utf-8")
         with (fixture / ".rgignore").open("a", encoding="utf-8") as rules:
@@ -115,10 +132,13 @@ def main():
             nested = source_files(fixture, assets, ".cs", recursive=True)
             vehicles = source_files(fixture, assets, ".asset")
             ignored = source_files(fixture, ignored_folder, ".cs", recursive=True)
+            snapshot_paths = set(checkpoint_files(fixture))
         expected_nested = sorted([assets / "TestFixture.cs", assets / "Tests/NestedFixture.cs"])
         if (direct != [assets / "TestFixture.cs"] or nested != expected_nested
                 or vehicles != [assets / "Vehicle.asset"] or ignored):
             raise SystemExit("Scoped source discovery ignored the repository rules or included the wrong paths.")
+        if snapshot_paths != expected | {config.name}:
+            raise SystemExit("Checkpoint inputs lost required evidence or included ignored source/output.")
 
     print(f"PASS: {len(tracked)} tracked paths visible, {len(GENERATED_DIRS)} generated directories pruned")
 

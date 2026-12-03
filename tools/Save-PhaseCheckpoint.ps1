@@ -11,25 +11,32 @@ $taskBuild = Join-Path $taskRoot 'Game/Builds/Windows'
 $taskSuffix = if($Revision){'-'+$Revision}else{''}
 $taskZip = Join-Path $taskDestination "Windows-checkpoint$taskSuffix.zip"
 if (Test-Path -LiteralPath $taskZip) { throw 'Checkpoint already exists; choose an explicit new checkpoint instead of overwriting it.' }
-Compress-Archive -LiteralPath $taskBuild -DestinationPath $taskZip -CompressionLevel Fastest
 $taskSourceZip=Join-Path $taskDestination "source-checkpoint$taskSuffix.zip"
-if($Phase -eq '3h') {
-    # Preserve repository-relative paths and required migration/report fixtures.
-    # Git's inventory excludes local caches, players, raw saves and older archives.
-    if(Test-Path -LiteralPath $taskSourceZip){throw 'Source checkpoint already exists.'}
-    $taskFiles=& git -c core.quotepath=false -C $taskRoot ls-files --cached --others --exclude-standard
-    if($LASTEXITCODE -ne 0){throw 'Cannot inventory versioned source.'}
-    $taskSourceArchive=[IO.Compression.ZipFile]::Open($taskSourceZip,[IO.Compression.ZipArchiveMode]::Create)
-    try {
-        foreach($taskRelative in ($taskFiles | Sort-Object -Unique)) {
-            $taskAbsolute=[IO.Path]::GetFullPath((Join-Path $taskRoot $taskRelative))
-            if(!$taskAbsolute.StartsWith($taskRoot+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Source inventory escaped workspace.'}
-            if(Test-Path -LiteralPath $taskAbsolute -PathType Leaf){[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($taskSourceArchive,$taskAbsolute,$taskRelative.Replace('\','/'),[IO.Compression.CompressionLevel]::Fastest)|Out-Null}
+if(Test-Path -LiteralPath $taskSourceZip){throw 'Source checkpoint already exists.'}
+$taskInventoryArgs = @('-B', (Join-Path $PSScriptRoot 'repository_discovery.py'))
+if($Phase -ne '3h'){$taskInventoryArgs += '--small'}
+$taskInventory = & python @taskInventoryArgs
+if($LASTEXITCODE -ne 0){throw 'Cannot inventory checkpoint source.'}
+$taskFiles = ConvertFrom-Json -InputObject $taskInventory
+if(!$taskFiles.Count){throw 'Checkpoint source inventory is empty.'}
+
+Compress-Archive -LiteralPath $taskBuild -DestinationPath $taskZip -CompressionLevel Fastest
+$taskSourceArchive=[IO.Compression.ZipFile]::Open($taskSourceZip,[IO.Compression.ZipArchiveMode]::Create)
+try {
+    foreach($taskRelative in $taskFiles) {
+        $taskEntry = $taskRelative
+        if($Phase -ne '3h') {
+            # Keep the historical entry paths for the smaller phase archives.
+            if($taskRelative -match '^Game/Assets/(DragLab/.+)$' -or
+               $taskRelative -match '^Game/((?:Packages|ProjectSettings)/.+)$') {
+                $taskEntry = $Matches[1]
+            } elseif($taskRelative -notmatch '^(docs|tools)/') {continue}
         }
-    } finally {$taskSourceArchive.Dispose()}
-} else {
-    Compress-Archive -LiteralPath @((Join-Path $taskRoot 'Game/Assets/DragLab'), (Join-Path $taskRoot 'Game/Packages'), (Join-Path $taskRoot 'Game/ProjectSettings'), (Join-Path $taskRoot 'docs'), (Join-Path $taskRoot 'tools')) -DestinationPath $taskSourceZip -CompressionLevel Fastest
-}
+        $taskAbsolute=[IO.Path]::GetFullPath((Join-Path $taskRoot $taskRelative))
+        if(!$taskAbsolute.StartsWith($taskRoot+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Source inventory escaped workspace.'}
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($taskSourceArchive,$taskAbsolute,$taskEntry,[IO.Compression.CompressionLevel]::Fastest)|Out-Null
+    }
+} finally {$taskSourceArchive.Dispose()}
 if ($Phase -eq '3h') {
     # Fresh domain/native evidence is already collected under 3h. Do not relabel
     # restored historical root reports as a current acceptance gate.

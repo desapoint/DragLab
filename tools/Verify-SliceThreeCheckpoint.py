@@ -2,9 +2,10 @@
 import argparse
 import hashlib
 import re
-import subprocess
 from pathlib import Path
 from zipfile import ZipFile
+
+from repository_discovery import CHECKPOINT_RECEIPT, checkpoint_files
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--revision', default='')
@@ -15,7 +16,7 @@ source_archive = 'source-checkpoint' + suffix + '.zip'
 windows_archive = 'Windows-checkpoint' + suffix + '.zip'
 root = Path(__file__).resolve().parents[1]
 phase = root / 'reports/phases/3h'
-report = phase / 'checkpoint-integrity.txt'
+report = root / CHECKPOINT_RECEIPT
 
 def digest_file(path):
     with path.open('rb') as stream:
@@ -25,18 +26,13 @@ def digest_entry(archive, name):
     with archive.open(name) as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
-inventory = subprocess.check_output(['git', '-c', 'core.quotepath=false', 'ls-files',
-                                      '--cached', '--others', '--exclude-standard', '-z'], cwd=root)
-source_names = {name.decode('utf-8') for name in inventory.split(b'\0') if name}
-# The integrity receipt is generated after packaging and cannot hash itself.
-source_names.discard(report.relative_to(root).as_posix())
-source_names = {name for name in source_names if (root / name).is_file()}
+source_names = set(checkpoint_files(root))
 required = {'AGENTS.md', 'Game/Packages/manifest.json', 'Game/ProjectSettings/ProjectVersion.txt',
             'docs/objective.md', 'docs/SLICE_3_ACCEPTANCE.md', 'reports/SLICE_3_AUDIT.md',
             'reports/phases/2a/before/legacy-earned-profile-v1.json',
             'Game/Assets/DragLab/Editor/RaceThermalVerification.cs',
             'Game/Assets/DragLab/Editor/RaceThermalVerification.cs.meta'}
-assert required <= source_names, 'Required source/fixture files are missing from Git inventory'
+assert required <= source_names, 'Required source/fixture files are missing from checkpoint inventory'
 lines = ['3H checkpoint integrity / complete source and runnable Windows folder']
 for filename, expected, base in [
     (source_archive, source_names, root),
