@@ -77,6 +77,14 @@ The owner prepares the physical list edits, car and engine topology, witnessed s
 
 Publication requires the original retained lease, the same prepared command, the exact durable commit and matching live before-images. It applies on the owner thread and acknowledges the result once. Changed dependencies or an observed newer commit keep the purchase retained for controlled recovery. The native dialog, its view invalidation, and device and frame acceptance remain part of native activation.
 
+### Native confirmation and recovery
+
+The current selected save issues this typed quote from the native cart. The dialog displays the typed payable amount and delivery fee. Confirm admits one operation, then the owner loop advances preparation and publication as the two SQLite worker stages become ready. The dialog keeps its controls and content while it waits. A definite failure leaves the visible draft in place and enables a fresh review. A confirmed rollback or authenticated absence retains owner proof when the same snapshot also verifies the scoped before-images, market allocation and receipt window. If that scope cannot be verified, an explicit review can reload the current owner, preserving the draft for the same car and using the reservation and dealer values that survived in storage.
+
+Check save reads the original operation only. Recover verifies the canonical intent and result in the same pinned SQLite snapshot as the candidate owner. At the original result commit it also checks the economy and scoped physical after-images. A later commit may legitimately change physical state or evict the bounded economy receipt. It still requires the exact checkout operation and result and proof of any economy receipt eviction.
+
+After acknowledgement the dialog clears the purchased draft without another reservation edit. The matched hold and its supply are released by the command. A distinct authenticated hold stays identical in live and durable state as specified by durable command assembly. The old modal remains available only to explicit legacy-format fixtures. The combined checkout and engine swap keep their existing atomic bridge until their separate checkpoint.
+
 ## Required durable effects and current storage
 
 The installed owner and slot tables are relational projections. Comparing them alone would miss the physical values, inventory order and future restore behavior. A read-only probe of the final S06 `1cars-0spares/fixture/save-slot-1.sqlite3` verified schema 3 and found 39 legacy part payloads, 49 new-market chunks, eight dealer chunks, and one held cart line and supply record. Both the projected rows and the restored model must match after checkout.

@@ -28,7 +28,7 @@ namespace DragLab.Runtime
         }
         internal bool PayNow(PaymentQuote quote)
         {
-            if(BlockForManualRefill())return false;
+            if(BlockForPendingSave())return false;
             if (quote == null) return false;
             var request = JsonUtility.FromJson<PaymentRequest>(quote.RequestJson);
             return CommitParts(quote.Revision, p => PaidEconomy.Pay(p, p.catalog, Costs, PricingPolicy, quote, DragLab.Domain.RuntimeEntropy.UtcNow.Ticks, (request.kind == PaymentKind.Car || request.kind==PaymentKind.VehicleInspection) ? string.IsNullOrEmpty(request.offer.listingId)?AuthoredOffer(request.offer.model):VehicleListings.Find(p,request.offer.listingId) : null));
@@ -51,7 +51,7 @@ namespace DragLab.Runtime
         internal bool CommitNativeMaintenance(PaymentRequest request, long revision, string snapshot, int shownCost, string replacedPartId = null)
         {
             try {
-                if(BlockForManualRefill())return false;
+                if(BlockForPendingSave())return false;
                 if(request!=null&&request.kind==PaymentKind.Fluids)throw new InvalidOperationException("Confirm a current typed refill quote instead.");
                 if (screen != "Garage" || pendingAction != null) throw new InvalidOperationException("Garage is no longer available.");
                 if (profile.revision != revision || !SnapshotEquality.Profile(snapshot,profile,profile.catalog)) throw new InvalidOperationException("Car details changed. Close and reopen maintenance.");
@@ -71,7 +71,7 @@ namespace DragLab.Runtime
         internal bool CommitNativeService(string carId,long revision,string snapshot,string rebuildId=null)
         {
             try {
-                if(BlockForManualRefill())return false;
+                if(BlockForPendingSave())return false;
                 if(screen!="Garage"||pendingAction!=null||profile.revision!=revision||!SnapshotEquality.Profile(snapshot,profile,profile.catalog))throw new InvalidOperationException("Car details changed. Close and reopen maintenance.");
                 if(!CommitParts(revision,p=> {
                     if(rebuildId!=null)EngineRebuilds.Collect(p,carId,rebuildId,DragLab.Domain.RuntimeEntropy.UtcNow.Ticks);
@@ -88,7 +88,7 @@ namespace DragLab.Runtime
         }
         void QueuePayment(PaymentRequest request, int? shownCost=null)
         {
-            if(BlockForManualRefill())return;
+            if(BlockForPendingSave())return;
             if(request!=null&&request.kind==PaymentKind.Fluids)
             {
                 if(!TryQuoteManualRefill(request.carId,request.litres,request.coolantLitres,out var refill,out var error))
@@ -107,7 +107,7 @@ namespace DragLab.Runtime
         }
         void DrawPricedPaymentButton(string id, string label, PaymentRequest request, int cost, bool actionable = true)
         {
-            bool previous = GUI.enabled; GUI.enabled = previous && !ManualRefillBlocksMutation && actionable && cost >= 0 && profile.cash >= cost;
+            bool previous = GUI.enabled; GUI.enabled = previous && !PendingSaveBlocksMutation && actionable && cost >= 0 && profile.cash >= cost;
             if (PartButton(id, label + (cost < 0 ? " / unavailable" : " / " + DisplayUnits.Money(cost)))) QueuePayment(request,cost);
             GUI.enabled = previous;
             if (cost > profile.cash) GUILayout.Label("Need " + DisplayUnits.Money((cost - profile.cash)) + " more. Recovery work / idle claims / sell retained spares are available.");

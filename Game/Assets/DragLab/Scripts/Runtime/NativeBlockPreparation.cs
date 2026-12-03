@@ -12,7 +12,7 @@ namespace DragLab.Runtime
     {
         internal bool StagePreparedBlock(BlockPreparationResult plan,CartQueryLine source,BlockPreparationMode mode,IReadOnlyDictionary<PartCategory,BlockPartChoice> manual,CartRowsSnapshot expected,long revision,string carId)
         {
-            if(BlockForManualRefill())return false;
+            if(BlockForPendingSave())return false;
             if(profile.revision!=revision||Build?.instanceId!=carId||expected==null||!expected.RawEquals(CartRowsSnapshot.Capture(cart))){notice="Car or cart changed. Reopen block preparation.";return false;}
             if(plan==null||!plan.Ready){notice=plan?.Error??"Preparation unavailable.";return false;}
             try{var current=OrderedCartQueryProjection.PrepareBlock(profile,carId,source,CartQueryInput.Capture(cart),mode,manual,PricingPolicy,PrototypeGame.CartReservationsForQuery(profile),PrototypeGame.CartQueryClock());

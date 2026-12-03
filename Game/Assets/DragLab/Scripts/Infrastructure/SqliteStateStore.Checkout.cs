@@ -27,6 +27,8 @@ namespace DragLab.Infrastructure
                     using var db = new SqliteNative(path, create: false);
                     db.Exec("BEGIN IMMEDIATE");
                     bool verifiedAbsent = false;
+                    long? verifiedRollbackCommit = null;
+                    long verifiedGeneration = -1;
                     try
                     {
                         FailureInjection?.Invoke("checkout:after-begin");
@@ -59,16 +61,18 @@ namespace DragLab.Infrastructure
                                 throw new InvalidDataException("Unsupported checkout receipt observation.");
                         }
 
-                        var intent = CheckoutReceiptIntentCodec.Decode(TypedCheckoutReceiptRecords.Body(command.Intent.IntentRecord));
-                        long executionTick = executionClock?.Invoke() ?? RuntimeEntropy.UtcNow.Ticks;
-                        if (executionTick < command.Intent.AcceptedTick || executionTick >= intent.ExpiresTick)
-                            throw new InvalidDataException("Checkout quote is outside its accepted execution window.");
                         VerifyCheckoutRows(db, command.Rows);
                         VerifyCheckoutCommerce(db, command);
                         if (command.Intent.AcceptedTick < SqliteEconomyState.FromStateRecord(economy).LastEconomyUtcTicks)
                             throw new InvalidDataException("Checkout was accepted before the economy clock.");
                         VerifyCheckoutReceiptWindow(db, command);
                         byte[] aggregate = ReadCheckoutAggregate(db);
+                        verifiedRollbackCommit = commit;
+                        verifiedGeneration = generation;
+                        var intent = CheckoutReceiptIntentCodec.Decode(TypedCheckoutReceiptRecords.Body(command.Intent.IntentRecord));
+                        long executionTick = executionClock?.Invoke() ?? RuntimeEntropy.UtcNow.Ticks;
+                        if (executionTick < command.Intent.AcceptedTick || executionTick >= intent.ExpiresTick)
+                            throw new InvalidDataException("Checkout quote is outside its accepted execution window.");
                         FailureInjection?.Invoke("checkout:after-verify");
 
                         Schema4CheckoutTables.ApplyScopedRows(db, command.Rows);
@@ -105,7 +109,13 @@ namespace DragLab.Infrastructure
                         {
                             try { db.Exec("ROLLBACK"); }
                             catch { return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, error.Message); }
-                            if (verifiedAbsent) return CheckoutWriteFailure(TypedCheckoutCommitStatus.Rejected, error.Message);
+                            if (verifiedAbsent)
+                            {
+                                if (verifiedRollbackCommit.HasValue && verifiedGeneration < ResetFloor(path))
+                                    verifiedRollbackCommit = null;
+                                return new TypedCheckoutWriteOutcome(TypedCheckoutCommitStatus.Rejected, null,
+                                    error.Message, verifiedRollbackCommit, ownerUnchanged: verifiedRollbackCommit.HasValue);
+                            }
                         }
                         return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, error.Message);
                     }
@@ -128,6 +138,48 @@ namespace DragLab.Infrastructure
         {
             var result = CheckoutReceiptResultCodec.Decode(TypedCheckoutReceiptRecords.Body(observed.Result));
             return new TypedCheckoutWriteOutcome(TypedCheckoutCommitStatus.Replayed, result, null, commit);
+        }
+
+        static void VerifyCheckoutRecovery(SqliteNative db, SqliteStateLoadResult state, TypedCheckoutWriteCommand command)
+        {
+            if (state.Generation != command.ExpectedBinding.ResetGeneration || state.Commit < command.Result.CommitAfter ||
+                state.OwnerReceipt == null || state.OwnerReceipt.LedgerRevision < command.Result.LedgerAfter)
+                throw new InvalidDataException("The recovery save predates this checkout.");
+
+            var observed = TypedCheckoutReceiptStorage.ReadCanonical(db, command.Intent);
+            VerifyCheckoutReceiptFence(db, observed, state.Commit);
+            if (observed.Status != CheckoutReceiptStatus.Replayed ||
+                !TypedCheckoutReceiptRecords.Body(observed.Result).SequenceEqual(CheckoutReceiptResultCodec.Encode(command.Result)))
+                throw new InvalidDataException("The recovery save does not contain the exact checkout receipt.");
+
+            var expected = command.CreateEconomyReceipt(CheckoutReceiptIntentCodec.Decode(
+                TypedCheckoutReceiptRecords.Body(command.Intent.IntentRecord)));
+            var receipts = state.TypedData.Receipts;
+            var saved = receipts.SingleOrDefault(value => value.Id == expected.Id);
+            if (saved == null)
+            {
+                if (state.Commit == command.Result.CommitAfter || receipts.Length != FluidReceiptLimit ||
+                    receipts[0].ReceiptOrder <= expected.ReceiptOrder)
+                    throw new InvalidDataException("The recovery save is missing checkout economy evidence.");
+            }
+            else
+            {
+                var expectedItems = expected.ItemStateRecords().ToArray();
+                var actualItems = saved.ItemStateRecords().ToArray();
+                if (!CheckoutRowsEqual(expected.AsStateRecord(), saved.AsStateRecord()) || expectedItems.Length != actualItems.Length)
+                    throw new InvalidDataException("The recovery save has different checkout economy evidence.");
+                for (int i = 0; i < expectedItems.Length; i++)
+                    if (!CheckoutRowsEqual(expectedItems[i], actualItems[i]))
+                        throw new InvalidDataException("The recovery save has different checkout receipt items.");
+            }
+
+            if (state.Commit != command.Result.CommitAfter) return;
+            var expectedEconomy = new SqliteEconomyState(command.Result.CashAfter, command.Result.LedgerAfter,
+                command.Intent.AcceptedTick).AsStateRecord();
+            VerifyCheckoutRow(db, expectedEconomy, ReadCheckoutEconomy(db), true);
+            foreach (var delta in command.Rows)
+                VerifyCheckoutRow(db, delta.Key, Schema4CheckoutTables.ReadScopedRow(db, delta.Key),
+                    Schema4CheckoutTables.TracksIntegrity(delta.Key.TableName), delta.After);
         }
 
         static TypedStateRecord ReadVerifiedCheckoutAbsence(SqliteNative db, TypedCheckoutWriteCommand command, long commit)
@@ -185,8 +237,16 @@ namespace DragLab.Infrastructure
                                 break;
                             case CheckoutReceiptStatus.Absent:
                                 ReadVerifiedCheckoutAbsence(db, command, commit);
+                                bool unchanged = true;
+                                try
+                                {
+                                    VerifyCheckoutRows(db, command.Rows);
+                                    VerifyCheckoutCommerce(db, command);
+                                    VerifyCheckoutReceiptWindow(db, command);
+                                }
+                                catch (InvalidDataException) { unchanged = false; }
                                 outcome = new TypedCheckoutWriteOutcome(TypedCheckoutCommitStatus.NotCommitted, null,
-                                    "No checkout receipt exists in the authenticated primary.", commit);
+                                    "No checkout receipt exists in the authenticated primary.", commit, ownerUnchanged: unchanged);
                                 break;
                             default:
                                 outcome = CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, observed.Error);

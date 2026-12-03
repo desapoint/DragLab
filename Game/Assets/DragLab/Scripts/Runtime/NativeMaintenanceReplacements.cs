@@ -217,7 +217,7 @@ namespace DragLab.Runtime
         }
         internal bool StageNativeReplacements(string carId,MaintenanceReplacementActionProof reviewed,CartRowsSnapshot cartSnapshot,bool brokenOnly,float threshold,string[] keys)
         {
-            if(BlockForManualRefill())return false;
+            if(BlockForPendingSave())return false;
             try{
                 if(screen!="Garage"||pendingAction!=null||reviewed==null)throw new InvalidOperationException("Car or stock changed. Reopen maintenance.");
                 if(cartSnapshot==null||!cartSnapshot.RawEquals(NativeReplacementCartSnapshot(carId)))throw new InvalidOperationException("Cart changed. Reopen maintenance.");

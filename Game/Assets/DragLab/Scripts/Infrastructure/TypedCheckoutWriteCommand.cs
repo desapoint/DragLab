@@ -148,14 +148,16 @@ namespace DragLab.Infrastructure
         internal readonly CheckoutReceiptResultBody Result;
         internal readonly string Error;
         internal readonly long? DurableCommit;
+        internal readonly bool OwnerUnchanged;
 
         internal TypedCheckoutWriteOutcome(TypedCheckoutCommitStatus status, CheckoutReceiptResultBody result,
-            string error, long? durableCommit = null)
+            string error, long? durableCommit = null, bool ownerUnchanged = false)
         {
             Status = status;
             Result = result;
             Error = error;
             DurableCommit = durableCommit;
+            OwnerUnchanged = ownerUnchanged;
         }
     }
 }

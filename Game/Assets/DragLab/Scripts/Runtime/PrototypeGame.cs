@@ -67,14 +67,14 @@ namespace DragLab.Runtime
         internal RaceSimulation Race { get { return race; } }
         internal EngineAudio Audio { get { return engineAudio; } }
         internal EngineAudio OpponentAudio => opponentAudio;
-        internal void ShowDrivingSettings() { DiscardPreviews(); screen="Driving"; scroll=Vector2.zero; }
+        internal void ShowDrivingSettings() { if(NativeCheckoutBlocksMutation)return; DiscardPreviews(); screen="Driving"; scroll=Vector2.zero; }
         internal LayeredCarView PlayerView=>playerView;
         internal string ScreenName { get { return screen; } }
         internal bool IsPractice { get { return practiceRun; } }
         internal void PauseRace(bool value) { SetPaused(value); }
-        internal void OpenAudioSettings() { if (screen == "Race") { SetPaused(true); audioSettingsOpen = true; } else { if (screen != "Settings") SettingsReturnRoute = screen; DiscardPreviews(); screen = "Settings"; scroll = Vector2.zero; } }
-        internal void PreviewVehicle(string id) { if(BlockForManualRefill())return; DiscardPreviews(); profile.selectedVehicleId = id; MechanicsOwnership.Ensure(profile,profile.catalog); lastBenchmarkKey = null; screen = "Garage"; ShowGarageCar(); }
-        public void ReturnToGarage() { if(AudioAuditionActive)auditionFiles=null; DiscardPreviews(); if(!SyncRaceWear(true,"Returned to garage"))return; race?.CloseOpponentWorker(); race = null; screen = "Garage"; nativeMenu?.ResetMenuEntry("Garage"); ShowGarageCar(); }
+        internal void OpenAudioSettings() { if(NativeCheckoutBlocksMutation)return; if (screen == "Race") { SetPaused(true); audioSettingsOpen = true; } else { if (screen != "Settings") SettingsReturnRoute = screen; DiscardPreviews(); screen = "Settings"; scroll = Vector2.zero; } }
+        internal void PreviewVehicle(string id) { if(BlockForPendingSave())return; DiscardPreviews(); profile.selectedVehicleId = id; MechanicsOwnership.Ensure(profile,profile.catalog); lastBenchmarkKey = null; screen = "Garage"; ShowGarageCar(); }
+        public void ReturnToGarage() { if(NativeCheckoutBlocksMutation)return; if(AudioAuditionActive)auditionFiles=null; DiscardPreviews(); if(!SyncRaceWear(true,"Returned to garage"))return; race?.CloseOpponentWorker(); race = null; screen = "Garage"; nativeMenu?.ResetMenuEntry("Garage"); ShowGarageCar(); }
         public void StartPractice() { StartRace(null, true); }
         internal bool ResetIncompatibleSave(out string error)
         {
@@ -182,7 +182,7 @@ namespace DragLab.Runtime
 
         public void StartRace(CareerEventDefinition evt = null, bool practice = false)
         {
-            if(BlockForManualRefill())return;
+            if(BlockForPendingSave())return;
             if (Build == null) { notice = "No owned car. Open Collection / recovery work to buy a replacement."; return; }
             DiscardPreviews();
             if(!SyncRaceWear(true,"Retry / new race"))return;
@@ -304,11 +304,12 @@ namespace DragLab.Runtime
             PollNativeSettingsWrite();
             if (profile == null || resetRequired) return;
             UpdateManualRefill();
+            UpdateNativeCheckout();
             if(AudioAuditionActive){AdvanceAudioAudition();return;}
             if(FramePacingProbe.Active&&screen=="Race"&&race!=null)FramePacingProbe.Phase=race.ResultReady?"race/results":"race/driving";
             AdvanceMenuWarmup();
             if (pendingAction != null) { var action = pendingAction; pendingAction = null; action(); }
-            if (saveDelay > 0 && !PreferenceWriteLease.IsHeld && (!ManualRefillBlocksMutation || drivingPreferencesDirty) &&
+            if (saveDelay > 0 && !PreferenceWriteLease.IsHeld && (!PendingSaveBlocksMutation || drivingPreferencesDirty) &&
                 GUIUtility.hotControl == 0 && !Input.GetMouseButton(0) && !Input.GetMouseButton(1))
             {
                 if (drivingPreferencesDirty && !ProfileStore.TrySavePreferences(profile, out var error))
@@ -417,7 +418,7 @@ namespace DragLab.Runtime
         { using (FramePacingProbe.Measure(3)) return SyncRaceWearMeasured(close,reason); }
         bool SyncRaceWearMeasured(bool close=false,string reason="")
         {
-            if(ManualRefillBlocksMutation)return race==null||liveRunClosed;
+            if(PendingSaveBlocksMutation)return race==null||liveRunClosed;
             if(race==null||profile==null||liveRunClosed)return true;
             if(ResultSettlementPending&&!FlushFinishSettlement())return false;
             var durable=profile.runCheckpoints.Find(r=>r.runId==liveRunId);
@@ -430,7 +431,7 @@ namespace DragLab.Runtime
         internal void SuspendForMobile()
         {
             if (PreferenceWriteLease.IsHeld) return;
-            if(ManualRefillBlocksMutation){if(profile!=null&&drivingPreferencesDirty&&ProfileStore.TrySavePreferences(profile,out _))drivingPreferencesDirty=false;return;}
+            if(PendingSaveBlocksMutation){if(profile!=null&&drivingPreferencesDirty&&ProfileStore.TrySavePreferences(profile,out _))drivingPreferencesDirty=false;return;}
             HandleApplicationInterruption(true);
             if(profile==null||resetRequired||screen=="Race")return;
             PersistNativeCartReservation();
@@ -441,7 +442,7 @@ namespace DragLab.Runtime
         void OnApplicationQuit()
         {
             if (!TrySettleNativeSettingsForQuit() || profile == null) return;
-            if (ManualRefillBlocksMutation)
+            if (PendingSaveBlocksMutation)
             {
                 if (drivingPreferencesDirty) ProfileStore.TrySavePreferences(profile, out _);
                 return;
@@ -468,6 +469,7 @@ namespace DragLab.Runtime
 
         internal void QueueNativeNavigation(string route,bool resetMenu=false,PartCategory? shopCategory=null,Action arrived=null)
         {
+            if (NativeCheckoutBlocksMutation) return;
             bool legacySettingsDestination = screen == "Settings" && (route == "Career" || route == "Driving");
             if ((!NativeMenuShell.Supports(route) && route != SettingsReturnRoute && !legacySettingsDestination) || (screen == route&&!resetMenu) || pendingAction != null) return;
             pendingAction = () => {
@@ -506,7 +508,7 @@ namespace DragLab.Runtime
             GUILayout.BeginHorizontal();
             foreach (string tab in new[] { "Garage", "Parts", "Tuning", "Stats", "Race setup", "Career", "Business", "Driving", "Settings" })
             {
-                GUI.enabled = Build != null || tab == "Garage" || tab == "Driving" || tab == "Settings";
+                GUI.enabled = !NativeCheckoutBlocksMutation && (Build != null || tab == "Garage" || tab == "Driving" || tab == "Settings");
                 if (GUILayout.Button(tab, GUILayout.Height(32)) && !(nativeMenu != null && nativeMenu.GuardLegacyNavigation(tab))) pendingAction = () => { if (tab == "Settings" && screen != "Settings") SettingsReturnRoute = screen; resetGameConfirm = false; DiscardPreviews(); screen = tab; scroll = Vector2.zero; nativeMenu?.ResetMenuEntry(tab); if (tab == "Parts") repairsOnly = false; if (tab == "Tuning") BeginTuneDraft(); };
             }
             GUI.enabled = true;
@@ -556,7 +558,7 @@ namespace DragLab.Runtime
                 notice = PreferenceWriteLease.BusyMessage;
                 return false;
             }
-            if (BlockForManualRefill()) return false;
+            if (BlockForPendingSave()) return false;
             if (physical) PhysicalBenchTransfer.Put(PhysicalBenchTransfer.Capture(profile, Build));
             ProfileStore.Save(profile);
             SceneManager.LoadScene(physical ? "DrivingTest" : "EngineTest");
@@ -622,7 +624,7 @@ namespace DragLab.Runtime
             int max = type == "controls" ? 1 : 3;
             GUI.enabled = level < max && profile.cash >= cost;
             if (GUILayout.Button(type.ToUpperInvariant() + " " + level + "/" + max + "  |  " + effect + (level < max ? "  |  " + DisplayUnits.Money(cost) : "  |  MAX")))
-            { if(!BlockForManualRefill()){profile.Upgrade(type); ProfileStore.Save(profile); notice = "Installed " + type + ".";} }
+            { if(!BlockForPendingSave()){profile.Upgrade(type); ProfileStore.Save(profile); notice = "Installed " + type + ".";} }
             GUI.enabled = true;
         }
         void FreeRaceGUI()

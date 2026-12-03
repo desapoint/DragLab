@@ -34,6 +34,11 @@ namespace DragLab.Runtime
         Label cartError,cartEmpty;
         string cartReceipt;
         Button cartCheckout,cartClear,cartWarnings;
+        TypedCheckoutQuote nativeCheckoutQuote;
+        string nativeCheckoutContents,nativeCheckoutPayment;
+        Button nativeCheckoutConfirm,nativeCheckoutCancel,nativeCheckoutClose;
+        Label nativeCheckoutConfirmCaption,nativeCheckoutStatus;
+        bool nativeCheckoutSubmitted,nativeCheckoutActionIsReview;
         SetupWarning[] cartCurrentWarnings=Array.Empty<SetupWarning>(),cartPlannedWarnings;
         string cartWarningUnavailable;
         readonly Dictionary<string,Dictionary<string,bool>> cartStatGroups=new Dictionary<string,Dictionary<string,bool>>();
@@ -49,6 +54,72 @@ namespace DragLab.Runtime
         internal int CartInspectionStaleRejectCount { get; private set; }
         internal int CartInspectionWorkerLaunchCount { get; private set; }
 #endif
+        bool NativeCheckoutDialogAttached=>nativeCheckoutStatus!=null&&nativeCheckoutConfirm!=null&&
+            nativeCheckoutStatus.panel!=null&&nativeCheckoutConfirm.panel!=null&&
+            ReferenceEquals(nativeCheckoutStatus.panel,root.panel)&&ReferenceEquals(nativeCheckoutConfirm.panel,root.panel)&&ModalOpen;
+
+        void SetNativeCheckoutAction(string caption,bool enabled)
+        {
+            if(nativeCheckoutConfirm==null)return;
+            if(nativeCheckoutConfirmCaption!=null)nativeCheckoutConfirmCaption.text=caption;
+            else nativeCheckoutConfirm.text=caption;
+            nativeCheckoutConfirm.SetEnabled(enabled);
+        }
+
+        void ClearNativeCheckoutDialog()
+        {
+            nativeCheckoutQuote=null;
+            nativeCheckoutConfirm=nativeCheckoutCancel=nativeCheckoutClose=null;
+            nativeCheckoutConfirmCaption=nativeCheckoutStatus=null;
+            nativeCheckoutSubmitted=nativeCheckoutActionIsReview=false;
+        }
+
+        // The owner tick updates only the existing checkout dialog. It never rebuilds or retries
+        // a purchase; Check save and Recover are explicit, read-only/recovery actions.
+        internal void UpdateNativeCheckoutDialog()
+        {
+            if(!NativeCheckoutDialogAttached||!nativeCheckoutSubmitted)return;
+
+            bool dismissible=!game.NativeCheckoutBlocksMutation;
+            nativeCheckoutCancel.SetEnabled(dismissible);
+            nativeCheckoutClose.SetEnabled(dismissible);
+
+            string status=game.NativeCheckoutStatus;
+            switch(game.NativeCheckoutState) {
+                case NativeCartCheckoutState.Pending:
+                    nativeCheckoutStatus.text=string.IsNullOrEmpty(status)?"Saving checkout…":status;
+                    SetNativeCheckoutAction("Confirm",false);
+                    break;
+                case NativeCartCheckoutState.CheckSave:
+                    nativeCheckoutStatus.text=string.IsNullOrEmpty(status)?"Checking whether checkout was saved…":status;
+                    nativeCheckoutActionIsReview=false;
+                    SetNativeCheckoutAction("Check save",true);
+                    break;
+                case NativeCartCheckoutState.Recover:
+                    nativeCheckoutStatus.text=string.IsNullOrEmpty(status)?"Checkout needs save recovery.":status;
+                    nativeCheckoutActionIsReview=false;
+                    SetNativeCheckoutAction("Recover",true);
+                    break;
+                case NativeCartCheckoutState.Failed:
+                    nativeCheckoutSubmitted=false;
+                    nativeCheckoutStatus.text=string.IsNullOrEmpty(status)?"Checkout failed. Review the cart before trying again.":status;
+                    nativeCheckoutActionIsReview=true;
+                    SetNativeCheckoutAction("Review cart",true);
+                    break;
+                case NativeCartCheckoutState.Succeeded:
+                    nativeCheckoutSubmitted=false;
+                    cartReceipt="Checkout complete · "+nativeCheckoutContents+"\n"+nativeCheckoutPayment+" · Balance "+DisplayUnits.Money(game.Profile.cash)+"\nOpen inventory to find your stored parts, or Installed to review your fitted parts.";
+                    cartPageKey=null;partsStateKey=null;partsNotice.text="";
+                    CloseDialog();
+                    break;
+                default:
+                    nativeCheckoutSubmitted=false;
+                    nativeCheckoutStatus.text=string.IsNullOrEmpty(status)?"Checkout was not completed. Review the cart for a fresh quote.":status;
+                    nativeCheckoutActionIsReview=true;
+                    SetNativeCheckoutAction("Review cart",true);
+                    break;
+            }
+        }
         internal static string NativeCartRowKey(PartCartLine line)=>line.action+"/"+(line.assetId??line.definitionId)+"/"+line.role;
         internal static string CartPaymentTitle(long total)=>total<0?"You receive":total>0?"You pay":"No payment";
         internal static string CartPaymentAmount(long total)=>DisplayUnits.Money(total<0?-total:total);
@@ -132,6 +203,7 @@ namespace DragLab.Runtime
         }
         void RefreshNativeCart(string route, CartDisplayQuote refreshedQuote=null)
         {
+            if (game.NativeCheckoutBlocksMutation) return;
             using var cartTiming = FramePacingProbe.Measure(FramePacingProbe.NativeCartSlot);
             PlayerProfile p;OwnedCar car;var units=default(UnitPreferences);var displayUnits=default((SpeedUnit Speed, PressureUnit Pressure, TorqueUnit Torque));
             bool current;

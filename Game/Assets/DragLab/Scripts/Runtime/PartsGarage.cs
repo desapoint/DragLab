@@ -23,7 +23,7 @@ namespace DragLab.Runtime
         }
         internal bool CommitParts(long revision, Action<PlayerProfile> operation)
         {
-            if(BlockForManualRefill())return false;
+            if(BlockForPendingSave())return false;
             if (screen == "Race" && race != null && race.phase != RacePhase.Finished) { notice = "Parts are locked during a run."; return false; }
             PlayerProfile candidate; string error;
             bool ok = MechanicsTransactions.TrySelected(profile, profile.catalog, revision, operation, true, out candidate, out error);
@@ -35,7 +35,7 @@ namespace DragLab.Runtime
             notice = "Parts saved. Removed components retain their identity and condition.";
             return true;
         }
-        void QueuePartAction(Action<PlayerProfile> operation) { if(BlockForManualRefill())return; long revision = profile.revision; pendingAction = () => CommitParts(revision, operation); }
+        void QueuePartAction(Action<PlayerProfile> operation) { if(BlockForPendingSave())return; long revision = profile.revision; pendingAction = () => CommitParts(revision, operation); }
         void PartsGUI()
         {
             var catalog = profile.catalog;

@@ -188,7 +188,7 @@ namespace DragLab.Runtime
             return write.State == PreferenceCommit.OwnerApplyState.Succeeded;
         }
 
-        internal long BeginNativeReset() { if(BlockForManualRefill())return -1; resetGameRevision = profile.revision; resetGameConfirm = true; return resetGameRevision; }
+        internal long BeginNativeReset() { if(BlockForPendingSave())return -1; resetGameRevision = profile.revision; resetGameConfirm = true; return resetGameRevision; }
         internal void CancelNativeReset() { resetGameConfirm = false; }
         internal string NativeNotice => notice;
     }

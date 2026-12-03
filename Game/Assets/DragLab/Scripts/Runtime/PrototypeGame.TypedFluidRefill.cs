@@ -67,18 +67,11 @@ namespace DragLab.Runtime
             }
         }
 
-        internal bool BlockForManualRefill()
-        {
-            if (!ManualRefillBlocksMutation) return false;
-            notice = ManualRefillStatus;
-            return true;
-        }
-
         bool CanRequestManualRefill(out string error)
         {
             error = null;
             if (profile == null || resetRequired) error = "A verified save is required for maintenance.";
-            else if (ManualRefillBlocksMutation) error = ManualRefillStatus;
+            else if (PendingSaveBlocksMutation) error = NativeCheckoutBlocksMutation ? NativeCheckoutStatus : ManualRefillStatus;
             else if (screen == "Race" || ResultSettlementPending || race != null && !liveRunClosed)
                 error = "Return to the garage and finish saving the run before maintenance.";
             else if (pendingAction != null) error = "Finish the current action before maintenance.";

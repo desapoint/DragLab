@@ -106,13 +106,53 @@ namespace DragLab.Runtime
             return true;
         }
 
+        internal bool TryRecover(out PlayerProfile recovered, out string error)
+        {
+            recovered = null;
+            var committed = Outcome;
+            var command = Command;
+            if (State != TypedCheckoutCoordinatorState.CommittedAwaitingHandling || lease == null ||
+                command == null || committed?.Result == null || !committed.DurableCommit.HasValue)
+            {
+                error = "Only a confirmed checkout can recover the current save.";
+                return false;
+            }
+
+            if (!ProfileStore.TryControlledRecoveryLoad(lease, out var loaded, out var receipt, out error)) return false;
+            var result = committed.Result;
+            try
+            {
+                // The controlled load authenticated this exact intent and result
+                // inside the same SQLite snapshot it used to materialize the owner.
+                if (!ProfileStore.TryCompleteControlledRecovery(lease, loaded, receipt, command.ExpectedBinding.ResetGeneration,
+                    committed.DurableCommit.Value, result.LedgerAfter, out error)) return false;
+                recovered = loaded;
+                Clear();
+                return true;
+            }
+            catch (Exception failure)
+            {
+                error = "Could not verify the recovered checkout: " + failure.Message;
+                return false;
+            }
+            finally
+            {
+                if (recovered == null) ProfileStore.AbandonControlledRecoveryLoad(lease);
+            }
+        }
+
         internal bool TryDismissTerminal(out string error)
         {
             if (State != TypedCheckoutCoordinatorState.Terminal || lease == null)
             { error = "Only a checkout with a definite failure or cancellation may be dismissed."; return false; }
+            var result = Outcome;
+            var command = Command;
+            bool unchanged = canceledAfterBaseline || command != null && result?.OwnerUnchanged == true &&
+                (result.Status == TypedCheckoutCommitStatus.Rejected || result.Status == TypedCheckoutCommitStatus.NotCommitted) &&
+                result.DurableCommit == command.Result.CommitBefore;
             if (!coordinator.Acknowledge(false, out error)) return false;
             // A terminal storage response can prove no debit while leaving the live owner's rows stale.
-            bool released = canceledAfterBaseline ? ProfileStore.ReleaseUnchangedTypedLease(lease) : ProfileStore.ReleaseTypedLease(lease);
+            bool released = unchanged ? ProfileStore.ReleaseUnchangedTypedLease(lease) : ProfileStore.ReleaseTypedLease(lease);
             if (!released)
             { error = "The completed checkout lease could not be released."; return false; }
             Clear();

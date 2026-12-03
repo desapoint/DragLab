@@ -437,7 +437,8 @@ namespace DragLab.Infrastructure
                 ControlledRecoveryFailureInjection?.Invoke();
 #endif
                 var before = ((SelectedOwnerProof)lease.OwnerToken).Receipt;
-                var state = SqliteStateStore.ReadPrimaryForControlledRecovery(lease.Path, MechanicsTransactions.Catalog());
+                var checkout = (lease.Operation as TypedCheckoutCoordinator)?.PendingCommand;
+                var state = SqliteStateStore.ReadPrimaryForControlledRecovery(lease.Path, MechanicsTransactions.Catalog(), checkout);
                 var loaded = state.LoadedProfile;
                 var observed = state.OwnerReceipt;
                 if (loaded == null || observed == null || observed.Generation != before.Generation ||

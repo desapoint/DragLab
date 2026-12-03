@@ -79,15 +79,82 @@ namespace DragLab.Runtime
         }
         void ConfirmNativeCart()
         {
+            if(game.UsesTypedNativeCheckout){OpenTypedNativeCartCheckout();return;}
             PartCartQuote quote;try{quote=game.QuoteNativeCart();}catch(Exception error){if(cartPageOpen)cartError.text=error.Message;else partsNotice.text=error.Message;return;}
-            string signature=UnityEngine.JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()});
+            var signature=CartRowsSnapshot.Capture(game.CartLines);
             int purchases=game.CartLines.Count(l=>l.action==CartAction.NewSet||l.action==CartAction.NewUnits||l.action==CartAction.BuyUsed),sales=game.CartLines.Count(l=>l.action==CartAction.SellPart||l.action==CartAction.SellUnit),moves=game.CartLines.Count(l=>l.action==CartAction.Move);
             string contents=string.Join(" · ",new[]{purchases>0?purchases+(purchases==1?" purchase":" purchases"):null,sales>0?sales+(sales==1?" sale":" sales"):null,moves>0?moves+(moves==1?" move":" moves"):null}.Where(s=>s!=null));
             string payment=CartPaymentTitle(quote.total)+" "+CartPaymentAmount(quote.total);
             OpenDialog("Confirm checkout",contents+"\n"+payment+" · Balance after "+DisplayUnits.Money((long)game.Profile.cash-quote.total)+"\nBought parts go to the destinations shown in your cart. Replaced parts stay in storage.",new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Confirm",()=>{
-                if(signature!=UnityEngine.JsonUtility.ToJson(new PartCart.Lines{entries=game.CartLines.Select(l=>l.Copy()).ToList()})){root.Q<ScrollView>("modalContent").Add(new Label("Cart changed; review it again."));return;}
+                if(!signature.RawEquals(CartRowsSnapshot.Capture(game.CartLines))){root.Q<ScrollView>("modalContent").Add(new Label("Cart changed; review it again."));return;}
                 if(game.CommitNativeCart(quote)){cartReceipt="Checkout complete · "+contents+"\n"+payment+" · Balance "+DisplayUnits.Money(game.Profile.cash)+"\nOpen inventory to find your stored parts, or Installed to review your fitted parts.";CloseDialog();cartPageKey=null;partsStateKey=null;partsNotice.text="";}else root.Q<ScrollView>("modalContent").Add(new Label(game.NativeNotice){enableRichText=false});
             },true)});
+        }
+
+        void OpenTypedNativeCartCheckout()
+        {
+            TypedCheckoutQuote quote;
+            try { quote=game.IssueNativeCheckoutQuote(); }
+            catch(Exception error)
+            {
+                if(NativeCheckoutDialogAttached)nativeCheckoutStatus.text=error.Message;
+                else if(cartPageOpen)cartError.text=error.Message;
+                else partsNotice.text=error.Message;
+                return;
+            }
+            int purchases=game.CartLines.Count(l=>l.action==CartAction.NewSet||l.action==CartAction.NewUnits||l.action==CartAction.BuyUsed);
+            int sales=game.CartLines.Count(l=>l.action==CartAction.SellPart||l.action==CartAction.SellUnit);
+            int moves=game.CartLines.Count(l=>l.action==CartAction.Move);
+            string contents=string.Join(" · ",new[]{purchases>0?purchases+(purchases==1?" purchase":" purchases"):null,sales>0?sales+(sales==1?" sale":" sales"):null,moves>0?moves+(moves==1?" move":" moves"):null}.Where(s=>s!=null));
+            long total=quote.Terms.NetTotal;
+            string payment=CartPaymentTitle(total)+" "+CartPaymentAmount(total);
+            string delivery=quote.DeliveryFee>0?"\nExpress delivery included · "+DisplayUnits.Money((long)quote.DeliveryFee):"";
+            nativeCheckoutQuote=quote;
+            nativeCheckoutContents=contents;
+            nativeCheckoutPayment=payment;
+            nativeCheckoutSubmitted=false;
+            nativeCheckoutActionIsReview=false;
+            nativeCheckoutStatus=null;
+            OpenDialog("Confirm checkout",contents+"\n"+payment+" · Balance after "+DisplayUnits.Money((long)game.Profile.cash-total)+delivery+"\nBought parts go to the destinations shown in your cart. Replaced parts stay in storage.",new[]{
+                new DialogAction("Cancel",CloseDialog),
+                new DialogAction("Confirm",NativeCheckoutPrimaryAction,true,"dialogConfirm")
+            },dismiss:ClearNativeCheckoutDialog,populate:content=>{
+                nativeCheckoutStatus=new Label {name="nativeCheckoutStatus",enableRichText=false};
+                nativeCheckoutStatus.AddToClassList("maintenance-summary");
+                content.Add(nativeCheckoutStatus);
+            });
+            nativeCheckoutConfirm=root.Q<Button>("dialogConfirm");
+            nativeCheckoutCancel=root.Q<Button>("dialogCancel");
+            nativeCheckoutClose=root.Q<Button>("modalClose");
+            nativeCheckoutConfirmCaption=nativeCheckoutConfirm?.Q<Label>();
+            SetNativeCheckoutAction("Confirm",true);
+            UpdateNativeCheckoutDialog();
+        }
+
+        void NativeCheckoutPrimaryAction()
+        {
+            if(nativeCheckoutActionIsReview) { OpenTypedNativeCartCheckout();return; }
+            if(game.NativeCheckoutState==NativeCartCheckoutState.CheckSave||game.NativeCheckoutState==NativeCartCheckoutState.Recover) {
+                game.ResolveNativeCartCheckout();
+                UpdateNativeCheckoutDialog();
+                return;
+            }
+            if(nativeCheckoutQuote==null||!nativeCheckoutQuote.Terms.Rows.MatchesRows(game.CartLines)) {
+                nativeCheckoutStatus.text="Cart changed; review it again.";
+                SetNativeCheckoutAction("Review cart",true);
+                nativeCheckoutActionIsReview=true;
+                return;
+            }
+            bool accepted=game.BeginNativeCartCheckout(nativeCheckoutQuote);
+            nativeCheckoutQuote=null;
+            nativeCheckoutSubmitted=accepted||game.NativeCheckoutBlocksMutation;
+            if(!accepted&&!nativeCheckoutSubmitted)
+            {
+                nativeCheckoutStatus.text=game.NativeCheckoutStatus??"Checkout was not accepted.";
+                nativeCheckoutActionIsReview=true;
+                SetNativeCheckoutAction("Review cart",true);
+            }
+            UpdateNativeCheckoutDialog();
         }
     }
 }

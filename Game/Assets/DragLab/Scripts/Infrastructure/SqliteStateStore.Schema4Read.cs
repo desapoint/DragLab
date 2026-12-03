@@ -75,7 +75,8 @@ namespace DragLab.Infrastructure
 
         // Recover a retained command from a verified primary without running the
         // ordinary open/migration, backup restore or checkpoint merge paths.
-        internal static SqliteStateLoadResult ReadPrimaryForControlledRecovery(string path, MechanicalCatalog catalog)
+        internal static SqliteStateLoadResult ReadPrimaryForControlledRecovery(string path, MechanicalCatalog catalog,
+            TypedCheckoutWriteCommand checkout = null)
         {
             Prepare();
             lock (gate)
@@ -96,6 +97,7 @@ namespace DragLab.Infrastructure
                         state = ReadStateSnapshot(db, null, input => MaterializeSchema3ForMigration(input, catalog),
                             out _, verifyV3Relations: true);
                     }
+                    if (checkout != null) VerifyCheckoutRecovery(db, state, checkout);
                     if (state.Generation < Math.Max(initialResetFloor, ResetFloor(path)) ||
                         db.Scalar("SELECT 1 FROM pending_checkpoints LIMIT 1") != null)
                         throw new InvalidDataException("A reset or pending race checkpoint prevents controlled recovery.");

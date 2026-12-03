@@ -357,7 +357,7 @@ namespace DragLab.Runtime
         }
         void CloseDialog()
         {
-            if (SettingsWriteHeld) return;
+            if (SettingsWriteHeld || game.NativeCheckoutBlocksMutation) return;
             root.Q("partPurchaseReview")?.RemoveFromHierarchy();
             ClearPartCartSwitches();
             var cancel = dismissDialog; dismissDialog = null; cancel?.Invoke();
