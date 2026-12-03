@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S07 checkout and engine workshop verified (2026-12-03).** A current-format typed payment survived a combined cart and engine swap, injected SQLite rollback, retry and authenticated reopen. Both engines retained their identities, fluids and faults. The native interoperability and checkout recovery suites passed. The Windows frame gate and Android verification remain open. [Workshop evidence](save-refactor/EXECUTION.md#s07-current-format-checkout-and-engine-swap).
+
 **S07 Inventory price validation measured (2026-12-03).** Post-checkout Inventory ran three full pricing passes instead of five in all six 20-car cold and warm replays. The attached grid still requires current price validation before enabling its actions. Native browser, rollback and payment checks passed. One cold Inventory frame took 52.934 ms. The Windows frame gate and Android verification remain open. [Inventory evidence](save-refactor/EXECUTION.md#s07-inventory-price-validation-before-publication).
 
 **S07 checkout shelf alias reuse measured (2026-12-03).** Median cold acceptance fell from 30.834 to 27.385 ms. All nine cold and warm workflows passed payment and durability checks. The full matrix and 20-car repeat had no confirmation outliers over 50 ms, but quote review and navigation still exceeded the limit. Post-success Inventory was the repeatable spike in the three 20-car cases. The Windows frame gate and Android verification remain open. [Checkout evidence](save-refactor/EXECUTION.md#s07-checkout-shelf-alias-reuse).

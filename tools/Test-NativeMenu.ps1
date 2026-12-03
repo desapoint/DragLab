@@ -1,6 +1,7 @@
-param([string]$FixtureName = 'native-menu-shell', [switch]$OnboardingOnly, [switch]$ClipBudgetOnly, [switch]$DealershipOnly, [switch]$InspectionOnly, [switch]$TuningOnly, [switch]$ShineOnly, [switch]$PartsOnly, [switch]$PurchaseOnly, [switch]$CartOnly, [switch]$WarningsOnly, [switch]$WorkshopOnly, [switch]$BlockOnly, [switch]$MaintenanceOnly, [switch]$RebuildOnly, [switch]$PricingOnly, [switch]$FrameProbe, [switch]$ResponsivenessOnly, [switch]$AwdHardwareOnly, [switch]$PartBrandsOnly, [switch]$SqliteStateOnly, [switch]$DisposalOnly, [switch]$RaceSelectionOnly, [switch]$BusinessOnly, [switch]$SetupManagementOnly, [switch]$RaceHudOnly, [switch]$TouchPedalsOnly, [switch]$MobileOnly, [switch]$FlickOnly, [switch]$QuickLeaveOnly, [switch]$EngineListeningOnly, [switch]$ListeningControlsOnly, [switch]$ResultsOnly, [switch]$FinishPacingOnly, [switch]$MarketBaselineOnly, [switch]$OwnedFittedOnly, [switch]$TireSwapOnly, [switch]$FinishExitOnly, [switch]$RacePauseOnly, [switch]$NavigationOnly, [switch]$ResetRequiredOnly, [string]$PlayerPath = '', [switch]$DeterministicCapture, [switch]$TypedRefillOnly, [switch]$TypedRefillF8Only, [switch]$TypedRefillLifecycleOnly, [switch]$BrowserPreparationOnly, [switch]$CartPreviewCharacterizationOnly, [switch]$CartPreviewDestinationsOnly, [switch]$CartPreviewPassiveEnvelopeOnly, [switch]$CartQueryWorkProbe, [switch]$CurrentSave, [switch]$TypedCheckoutOnly)
+param([string]$FixtureName = 'native-menu-shell', [switch]$OnboardingOnly, [switch]$ClipBudgetOnly, [switch]$DealershipOnly, [switch]$InspectionOnly, [switch]$TuningOnly, [switch]$ShineOnly, [switch]$PartsOnly, [switch]$PurchaseOnly, [switch]$CartOnly, [switch]$WarningsOnly, [switch]$WorkshopOnly, [switch]$BlockOnly, [switch]$MaintenanceOnly, [switch]$RebuildOnly, [switch]$PricingOnly, [switch]$FrameProbe, [switch]$ResponsivenessOnly, [switch]$AwdHardwareOnly, [switch]$PartBrandsOnly, [switch]$SqliteStateOnly, [switch]$DisposalOnly, [switch]$RaceSelectionOnly, [switch]$BusinessOnly, [switch]$SetupManagementOnly, [switch]$RaceHudOnly, [switch]$TouchPedalsOnly, [switch]$MobileOnly, [switch]$FlickOnly, [switch]$QuickLeaveOnly, [switch]$EngineListeningOnly, [switch]$ListeningControlsOnly, [switch]$ResultsOnly, [switch]$FinishPacingOnly, [switch]$MarketBaselineOnly, [switch]$OwnedFittedOnly, [switch]$TireSwapOnly, [switch]$FinishExitOnly, [switch]$RacePauseOnly, [switch]$NavigationOnly, [switch]$ResetRequiredOnly, [string]$PlayerPath = '', [switch]$DeterministicCapture, [switch]$TypedRefillOnly, [switch]$TypedRefillF8Only, [switch]$TypedRefillLifecycleOnly, [switch]$BrowserPreparationOnly, [switch]$CartPreviewCharacterizationOnly, [switch]$CartPreviewDestinationsOnly, [switch]$CartPreviewPassiveEnvelopeOnly, [switch]$CartQueryWorkProbe, [switch]$CurrentSave, [switch]$TypedCheckoutOnly, [switch]$CheckoutWorkshopOnly)
 $ErrorActionPreference = 'Stop'
 if ($TypedCheckoutOnly) { $CurrentSave = $true; $FrameProbe = $true }
+if ($CheckoutWorkshopOnly) { $CurrentSave = $true }
 if (@($CartPreviewCharacterizationOnly, $CartPreviewDestinationsOnly, $CartPreviewPassiveEnvelopeOnly | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose only one isolated cart preview route per run.'
 }
@@ -14,6 +15,7 @@ if (-not $taskFixture.StartsWith((Join-Path $taskRoot 'reports/player-fixtures/'
 $taskSuite = @($PSBoundParameters.Keys | Where-Object { $_ -like '*Only' -and $PSBoundParameters[$_] } | Sort-Object)
 $taskScreenshotSuite = if ($taskSuite.Count) { 'native-' + ($taskSuite -join '-') } else { 'native-menus' }
 $taskScreenshots = Start-InterfaceScreenshotRun $taskRoot $taskFixture $taskScreenshotSuite
+Write-Output "Native menu output: $taskFixture"
 $taskPlayer = Join-Path $taskRoot 'Game/Builds/Windows/DragLab.exe'
 if ($PlayerPath) { $taskPlayer = [IO.Path]::GetFullPath($PlayerPath) }
 $taskArgs = @('-screen-fullscreen','0','-screen-width','1280','-screen-height','720','-logFile',('"' + (Join-Path $taskFixture 'player.log') + '"'),'--draglab-verify',('"' + $taskFixture + '"'),'--draglab-native-menu-verify')
@@ -36,6 +38,7 @@ if ($BrowserPreparationOnly) { $taskArgs += '--draglab-native-browser-preparatio
 if ($TypedRefillLifecycleOnly) { $taskArgs += '--draglab-typed-refill-lifecycle-only-verify' }
 if ($TypedRefillOnly) { $taskArgs += '--draglab-typed-refill-only-verify' }
 if ($TypedCheckoutOnly) { $taskArgs += '--draglab-typed-checkout-only-verify' }
+if ($CheckoutWorkshopOnly) { $taskArgs += '--draglab-checkout-workshop-only-verify' }
 if ($TypedRefillF8Only) { $taskArgs += '--draglab-typed-refill-f8-only-verify' }
 if ($ListeningControlsOnly) { $taskArgs += '--draglab-listening-controls-only-verify' }
 if ($EngineListeningOnly) { $taskArgs += '--draglab-engine-listening-only-verify' }
