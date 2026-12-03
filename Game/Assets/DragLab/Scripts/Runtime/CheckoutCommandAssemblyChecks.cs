@@ -94,12 +94,13 @@ namespace DragLab.Runtime
                 Check(ProfileStore.RegisterValidatedOwner(owner, slotId, save, ProfileStore.OwnerEpoch, initial.OwnerReceipt),
                     "the migrated fixture is the registered selected checkout owner");
                 WaitCallback queued = null;
-                var operation = new TypedCheckoutOperation(new TypedCheckoutCoordinator(queue: callback =>
+                var coordinator = new TypedCheckoutCoordinator(queue: callback =>
                 {
                     if (queued != null) throw new InvalidOperationException("Another checkout worker is already queued.");
                     queued = callback;
                     return true;
-                }));
+                });
+                var operation = new TypedCheckoutOperation(coordinator);
                 void RunQueuedWork()
                 {
                     var callback = queued ?? throw new InvalidOperationException("No checkout worker was queued.");
@@ -127,7 +128,7 @@ namespace DragLab.Runtime
                 RunQueuedWork();
                 Task.Run(() => cancelledAssemblyCallback(null)).GetAwaiter().GetResult();
                 operation.Poll();
-                Check(operation.State == TypedCheckoutCoordinatorState.Terminal && operation.Command == null &&
+                Check(operation.State == TypedCheckoutCoordinatorState.Terminal && operation.Command == null && coordinator.PendingOwnerValues == null &&
                     operation.Outcome.Status == TypedCheckoutCommitStatus.Rejected && owner.cash == cashBeforeAssemblyCancel &&
                     ReferenceEquals(owner.inventory.cart, hold) && !ProfileStore.CanChangeSelection(),
                     "cancelled and duplicate assembly callbacks are discarded without command, debit, or hold release while the terminal lease remains held");
@@ -181,11 +182,16 @@ namespace DragLab.Runtime
                     "unchanged quote can be admitted for the background write / " + beginError);
                 RunQueuedWork();
                 Check(operation.TryStartAssembly(out assemblyError), "unchanged quote starts asynchronous assembly / " + assemblyError);
-                Check(operation.State == TypedCheckoutCoordinatorState.AssemblyInFlight && operation.Command == null,
-                    "checkout does not expose a detached command until the assembly worker completes");
+                Check(operation.State == TypedCheckoutCoordinatorState.AssemblyInFlight && operation.Command == null &&
+                    coordinator.PendingOwnerValues == null, "checkout does not expose detached data before the worker completes");
                 RunQueuedWork();
                 Check(operation.State == TypedCheckoutCoordinatorState.ReadyToApplyPatch && operation.Command != null,
                     "completed assembly makes the exact command available for owner patch validation");
+                var ownerValues = coordinator.PendingOwnerValues;
+                Check(ownerValues != null && ReferenceEquals(ownerValues.Command, operation.Command) &&
+                    ReferenceEquals(ownerValues.Baseline, coordinator.PendingBaseline) && ownerValues.Physical != null && ownerValues.Topology != null &&
+                    owner.cash == cashBeforeAssemblyCancel && ReferenceEquals(owner.inventory.cart, hold),
+                    "worker hands off exact physical and topology values without changing live owner state");
                 TypedCheckoutWriteCommand command = null;
                 TypedStateRecord oldBrakeCondition = null;
                 Check(operation.TryPrepareAndCommit((payment, baseline, prepared) =>
@@ -196,6 +202,7 @@ namespace DragLab.Runtime
                         throw new InvalidDataException("Fixture could not stage the expected owner publication.");
                 }, out prepareError), "the scoped command and its publication input are ready before dispatch / " + prepareError);
                 Check(operation.State == TypedCheckoutCoordinatorState.CommitInFlight && ReferenceEquals(command, operation.Command) &&
+                    coordinator.PendingOwnerValues == null &&
                     owner.inventory.cart == hold && owner.cash == command.Result.CashBefore,
                     "queued checkout leaves the in-memory balance and matched hold intact");
                 SqliteStateStore.FailureInjection = stage =>

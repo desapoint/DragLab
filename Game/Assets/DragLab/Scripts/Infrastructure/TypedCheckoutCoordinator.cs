@@ -37,9 +37,10 @@ namespace DragLab.Infrastructure
         {
             internal CheckoutDurableBaseline Baseline;
             internal TypedCheckoutWriteCommand Command;
+            internal TypedCheckoutOwnerPatch.PreparedValues OwnerValues;
             internal TypedCheckoutWriteOutcome Outcome;
             internal string Error;
-            internal double AssemblyMilliseconds;
+            internal double AssemblyMilliseconds, OwnerValuesMilliseconds;
             internal int Ready, DispatchGate;
             internal void Publish(CheckoutDurableBaseline value, TypedCheckoutWriteOutcome result, string error)
             {
@@ -56,7 +57,8 @@ namespace DragLab.Infrastructure
             internal CheckoutBaselineRequest Request;
             internal CheckoutDurableBaseline Baseline;
             internal TypedCheckoutWriteCommand Command;
-            internal double AssemblyMilliseconds;
+            internal TypedCheckoutOwnerPatch.PreparedValues OwnerValues;
+            internal double AssemblyMilliseconds, OwnerValuesMilliseconds;
             internal string AssemblyOperationId;
             internal Completion Completion;
             internal bool CancelRequested;
@@ -85,8 +87,10 @@ namespace DragLab.Infrastructure
         internal TypedCheckoutCoordinatorState PendingState { get { CheckOwner(); return state; } }
         internal CheckoutDurableBaseline PendingBaseline { get { CheckOwner(); return pending?.Baseline; } }
         internal TypedCheckoutWriteCommand PendingCommand { get { CheckOwner(); return pending?.Command; } }
+        internal TypedCheckoutOwnerPatch.PreparedValues PendingOwnerValues { get { CheckOwner(); return pending?.OwnerValues; } }
         internal TypedCheckoutWriteOutcome PendingOutcome { get { CheckOwner(); return outcome; } }
         internal double PendingAssemblyMilliseconds { get { CheckOwner(); return pending?.AssemblyMilliseconds ?? 0; } }
+        internal double PendingOwnerValuesMilliseconds { get { CheckOwner(); return pending?.OwnerValuesMilliseconds ?? 0; } }
 
         internal bool TryBegin(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt receipt,
             CheckoutBaselineRequest request, out string error)
@@ -120,16 +124,21 @@ namespace DragLab.Infrastructure
             if (state == TypedCheckoutCoordinatorState.AssemblyInFlight)
             {
                 current.AssemblyMilliseconds = completion.AssemblyMilliseconds;
+                current.OwnerValuesMilliseconds = completion.OwnerValuesMilliseconds;
                 if (current.CancelRequested)
                 { state = TypedCheckoutCoordinatorState.Terminal; outcome = Rejected(current.CancelReason ?? "Checkout preparation was cancelled."); return; }
-                if (completion.Error != null || completion.Command == null || !ValidCommand(current, completion.Command) ||
+                var prepared = completion.OwnerValues;
+                if (completion.Error != null || prepared == null || !ReferenceEquals(prepared.Baseline, current.Baseline) ||
+                    !ReferenceEquals(prepared.Command, completion.Command) || !ValidCommand(current, completion.Command) ||
                     completion.Command.Intent.Identity.OperationId != current.AssemblyOperationId)
                 {
                     state = TypedCheckoutCoordinatorState.Terminal;
                     outcome = Rejected(completion.Error ?? "Checkout assembly returned a command that did not match its retained binding or operation.");
                     return;
                 }
-                current.Command = completion.Command; state = TypedCheckoutCoordinatorState.ReadyToApplyPatch; return;
+                current.Command = completion.Command;
+                current.OwnerValues = prepared;
+                state = TypedCheckoutCoordinatorState.ReadyToApplyPatch; return;
             }
             outcome = completion.Outcome ?? Unknown(completion.Error ?? "Checkout worker returned no outcome.");
             switch (outcome.Status)
@@ -163,6 +172,7 @@ namespace DragLab.Infrastructure
             if (!Dispatch(pending, Work.Commit, out error))
             { state = readyState; if (readyState == TypedCheckoutCoordinatorState.ReadyToPrepare) pending.Command = null; return false; }
             pending.Baseline = null;
+            pending.OwnerValues = null;
             return true;
         }
 
@@ -248,9 +258,11 @@ namespace DragLab.Infrastructure
                     if (Interlocked.CompareExchange(ref completion.DispatchGate, 1, 0) != 0) return;
                     CheckoutDurableBaseline baseline = null;
                     TypedCheckoutWriteCommand assembled = null;
+                    TypedCheckoutOwnerPatch.PreparedValues prepared = null;
                     TypedCheckoutWriteOutcome result = null;
                     string failure = null;
                     double assemblyMilliseconds = 0;
+                    double ownerValuesMilliseconds = 0;
                     try
                     {
                         switch (work)
@@ -259,11 +271,13 @@ namespace DragLab.Infrastructure
                             case Work.Assemble:
                             {
                                 long start = measureWorker ? Stopwatch.GetTimestamp() : 0;
-                                try { assembled = CheckoutCommandAssembly.Prepare(accepted, operationId, payment, baselineSnapshot, heldDealerIds); }
-                                finally
+                                assembled = CheckoutCommandAssembly.Prepare(accepted, operationId, payment, baselineSnapshot, heldDealerIds);
+                                long assembledAt = measureWorker ? Stopwatch.GetTimestamp() : 0;
+                                prepared = new TypedCheckoutOwnerPatch.PreparedValues(payment, baselineSnapshot, assembled);
+                                if (measureWorker)
                                 {
-                                    if (measureWorker)
-                                        assemblyMilliseconds = (Stopwatch.GetTimestamp() - start) * (1000.0 / Stopwatch.Frequency);
+                                    assemblyMilliseconds = (assembledAt - start) * (1000.0 / Stopwatch.Frequency);
+                                    ownerValuesMilliseconds = (Stopwatch.GetTimestamp() - assembledAt) * (1000.0 / Stopwatch.Frequency);
                                 }
                                 break;
                             }
@@ -272,7 +286,10 @@ namespace DragLab.Infrastructure
                         }
                     }
                     catch (Exception ex) { failure = ex.Message; }
-                    completion.Command = assembled; completion.AssemblyMilliseconds = assemblyMilliseconds;
+                    completion.Command = assembled;
+                    completion.OwnerValues = prepared;
+                    completion.AssemblyMilliseconds = assemblyMilliseconds;
+                    completion.OwnerValuesMilliseconds = ownerValuesMilliseconds;
                     completion.Publish(baseline, result, failure);
                 });
                 if (Volatile.Read(ref completion.DispatchGate) == 2 ||

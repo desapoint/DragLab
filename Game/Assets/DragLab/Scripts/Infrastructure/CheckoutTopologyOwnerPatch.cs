@@ -10,7 +10,7 @@ namespace DragLab.Infrastructure
     /// <summary>Prepared sparse publication for checkout-owned topology and authority state.</summary>
     internal sealed class CheckoutTopologyOwnerPatch
     {
-        sealed class CarEdit
+        internal sealed class CarEdit
         {
             internal OwnedCar Target;
             internal InstalledBuild Build;
@@ -20,7 +20,7 @@ namespace DragLab.Infrastructure
             internal Tune Tune;
             internal FluidState Fluids;
         }
-        sealed class EngineEdit
+        internal sealed class EngineEdit
         {
             internal EngineAssemblyInstance Target;
             internal List<SlotBinding> Slots;
@@ -30,21 +30,36 @@ namespace DragLab.Infrastructure
             internal FluidState Fluids;
         }
 
-        readonly Dictionary<(string Table, string Key), TypedStateRecord> expected = new Dictionary<(string, string), TypedStateRecord>();
-        readonly Dictionary<string, SlotBinding[]> expectedBindings = new Dictionary<string, SlotBinding[]>(StringComparer.Ordinal);
+        internal sealed class PreparedValues
+        {
+            internal readonly Dictionary<(string Table, string Key), TypedStateRecord> Expected;
+            internal readonly Dictionary<string, SlotBinding[]> ExpectedBindings;
+            internal readonly Dictionary<string, CarEdit> Cars;
+            internal readonly Dictionary<string, EngineEdit> Engines;
+
+            internal PreparedValues(Dictionary<(string Table, string Key), TypedStateRecord> expected,
+                Dictionary<string, SlotBinding[]> expectedBindings, Dictionary<string, CarEdit> cars,
+                Dictionary<string, EngineEdit> engines)
+            { Expected = expected; ExpectedBindings = expectedBindings; Cars = cars; Engines = engines; }
+        }
+
+        readonly Dictionary<(string Table, string Key), TypedStateRecord> expected;
+        readonly Dictionary<string, SlotBinding[]> expectedBindings;
         readonly Dictionary<string, CarEdit> cars = new Dictionary<string, CarEdit>(StringComparer.Ordinal);
         readonly Dictionary<string, EngineEdit> engines = new Dictionary<string, EngineEdit>(StringComparer.Ordinal);
         PlayerProfile sourceOwner;
 
-        CheckoutTopologyOwnerPatch() { }
-
-        internal static CheckoutTopologyOwnerPatch Prepare(PlayerProfile owner, CheckoutDurableBaseline baseline, TypedCheckoutWriteCommand command)
+        CheckoutTopologyOwnerPatch(PreparedValues prepared = null)
         {
-            if (owner == null) throw new ArgumentNullException(nameof(owner));
+            expected = prepared?.Expected ?? new Dictionary<(string, string), TypedStateRecord>();
+            expectedBindings = prepared?.ExpectedBindings ?? new Dictionary<string, SlotBinding[]>(StringComparer.Ordinal);
+        }
+
+        internal static PreparedValues PrepareValues(CheckoutDurableBaseline baseline, TypedCheckoutWriteCommand command)
+        {
             if (baseline == null) throw new ArgumentNullException(nameof(baseline));
             if (command == null) throw new ArgumentNullException(nameof(command));
             var patch = new CheckoutTopologyOwnerPatch();
-            patch.sourceOwner = owner;
             var changedBindingOwners = new HashSet<string>(StringComparer.Ordinal);
             var desired = new Dictionary<(string Table, string Key), TypedStateRecord>();
             var affectedCarIds = new HashSet<string>(StringComparer.Ordinal);
@@ -94,14 +109,8 @@ namespace DragLab.Infrastructure
                 }
             }
 
-            // One owner-list pass resolves only IDs touched by the command and captures stable references.
-            var carIds = new HashSet<string>(affectedCarIds, StringComparer.Ordinal);
-            var engineIds = new HashSet<string>(affectedEngineIds, StringComparer.Ordinal);
-            foreach (OwnedCar car in owner.cars ?? new List<OwnedCar>())
-                if (car != null && carIds.Remove(car.instanceId)) patch.cars.Add(car.instanceId, new CarEdit { Target = car, Build = car.installed });
-            foreach (EngineAssemblyInstance engine in owner.engines ?? new List<EngineAssemblyInstance>())
-                if (engine != null && engineIds.Remove(engine.instanceId)) patch.engines.Add(engine.instanceId, new EngineEdit { Target = engine });
-            if (carIds.Count != 0 || engineIds.Count != 0) throw new InvalidDataException("Checkout topology owner target is missing.");
+            foreach (string id in affectedCarIds) patch.cars.Add(id, new CarEdit());
+            foreach (string id in affectedEngineIds) patch.engines.Add(id, new EngineEdit());
 
             // Equal durable values can still be inputs to the operation, so verify the whole
             // scoped binding group. Only changed groups get a replacement list.
@@ -117,7 +126,7 @@ namespace DragLab.Infrastructure
                 var keys = command.Rows.Where(d => d.Key.TableName == TypedOwnerPlacementRecords.BindingTable && (d.Before ?? d.After).ReadText("owner_id") == id);
                 foreach (var d in keys) { if (d.After == null) rows.Remove((d.Key.TableName, d.Key.RecordKey)); else rows[(d.Key.TableName, d.Key.RecordKey)] = d.After; }
                 var slots = RestoreBindings(rows.Values).ToList();
-                if (patch.cars.TryGetValue(id, out CarEdit ce)) { if (ce.Build == null) throw new InvalidDataException("Checkout car has no installed build."); ce.SetSlots = true; ce.Slots = slots; }
+                if (patch.cars.TryGetValue(id, out CarEdit ce)) { ce.SetSlots = true; ce.Slots = slots; }
                 else if (patch.engines.TryGetValue(id, out EngineEdit ee)) { ee.SetSlots = true; ee.Slots = slots; }
                 else throw new InvalidDataException("Checkout binding owner is missing.");
             }
@@ -154,6 +163,32 @@ namespace DragLab.Infrastructure
                 if (fluid.OwnerKind == "engine") { var edit = patch.engines[fluid.OwnerId]; edit.SetFluids = true; edit.Fluids = null; }
                 else { var edit = patch.cars[fluid.OwnerId]; edit.SetFluids = true; edit.Fluids = null; }
             }
+            return new PreparedValues(patch.expected, patch.expectedBindings, patch.cars, patch.engines);
+        }
+
+        internal static CheckoutTopologyOwnerPatch Prepare(PlayerProfile owner, PreparedValues prepared)
+        {
+            if (owner == null) throw new ArgumentNullException(nameof(owner));
+            if (prepared == null) throw new ArgumentNullException(nameof(prepared));
+            var patch = new CheckoutTopologyOwnerPatch(prepared) { sourceOwner = owner };
+            foreach (var row in prepared.Cars) patch.cars.Add(row.Key, new CarEdit {
+                SetSlots = row.Value.SetSlots, Slots = row.Value.Slots, SetEngine = row.Value.SetEngine,
+                Engine = row.Value.Engine, SetTune = row.Value.SetTune, Tune = row.Value.Tune,
+                SetFluids = row.Value.SetFluids, Fluids = row.Value.Fluids
+            });
+            foreach (var row in prepared.Engines) patch.engines.Add(row.Key, new EngineEdit {
+                SetSlots = row.Value.SetSlots, Slots = row.Value.Slots, SetPlacement = row.Value.SetPlacement,
+                Parent = row.Value.Parent, Storage = row.Value.Storage, SetTune = row.Value.SetTune,
+                Tune = row.Value.Tune, SetFluids = row.Value.SetFluids, Fluids = row.Value.Fluids
+            });
+            var carIds = new HashSet<string>(patch.cars.Keys, StringComparer.Ordinal);
+            var engineIds = new HashSet<string>(patch.engines.Keys, StringComparer.Ordinal);
+            foreach (OwnedCar car in owner.cars ?? new List<OwnedCar>())
+                if (car != null && carIds.Remove(car.instanceId)) { var edit = patch.cars[car.instanceId]; edit.Target = car; edit.Build = car.installed; }
+            foreach (EngineAssemblyInstance engine in owner.engines ?? new List<EngineAssemblyInstance>())
+                if (engine != null && engineIds.Remove(engine.instanceId)) patch.engines[engine.instanceId].Target = engine;
+            if (carIds.Count != 0 || engineIds.Count != 0) throw new InvalidDataException("Checkout topology owner target is missing.");
+            foreach (CarEdit edit in patch.cars.Values) if (edit.SetSlots && edit.Build == null) throw new InvalidDataException("Checkout car has no installed build.");
             return patch;
         }
 

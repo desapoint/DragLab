@@ -96,7 +96,7 @@ namespace DragLab.Runtime
         int checkoutSequence;
         const int CheckoutWorkCapacity = 256;
         List<CheckoutWorkRow> checkoutWorkRows;
-        internal enum CheckoutPhase { QuoteIssue, Accept, HeldDealerPresence, AssembleWorker, QuoteRecheck, OwnerPatch, QueueCommit, Publish, Reconcile, Recovery }
+        internal enum CheckoutPhase { QuoteIssue, Accept, HeldDealerPresence, AssembleWorker, OwnerValuesWorker, QuoteRecheck, OwnerPatch, QueueCommit, Publish, Reconcile, Recovery }
         struct CheckoutWorkRow { public int operation, frame; public CheckoutPhase phase; public double elapsedMs; public long bytes; public bool success; }
         internal static bool CheckoutWorkEnabled => instance != null && instance.measureCheckoutWork;
         internal static void SetCheckoutPending(bool pending) { if (CheckoutWorkEnabled) instance.checkoutPending = pending; }
@@ -104,12 +104,12 @@ namespace DragLab.Runtime
         internal static CheckoutWorkScope MeasureCheckoutWork(int operation, CheckoutPhase phase)
             => CheckoutWorkEnabled && instance.checkoutWorkRows != null && instance.checkoutWorkRows.Count < CheckoutWorkCapacity
                 ? new CheckoutWorkScope(instance, operation, phase) : null;
-        internal static void RecordCheckoutWorkerAssembly(int operation, double elapsedMs)
+        internal static void RecordCheckoutWorker(int operation, CheckoutPhase phase, double elapsedMs)
         {
             if (!CheckoutWorkEnabled || instance.checkoutWorkRows.Count >= CheckoutWorkCapacity) return;
             // Unity frame is observed on the owner when the completed worker mailbox is consumed.
             instance.checkoutWorkRows.Add(new CheckoutWorkRow { operation = operation, frame = Time.frameCount,
-                phase = CheckoutPhase.AssembleWorker, elapsedMs = elapsedMs, bytes = -1, success = true });
+                phase = phase, elapsedMs = elapsedMs, bytes = -1, success = true });
         }
         internal sealed class CheckoutWorkScope : IDisposable
         {

@@ -253,8 +253,8 @@ namespace DragLab.Infrastructure
             finally { handlingOwnerResult = false; }
         }
 
-        internal static void PrepareTypedCheckoutPublication(TypedOwnerLease lease, ScopedCartPayment payment,
-            CheckoutDurableBaseline baseline, TypedCheckoutWriteCommand command)
+        internal static void PrepareTypedCheckoutPublication(TypedOwnerLease lease, CheckoutDurableBaseline baseline,
+            TypedCheckoutWriteCommand command)
         {
             if (!TryGetRetainedCommandOwner(lease, out var binding, out var current) ||
                 !(lease.Operation is TypedCheckoutCoordinator coordinator) ||
@@ -263,6 +263,9 @@ namespace DragLab.Infrastructure
                 !command.ExpectedBinding.Matches(binding) ||
                 baseline.OwnerReceipt.CommitId != current.CommitId || baseline.OwnerReceipt.LedgerRevision != current.LedgerRevision)
                 throw new InvalidOperationException("Checkout publication requires the exact retained owner and baseline.");
+            var prepared = coordinator.PendingOwnerValues;
+            if (prepared == null || !ReferenceEquals(prepared.Baseline, baseline) || !ReferenceEquals(prepared.Command, command))
+                throw new InvalidOperationException("Checkout publication values do not match the retained command.");
 
             var result = command.Result;
             var next = new SqliteStateOwnerReceipt(result.CommitAfter, current.Generation, result.LedgerAfter,
@@ -270,7 +273,7 @@ namespace DragLab.Infrastructure
             checkoutPublication = new CheckoutPublication
             {
                 Lease = lease,
-                Patch = new TypedCheckoutOwnerPatch(lease.Profile, payment, baseline, command),
+                Patch = new TypedCheckoutOwnerPatch(lease.Profile, prepared),
                 Proof = new SelectedOwnerProof
                 {
                     Profile = lease.Profile, Slot = lease.Slot, Path = lease.Path, Epoch = lease.Epoch,

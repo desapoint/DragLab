@@ -9,6 +9,29 @@ namespace DragLab.Infrastructure
     /// <summary>Prevalidated sparse publication of checkout physical asset roots.</summary>
     internal sealed class CheckoutPhysicalOwnerPatch
     {
+        internal sealed class PreparedValues
+        {
+            internal readonly CheckoutDurableBaseline Baseline;
+            internal readonly HashSet<string> Touched;
+            internal readonly HashSet<string> ChangedRoots;
+            internal readonly Dictionary<string, PartInstance> DesiredParts;
+            internal readonly Dictionary<string, LooseEngineElement> DesiredUnits;
+            internal readonly Dictionary<string, long?> PartOrders, UnitOrders;
+            internal readonly Dictionary<string, (DealerStock Stock, long Order)> DesiredDealer;
+            internal readonly Dictionary<string, int> MemberCounts;
+
+            internal PreparedValues(CheckoutDurableBaseline baseline, HashSet<string> touched,
+                HashSet<string> changedRoots, Dictionary<string, PartInstance> desiredParts,
+                Dictionary<string, LooseEngineElement> desiredUnits, Dictionary<string, long?> partOrders,
+                Dictionary<string, long?> unitOrders, Dictionary<string, (DealerStock, long)> desiredDealer,
+                Dictionary<string, int> memberCounts)
+            {
+                Baseline = baseline; Touched = touched; ChangedRoots = changedRoots;
+                DesiredParts = desiredParts; DesiredUnits = desiredUnits; PartOrders = partOrders; UnitOrders = unitOrders;
+                DesiredDealer = desiredDealer; MemberCounts = memberCounts;
+            }
+        }
+
         sealed class ListEdit<T> where T : class
         {
             internal readonly List<T> List;
@@ -68,12 +91,9 @@ namespace DragLab.Infrastructure
             dealer = new ListEdit<DealerStock>(owner.inventory.dealer);
         }
 
-        internal static CheckoutPhysicalOwnerPatch Prepare(PlayerProfile owner, CheckoutDurableBaseline baseline,
-            TypedCheckoutWriteCommand command)
+        internal static PreparedValues PrepareValues(CheckoutDurableBaseline baseline, TypedCheckoutWriteCommand command)
         {
-            if (owner == null || baseline == null || command == null) throw new ArgumentNullException();
-            if (owner.parts == null || owner.looseEngineElements == null || owner.inventory?.dealer == null)
-                throw new InvalidOperationException("Physical checkout owner lists are unavailable.");
+            if (baseline == null || command == null) throw new ArgumentNullException();
 
             var rows = baseline.Rows.ToDictionary(row => (row.TableName, row.RecordKey));
             var touched = baseline.Request.AssetIds.ToHashSet(StringComparer.Ordinal);
@@ -132,6 +152,38 @@ namespace DragLab.Infrastructure
                 }
             }
 
+            var desiredDealer = new Dictionary<string, (DealerStock, long)>(StringComparer.Ordinal);
+            foreach (string id in changedRoots)
+                if (rows.TryGetValue((TypedPartInventoryRecords.DealerTable, id), out var listing))
+                {
+                    desiredParts.TryGetValue(id, out var part);
+                    desiredUnits.TryGetValue(id, out var unit);
+                    partOrders.TryGetValue(id, out var partOrder);
+                    unitOrders.TryGetValue(id, out var unitOrder);
+                    var stock = TypedPartInventoryRecords.RestoreDealer(listing, part, partOrder, unit, unitOrder, out long order);
+                    desiredDealer.Add(id, (stock, order));
+                }
+            var memberCounts = baseline.Rows.Where(row => row.TableName == TypedPartMemberRecord.Table)
+                .Select(TypedPartMemberRecord.ParentId).Where(id => id != null).GroupBy(id => id, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+            return new PreparedValues(baseline, touched, changedRoots, desiredParts, desiredUnits,
+                partOrders, unitOrders, desiredDealer, memberCounts);
+        }
+
+        internal static CheckoutPhysicalOwnerPatch Prepare(PlayerProfile owner, PreparedValues prepared)
+        {
+            if (owner == null || prepared == null) throw new ArgumentNullException();
+            var baseline = prepared.Baseline;
+            var touched = prepared.Touched;
+            var changedRoots = prepared.ChangedRoots;
+            var desiredParts = prepared.DesiredParts;
+            var desiredUnits = prepared.DesiredUnits;
+            var partOrders = prepared.PartOrders;
+            var unitOrders = prepared.UnitOrders;
+            var originalMemberCounts = prepared.MemberCounts;
+            if (owner.parts == null || owner.looseEngineElements == null || owner.inventory?.dealer == null)
+                throw new InvalidOperationException("Physical checkout owner lists are unavailable.");
+
             var result = new CheckoutPhysicalOwnerPatch(owner);
             var partMap = Index(owner.parts, part => part?.instanceId, touched, result.parts, (id, value) =>
                 PartRows(id, value, RequireOwnedOrder(baseline.Find(TypedPartRecord.HardwareTable, id))));
@@ -143,9 +195,6 @@ namespace DragLab.Infrastructure
                 if (row == null) throw new InvalidOperationException("Touched live dealer identity has no authenticated before-image.");
                 return DealerRows(id, value, row.ReadInt64("listing_order"));
             });
-            var originalMemberCounts = baseline.Rows.Where(row => row.TableName == TypedPartMemberRecord.Table)
-                .Select(TypedPartMemberRecord.ParentId).Where(id => id != null).GroupBy(id => id, StringComparer.Ordinal)
-                .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
             VerifyBeforeImages(result.parts, baseline, originalMemberCounts);
             VerifyBeforeImages(result.units, baseline, originalMemberCounts);
             VerifyBeforeImages(result.dealer, baseline, originalMemberCounts);
@@ -163,11 +212,10 @@ namespace DragLab.Infrastructure
             Plan(result.units, changedRoots, desiredUnits, unitOrders, unitMap);
             foreach (string id in changedRoots)
             {
-                rows.TryGetValue((TypedPartInventoryRecords.DealerTable, id), out var listing);
                 bool exists = dealerMap.TryGetValue(id, out int index);
                 DealerStock current = exists ? owner.inventory.dealer[index] : null;
                 var priorListing = baseline.Find(TypedPartInventoryRecords.DealerTable, id);
-                if (listing == null)
+                if (!prepared.DesiredDealer.TryGetValue(id, out var next))
                 {
                     if (!exists) continue; // saved stale release was already absent in live state
                     if (priorListing == null || !CurrentDealerMatches(current, priorListing))
@@ -175,28 +223,21 @@ namespace DragLab.Infrastructure
                     result.dealer.Removals.Add((index, current));
                     continue;
                 }
-                PartInstance part = desiredParts.TryGetValue(id, out var p) ? p : null;
-                LooseEngineElement unit = desiredUnits.TryGetValue(id, out var u) ? u : null;
-                long? po = partOrders.TryGetValue(id, out var pOrder) ? pOrder : null;
-                long? uo = unitOrders.TryGetValue(id, out var uOrder) ? uOrder : null;
-                DealerStock restored = TypedPartInventoryRecords.RestoreDealer(listing, part, po, unit, uo, out long order);
                 if (exists)
                 {
                     if (priorListing == null || !CurrentDealerMatches(current, priorListing))
                         throw new InvalidOperationException("Conflicting or reused live dealer identity during checkout.");
-                    if (priorListing.ReadInt64("listing_order") != order)
+                    if (priorListing.ReadInt64("listing_order") != next.Order)
                     {
                         result.dealer.Removals.Add((index, current));
-                        result.dealer.Appends.Add((order, restored));
+                        result.dealer.Appends.Add((next.Order, next.Stock));
                     }
-                    else if (!RowEqual(priorListing, listing) || changedRoots.Contains(id) ||
-                        (part != null && partOrders[id] == null) || (unit != null && unitOrders[id] == null))
-                        result.dealer.Replacements.Add((index, restored));
+                    else result.dealer.Replacements.Add((index, next.Stock));
                 }
                 else
                 {
                     if (priorListing != null) throw new InvalidOperationException("An existing dealer identity disappeared before checkout publication.");
-                    result.dealer.Appends.Add((order, restored));
+                    result.dealer.Appends.Add((next.Order, next.Stock));
                 }
             }
             result.parts.Reserve(); result.units.Reserve(); result.dealer.Reserve();

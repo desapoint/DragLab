@@ -118,7 +118,10 @@ namespace DragLab.Runtime
                 var baseline = coordinator.PendingBaseline;
                 var command = coordinator.PendingCommand;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
-                FramePacingProbe.RecordCheckoutWorkerAssembly(checkoutWorkOperation, coordinator.PendingAssemblyMilliseconds);
+                FramePacingProbe.RecordCheckoutWorker(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.AssembleWorker,
+                    coordinator.PendingAssemblyMilliseconds);
+                FramePacingProbe.RecordCheckoutWorker(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.OwnerValuesWorker,
+                    coordinator.PendingOwnerValuesMilliseconds);
 #endif
                 preparePublication?.Invoke(payment, baseline, command);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
@@ -134,7 +137,7 @@ namespace DragLab.Runtime
                 using (var scope = FramePacingProbe.MeasureCheckoutWork(checkoutWorkOperation, FramePacingProbe.CheckoutPhase.OwnerPatch))
                 {
 #endif
-                    ProfileStore.PrepareTypedCheckoutPublication(lease, payment, baseline, command);
+                    ProfileStore.PrepareTypedCheckoutPublication(lease, baseline, command);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
                     scope?.Complete();
                 }

@@ -35,7 +35,8 @@ PHASE_PATTERN = re.compile(
 )
 PHASE_BEGIN = re.compile(r"SCALED_PHASE_BEGIN phase=(\S+) firstFrame=(\d+)")
 LIMIT_MS = 50
-CHECKOUT_WORK = ("QuoteIssue", "Accept", "HeldDealerPresence", "AssembleWorker", "QuoteRecheck", "OwnerPatch", "QueueCommit", "Publish")
+CHECKOUT_WORK = ("QuoteIssue", "Accept", "HeldDealerPresence", "AssembleWorker", "OwnerValuesWorker",
+                 "QuoteRecheck", "OwnerPatch", "QueueCommit", "Publish")
 
 
 def sha256(path):
@@ -174,7 +175,7 @@ def measure_checkout_work(path, captured):
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("Malformed checkout work sample") from error
         expected_phase = "scaled-checkout/quote-review" if phase == "QuoteIssue" else "scaled-checkout/confirm-pending-ack"
-        worker = phase == "AssembleWorker"
+        worker = phase in ("AssembleWorker", "OwnerValuesWorker")
         if (sample is None or sample["phase"] != expected_phase or frame < previous_frame or
                 not math.isfinite(elapsed) or elapsed < 0 or
                 (not worker and allocated < 0) or (worker and (allocated != -1 or elapsed <= 0)) or row.get("success") != "1"):
