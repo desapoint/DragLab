@@ -1,5 +1,6 @@
 #if UNITY_EDITOR
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -187,6 +188,13 @@ namespace DragLab.Runtime
                 Check(operation.Lease == null && ProfileStore.TryGetCommandOwner(after, out _),
                     "acknowledged recovery hands authority to the verified owner and frees the checkout operation");
 
+                string direct = Path.Combine(root, "direct-publication.sqlite3");
+                using (var original = new SqliteNative(oraclePath, true)) original.Backup(direct);
+                CheckLivePublication(direct, slotId, catalog, Check);
+                string changed = Path.Combine(root, "changed-owner.sqlite3");
+                using (var original = new SqliteNative(oraclePath, true)) original.Backup(changed);
+                CheckLivePublication(changed, slotId, catalog, Check, changeTouchedPart: true);
+
                 var replay = SqliteStateStore.ReconcileCheckout(binding, command);
                 Check(replay.Status == TypedCheckoutCommitStatus.Replayed && replay.Result.CashAfter == committed.Result.CashAfter &&
                     replay.Result.Lines.Single().Acquired.SequenceEqual(committed.Result.Lines.Single().Acquired) &&
@@ -359,6 +367,181 @@ namespace DragLab.Runtime
 
         static TypedCheckoutWriteOutcome CommitAtAcceptance(TypedSaveSlotBinding binding, TypedCheckoutWriteCommand command)
             => SqliteStateStore.CommitCheckout(binding, command, () => command.Intent.AcceptedTick);
+
+        static void CheckLivePublication(string save, string slotId, MechanicalCatalog catalog,
+            Action<bool, string> check, bool changeTouchedPart = false)
+        {
+            var initial = SqliteStateStore.ReadSchema4(save, catalog);
+            var owner = initial.LoadedProfile;
+            var binding = new TypedSaveSlotBinding(save, slotId, initial.Generation);
+            var hold = owner.inventory.cart;
+            var car = owner.SelectedCar;
+            var parts = owner.parts;
+            var cars = owner.cars;
+            var driving = owner.driving;
+            var inventory = owner.inventory;
+            string carId = hold.carId;
+            string oldBrake = car.installed.slots.Single(slot => slot.slot == "Brakes").partInstanceId;
+            var oldBrakePart = owner.parts.Single(part => part.instanceId == oldBrake);
+            var untouched = owner.parts.First(part => part.instanceId != oldBrake);
+            string originalCondition = TypedPartRecord.CaptureCondition(oldBrake, oldBrakePart.condition).HashHex();
+            var stockShelf = owner.inventory.market.parts.Single(row => row.definitions.Contains(hold.lines[0].definitionId));
+            int shelfUnits = stockShelf.units;
+            PartCartLine[] lines = hold.lines.Select(line => line.Copy()).ToArray();
+            long quoteTime = RuntimeEntropy.UtcNow.Ticks;
+            var policy = ValuationPolicy.Defaults();
+            ProfileStore.VerificationPath = save;
+            check(ProfileStore.RegisterValidatedOwner(owner, slotId, save, ProfileStore.OwnerEpoch, initial.OwnerReceipt),
+                "isolated direct-publication fixture registers its schema-4 selected owner");
+            var accepted = TypedCheckoutQuote.Issue(owner, lines, quoteTime, 300, policy);
+            WaitCallback queued = null;
+            var operation = new TypedCheckoutOperation(new TypedCheckoutCoordinator(queue: callback =>
+            {
+                if (queued != null) throw new InvalidOperationException("Another direct-publication worker is already queued.");
+                queued = callback;
+                return true;
+            }));
+            void RunQueuedWork()
+            {
+                var callback = queued ?? throw new InvalidOperationException("No direct-publication worker was queued.");
+                queued = null;
+                Task.Run(() => callback(null)).GetAwaiter().GetResult();
+                operation.Poll();
+            }
+
+            check(operation.TryBegin(owner, accepted, lines, quoteTime, policy, out var error),
+                "direct-publication checkout admits the accepted quote / " + error);
+            RunQueuedWork();
+            check(operation.TryPrepareAndCommit(out error), "direct-publication checkout queues the scoped typed patch / " + error);
+            var command = operation.Command;
+            check(operation.State == TypedCheckoutCoordinatorState.CommitInFlight && owner.cash == command.Result.CashBefore &&
+                ReferenceEquals(owner.inventory.cart, hold), "publication stays deferred while the real write is in flight");
+            RunQueuedWork();
+            var outcome = operation.Outcome;
+            if (changeTouchedPart)
+            {
+                car.instanceId = "changed-car-identity";
+                check(!operation.TryPublish(out _) && owner.cash == command.Result.CashBefore,
+                    "an altered car identity cannot receive its old durable slot bindings");
+                car.instanceId = carId;
+                owner.cars.Add(car);
+                check(!operation.TryPublish(out _) && owner.cash == command.Result.CashBefore,
+                    "duplicate car identities cannot receive a checkout result");
+                owner.cars.RemoveAt(owner.cars.Count - 1);
+                check(!command.Rows.Any(delta => delta.Key.TableName == TypedFluidStateRecord.Table),
+                    "brake installation leaves the scoped fluid rows durable-equal");
+                double savedOil = car.fluids.oilLitres;
+                car.fluids.oilLitres = savedOil * .5;
+                check(!operation.TryPublish(out _) && owner.cash == command.Result.CashBefore,
+                    "a changed fluid level prevents publication even when the command has no fluid delta");
+                car.fluids.oilLitres = savedOil;
+                oldBrakePart.condition.health = oldBrakePart.condition.health > .5f ? .4f : .9f;
+                check(outcome.Status == TypedCheckoutCommitStatus.Committed && !operation.TryPublish(out _) &&
+                    owner.cash == command.Result.CashBefore && ReferenceEquals(owner.inventory.cart, hold) &&
+                    !ProfileStore.CanChangeSelection(), "a changed installed part blocks publication before any live changes");
+                check(ProfileStore.TryControlledRecoveryLoad(operation.Lease, out var recovered, out var proof, out error),
+                    "a refused patch leaves controlled recovery available / " + error);
+                check(recovered.cash == command.Result.CashAfter && recovered.inventory.cart == null &&
+                    recovered.parts.Any(part => part.instanceId == command.Result.Lines.Single().Acquired.Single()) &&
+                    ProfileStore.TryCompleteControlledRecovery(operation.Lease, recovered, proof, binding.ResetGeneration,
+                        outcome.DurableCommit.Value, outcome.Result.LedgerAfter, out error),
+                    "validated recovery acknowledges the already-paid checkout / " + error);
+                operation.Poll();
+                return;
+            }
+            bool published = outcome.Status == TypedCheckoutCommitStatus.Committed && operation.TryPublish(out error);
+            check(published, "acknowledged schema-4 commit publishes directly to the original owner / " + error);
+            if (!published) return;
+            operation.Poll();
+            string acquiredId = outcome.Result.Lines.Single().Acquired.Single();
+            var resultLine = outcome.Result.Lines.Single();
+            string displacedId = resultLine.Retained.Single();
+            var stockAllocation = command.StockAllocations.Single();
+            var acquired = owner.parts.Single(part => part.instanceId == acquiredId);
+            var displaced = owner.parts.Single(part => part.instanceId == displacedId);
+            check(stockAllocation.LineIndex == 0 && stockAllocation.CurrentGenerationHeldUnits == resultLine.HeldUnits &&
+                stockAllocation.Alias != null && stockAllocation.Alias.ReadText("definition_id") == lines[0].definitionId,
+                "published checkout uses the exact reserved supply allocation and its authenticated shelf alias");
+            check(ReferenceEquals(owner, initial.LoadedProfile) && ReferenceEquals(owner.SelectedCar, car) &&
+                ReferenceEquals(owner.parts, parts) && ReferenceEquals(owner.cars, cars) &&
+                ReferenceEquals(owner.driving, driving) && ReferenceEquals(owner.inventory, inventory) &&
+                ReferenceEquals(untouched, owner.parts.Single(part => part.instanceId == untouched.instanceId)),
+                "scoped publication preserves the owner, car, settings, and unaffected collection identities");
+            check(owner.cash == command.Result.CashAfter && owner.revision == command.Result.LedgerAfter &&
+                owner.storageCommit == command.Result.CommitAfter && owner.inventory.cart == null &&
+                acquired.definitionId == lines[0].definitionId && acquired.location == PartLocation.Vehicle &&
+                acquired.ownerId == carId && displaced.instanceId == oldBrake && resultLine.Retained.Contains(oldBrake) &&
+                TypedPartRecord.CaptureCondition(oldBrake, displaced.condition).HashHex() == originalCondition &&
+                displaced.location == PartLocation.Inventory,
+                "publication applies exact cash, revision, storage commit, acquired and displaced identities, and released hold");
+            check(stockShelf.units == shelfUnits - resultLine.LocalUnits - stockAllocation.CurrentGenerationHeldUnits &&
+                owner.economyReceipts.Last().id == command.Result.ReceiptId && owner.economyReceipts.Last().cashAfter == owner.cash,
+                "publication debits the witnessed shelf and appends the exact bounded economy receipt");
+            check(operation.Lease == null && ProfileStore.TryGetCommandOwner(owner, out _) &&
+                ProfileStore.CanLoadSelectedOwner() && !operation.TryPublish(out _), "publication advances the selected-owner authority once");
+            var reopened = SqliteStateStore.ReadSchema4(save, catalog);
+            check(reopened.Commit == command.Result.CommitAfter && reopened.OwnerReceipt.CommitId == command.Result.CommitAfter &&
+                ProjectionHashes(owner).SequenceEqual(ProjectionHashes(reopened.LoadedProfile)),
+                "strict schema-4 reopen matches all live typed checkout rows");
+            var replay = SqliteStateStore.ReconcileCheckout(binding, command);
+            check(replay.Status == TypedCheckoutCommitStatus.Replayed && replay.DurableCommit == reopened.Commit &&
+                replay.Result.CommitAfter == command.Result.CommitAfter &&
+                SqliteStateStore.ReadSchema4(save, catalog).Commit == reopened.Commit,
+                "receipt replay after direct publication returns its original commit without writing again");
+
+            string engineId = car.engineAssemblyId;
+            var engine = owner.engines.Single(value => value.instanceId == engineId);
+            var fuel = car.fuel;
+            double oil = car.fluids.oilLitres;
+            void PublishRows(PartCartLine[] rows, bool loseAcknowledgement = false)
+            {
+                long now = Math.Max(RuntimeEntropy.UtcNow.Ticks, owner.lastEconomyUtcTicks);
+                var exactQuote = TypedCheckoutQuote.Issue(owner, rows, now, 300, policy);
+                check(operation.TryBegin(owner, exactQuote, rows, now, policy, out var moveError),
+                    "live follow-up cart admits its exact command / " + moveError);
+                RunQueuedWork();
+                check(operation.TryPrepareAndCommit(out moveError), "live follow-up cart stages owner publication / " + moveError);
+                if (loseAcknowledgement) SqliteStateStore.FailureInjection = stage =>
+                {
+                    if (stage == "checkout:after-commit") throw new IOException("fixture loses move acknowledgement");
+                };
+                try { RunQueuedWork(); }
+                finally { SqliteStateStore.FailureInjection = null; }
+                if (loseAcknowledgement)
+                {
+                    check(operation.State == TypedCheckoutCoordinatorState.OutcomeUnknown && operation.TryReconcile(out moveError),
+                        "the committed engine move waits for its original receipt after acknowledgement loss");
+                    RunQueuedWork();
+                    check(operation.Outcome.Status == TypedCheckoutCommitStatus.Replayed, "engine move receipt replay is ready to publish");
+                }
+                check(operation.TryPublish(out moveError), "live follow-up cart publishes its committed patch / " + moveError);
+                check(ProjectionHashes(owner).SequenceEqual(ProjectionHashes(SqliteStateStore.ReadSchema4(save, catalog).LoadedProfile)),
+                    "live follow-up cart and strict reopen have the same typed rows");
+            }
+
+            PublishRows(new[] { new PartCartLine { action = CartAction.Move, assetId = engineId, destination = InventoryKind.Storage,
+                destinationId = SharedInventory.Storage } });
+            check(string.IsNullOrEmpty(car.engineAssemblyId) && string.IsNullOrEmpty(engine.parentVehicleId) &&
+                engine.fluids.oilLitres == oil && engine.slots.Count > 0 && ReferenceEquals(fuel, car.fuel),
+                "detaching the engine moves its oil and ordered hardware while preserving the car fuel");
+            PublishRows(new[] { new PartCartLine { action = CartAction.Move, assetId = engineId, destination = InventoryKind.Car,
+                destinationId = carId } }, loseAcknowledgement: true);
+            check(car.engineAssemblyId == engineId && engine.parentVehicleId == carId && engine.fluids == null &&
+                car.fluids.oilLitres == oil && ReferenceEquals(fuel, car.fuel),
+                "reattaching the engine returns fluid authority to the same car without changing fuel");
+
+            int previousCash = owner.cash;
+            PublishRows(new[] { new PartCartLine { action = CartAction.SellPart, assetId = oldBrake } });
+            check(owner.cash > previousCash && !owner.parts.Any(part => part.instanceId == oldBrake) &&
+                owner.inventory.dealer.Any(stock => stock.Id == oldBrake &&
+                    TypedPartRecord.CaptureCondition(oldBrake, stock.part.condition).HashHex() == originalCondition) &&
+                owner.economyReceipts.Last().disposed.SequenceEqual(new[] { oldBrake }),
+                "a sold part keeps its identity and condition in the dealer with the exact sale receipt");
+        }
+
+        static IEnumerable<string> ProjectionHashes(PlayerProfile owner)
+            => Schema4CheckoutProfile.Capture(owner).OrderBy(row => row.TableName, StringComparer.Ordinal)
+                .ThenBy(row => row.RecordKey, StringComparer.Ordinal).Select(row => row.HashHex());
 
         static string Argument(string[] args, string name)
         {

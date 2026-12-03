@@ -67,7 +67,7 @@ namespace DragLab.Infrastructure
                         VerifyCheckoutCommerce(db, command);
                         if (command.Intent.AcceptedTick < SqliteEconomyState.FromStateRecord(economy).LastEconomyUtcTicks)
                             throw new InvalidDataException("Checkout was accepted before the economy clock.");
-                        long order = VerifyCheckoutReceiptWindow(db, command);
+                        VerifyCheckoutReceiptWindow(db, command);
                         byte[] aggregate = ReadCheckoutAggregate(db);
                         FailureInjection?.Invoke("checkout:after-verify");
 
@@ -84,7 +84,7 @@ namespace DragLab.Infrastructure
 
                         if (command.ReceiptCount == FluidReceiptLimit)
                             EvictCheckoutEconomyReceipt(db, command.OldestReceiptId, aggregate);
-                        InsertCheckoutEconomyReceipt(db, intent, command, order, aggregate);
+                        InsertCheckoutEconomyReceipt(db, command.CreateEconomyReceipt(intent), aggregate);
                         aggregate = TypedCheckoutReceiptStorage.InsertCanonical(db, command.Intent, command.Result, aggregate);
                         SetMeta(db, "records_digest", Hex(aggregate));
                         SetMeta(db, "commit_id", command.Result.CommitAfter.ToString(CultureInfo.InvariantCulture));
@@ -300,7 +300,7 @@ namespace DragLab.Infrastructure
             return CreateTypedRecord(SqliteEconomyState.Table, rows[0]);
         }
 
-        static long VerifyCheckoutReceiptWindow(SqliteNative db, TypedCheckoutWriteCommand command)
+        static void VerifyCheckoutReceiptWindow(SqliteNative db, TypedCheckoutWriteCommand command)
         {
             var rows = db.Query("SELECT id,receipt_order FROM economy_receipts ORDER BY receipt_order LIMIT 257");
             if (rows.Count != command.ReceiptCount ||
@@ -308,7 +308,6 @@ namespace DragLab.Infrastructure
                 (rows.Count == 0 ? -1L : long.Parse(rows[rows.Count - 1][1], CultureInfo.InvariantCulture)) != command.LatestReceiptOrder ||
                 rows.Any(row => row[0] == command.Result.ReceiptId))
                 throw new InvalidDataException("Checkout economy receipt window changed.");
-            return checked(command.LatestReceiptOrder + 1);
         }
 
         static byte[] ReadCheckoutAggregate(SqliteNative db)
@@ -364,15 +363,8 @@ namespace DragLab.Infrastructure
             ReplaceCheckoutIntegrity(db, parent, null, aggregate);
         }
 
-        static void InsertCheckoutEconomyReceipt(SqliteNative db, CheckoutReceiptIntentBody intent, TypedCheckoutWriteCommand command,
-            long order, byte[] aggregate)
+        static void InsertCheckoutEconomyReceipt(SqliteNative db, SqliteEconomyReceipt receipt, byte[] aggregate)
         {
-            var result = command.Result;
-            var moved = Enumerable.Range(0, intent.Rows.Count).Select(intent.Rows.GetRow)
-                .Where(row => row.Action == CartAction.Move).Select(row => row.AssetId);
-            var receipt = new SqliteEconomyReceipt(result.ReceiptId, order, "Parts cart", result.CarId, result.LedgerAfter,
-                command.Intent.AcceptedTick, result.CashBefore, result.CashAfter, 0, 0, 0,
-                result.Lines.SelectMany(line => line.Disposed), moved);
             var rows = new[] { receipt.AsStateRecord() }.Concat(receipt.ItemStateRecords()).ToArray();
             foreach (var row in rows) VerifyCheckoutRow(db, row, null, true, null);
             InsertTypedRecords(db, rows);

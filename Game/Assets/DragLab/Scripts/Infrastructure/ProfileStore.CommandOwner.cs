@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using DragLab.Domain;
+using DragLab.Domain.Mechanics;
 
 namespace DragLab.Infrastructure
 {
@@ -24,6 +25,14 @@ namespace DragLab.Infrastructure
             internal SqliteStateOwnerReceipt Receipt;
         }
 
+        sealed class CheckoutPublication
+        {
+            internal TypedOwnerLease Lease;
+            internal TypedCheckoutOwnerPatch Patch;
+            internal SelectedOwnerProof Proof;
+            internal ReservedBuildOwnerBinding Reservations;
+        }
+
         internal sealed class TypedOwnerLease
         {
             internal readonly object OwnerToken;
@@ -43,6 +52,7 @@ namespace DragLab.Infrastructure
         static readonly int commandOwnerThreadId = Thread.CurrentThread.ManagedThreadId;
         static SelectedOwnerProof selectedOwnerProof;
         static TypedOwnerLease typedOwnerLease;
+        static CheckoutPublication checkoutPublication;
         // Allows exactly one synchronous, explicit validated recovery load for the
         // retained completed typed operation. It is never set for ordinary reads.
         static TypedOwnerLease controlledRecoveryLease;
@@ -185,6 +195,7 @@ namespace DragLab.Infrastructure
             if (handlingOwnerResult || lease == null || !ReferenceEquals(typedOwnerLease, lease) || !lease.BeginAttempted ||
                 ReferenceEquals(controlledRecoveryLease, lease) || lease.Operation.HasPending) return false;
             typedOwnerLease = null;
+            checkoutPublication = null;
             // Acknowledgement ends the operation; the profile must be rebound after its
             // affected-row patch is published with the new durable receipt.
             if (!preserveProof) selectedOwnerProof = null;
@@ -219,7 +230,7 @@ namespace DragLab.Infrastructure
             {
                 nextProof=new SelectedOwnerProof { Profile=profile,Slot=lease.Slot,Path=CanonicalOwnerPath(lease.Path),Epoch=lease.Epoch,
                     ProfileRevision=receipt.LedgerRevision,StorageCommit=receipt.CommitId,Receipt=receipt };
-                nextReservedOwner=PrepareRefillReservedBuildOwner(profile,receipt.CommitId);
+                nextReservedOwner=PrepareTypedReservedBuildOwner(profile,receipt.CommitId);
             }
             catch(Exception ex){error="Owner proof could not be prepared: "+ex.Message;return false;}
             handlingOwnerResult = true;
@@ -239,6 +250,73 @@ namespace DragLab.Infrastructure
                 return true;
             }
             catch (Exception ex) { error="The durable refill remains retained; prepared publication failed: "+ex.Message; return false; }
+            finally { handlingOwnerResult = false; }
+        }
+
+        internal static void PrepareTypedCheckoutPublication(TypedOwnerLease lease, ScopedCartPayment payment,
+            CheckoutDurableBaseline baseline, TypedCheckoutWriteCommand command)
+        {
+            if (!TryGetRetainedCommandOwner(lease, out var binding, out var current) ||
+                !(lease.Operation is TypedCheckoutCoordinator coordinator) ||
+                coordinator.PendingState != TypedCheckoutCoordinatorState.ReadyToPrepare ||
+                !ReferenceEquals(coordinator.PendingBaseline, baseline) || !command.ExpectedBinding.Matches(binding) ||
+                baseline.OwnerReceipt.CommitId != current.CommitId || baseline.OwnerReceipt.LedgerRevision != current.LedgerRevision)
+                throw new InvalidOperationException("Checkout publication requires the exact retained owner and baseline.");
+
+            var result = command.Result;
+            var next = new SqliteStateOwnerReceipt(result.CommitAfter, current.Generation, result.LedgerAfter,
+                current.ContentRevision, current.PhysicsIdentity);
+            checkoutPublication = new CheckoutPublication
+            {
+                Lease = lease,
+                Patch = new TypedCheckoutOwnerPatch(lease.Profile, payment, baseline, command),
+                Proof = new SelectedOwnerProof
+                {
+                    Profile = lease.Profile, Slot = lease.Slot, Path = lease.Path, Epoch = lease.Epoch,
+                    ProfileRevision = next.LedgerRevision, StorageCommit = next.CommitId, Receipt = next
+                },
+                Reservations = PrepareTypedReservedBuildOwner(lease.Profile, next.CommitId)
+            };
+        }
+
+        internal static bool TryPublishTypedCheckout(TypedOwnerLease lease, out string error)
+        {
+            CheckCommandOwnerThread();
+            error = null;
+            var prepared = checkoutPublication;
+            if (prepared == null || !ReferenceEquals(prepared.Lease, lease) ||
+                !TryGetRetainedCommandOwner(lease, out _, out _) ||
+                !(lease.Operation is TypedCheckoutCoordinator coordinator) ||
+                coordinator.PendingState != TypedCheckoutCoordinatorState.CommittedAwaitingHandling ||
+                !ReferenceEquals(coordinator.PendingCommand, prepared.Patch.Command) ||
+                coordinator.PendingOutcome?.DurableCommit != prepared.Proof.StorageCommit)
+            {
+                error = "Checkout publication requires the exact committed owner. Recover the current save if it advanced.";
+                return false;
+            }
+
+            try
+            {
+                if (!prepared.Patch.Matches())
+                {
+                    error = "The live owner changed during checkout. The durable purchase remains available for recovery.";
+                    return false;
+                }
+                handlingOwnerResult = true;
+                selectedOwnerProof = null;
+                prepared.Patch.Apply();
+                if (!coordinator.Acknowledge(true, out error)) return false;
+                selectedOwnerProof = prepared.Proof;
+                reservedBuildOwner = prepared.Reservations;
+                typedOwnerLease = null;
+                checkoutPublication = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "The committed checkout could not be published: " + ex.Message;
+                return false;
+            }
             finally { handlingOwnerResult = false; }
         }
 
@@ -273,6 +351,7 @@ namespace DragLab.Infrastructure
             }
             controlledRecoveryLease=null;
             typedOwnerLease=null;
+            checkoutPublication=null;
             reservedBuildOwner=pendingReservations;
             lease.PendingReservedBuildOwner=null;
             // The validated primary snapshot registered selectedOwnerProof above.

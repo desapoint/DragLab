@@ -53,9 +53,11 @@ namespace DragLab.Runtime
             if (lease != null && !coordinator.HasPending) Clear();
         }
 
+        internal bool TryPrepareAndCommit(out string error) => TryPrepareAndCommit(null, out error);
+
         internal bool TryPrepareAndCommit(PreparePublication preparePublication, out string error)
         {
-            if (State != TypedCheckoutCoordinatorState.ReadyToPrepare || preparing || lease == null || preparePublication == null)
+            if (State != TypedCheckoutCoordinatorState.ReadyToPrepare || preparing || lease == null)
             { error = "Checkout is waiting for an authenticated baseline and publication preparation."; return false; }
 
             preparing = true;
@@ -66,8 +68,9 @@ namespace DragLab.Runtime
                 var baseline = coordinator.PendingBaseline;
                 var command = CheckoutCommandAssembly.Prepare(quote.Terms, quote.Terms.QuoteId, payment, baseline,
                     CheckoutCommandAssembly.CaptureHeldDealerPresence(lease.Profile, baseline));
-                preparePublication(payment, baseline, command);
+                preparePublication?.Invoke(payment, baseline, command);
                 quote.VerifyOwnerForAssembly(lease);
+                ProfileStore.PrepareTypedCheckoutPublication(lease, payment, baseline, command);
                 if (coordinator.TryCommit(command, out error))
                 {
                     quote = null;
@@ -95,6 +98,13 @@ namespace DragLab.Runtime
         }
 
         internal bool TryReconcile(out string error) => coordinator.TryReconcile(out error);
+
+        internal bool TryPublish(out string error)
+        {
+            if (!ProfileStore.TryPublishTypedCheckout(Lease, out error)) return false;
+            Clear();
+            return true;
+        }
 
         internal bool TryDismissTerminal(out string error)
         {

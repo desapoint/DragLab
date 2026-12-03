@@ -120,7 +120,7 @@ namespace DragLab.Infrastructure
         }
 
         static void ClearReservedBuildOwner() { CheckCommandOwnerThread(); reservedBuildOwner=null; }
-        static ReservedBuildOwnerBinding PrepareRefillReservedBuildOwner(PlayerProfile profile,long commit)
+        static ReservedBuildOwnerBinding PrepareTypedReservedBuildOwner(PlayerProfile profile,long commit)
         {
             if (!TryGetReservedBuildContext(profile, out var context)) return null;
             var current = reservedBuildOwner;

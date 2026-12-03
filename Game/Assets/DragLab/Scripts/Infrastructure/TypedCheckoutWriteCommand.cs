@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using DragLab.Domain.Mechanics;
 
 namespace DragLab.Infrastructure
 {
@@ -118,6 +120,15 @@ namespace DragLab.Infrastructure
             ReceiptCount = receiptCount;
             OldestReceiptId = oldestReceiptId;
             LatestReceiptOrder = latestReceiptOrder;
+        }
+
+        internal SqliteEconomyReceipt CreateEconomyReceipt(CheckoutReceiptIntentBody accepted)
+        {
+            var moved = Enumerable.Range(0, accepted.Rows.Count).Select(accepted.Rows.GetRow)
+                .Where(row => row.Action == CartAction.Move).Select(row => row.AssetId);
+            return new SqliteEconomyReceipt(Result.ReceiptId, checked(LatestReceiptOrder + 1), "Parts cart",
+                Result.CarId, Result.LedgerAfter, Intent.AcceptedTick, Result.CashBefore, Result.CashAfter,
+                0, 0, 0, Result.Lines.SelectMany(line => line.Disposed), moved);
         }
     }
 
