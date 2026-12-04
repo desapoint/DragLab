@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S07 read-only ownership validation measured (2026-12-03).** Pricing across six post-checkout Inventory visits took 12% less time in the paired runs. Same-revision mutations still invalidate the quote. Windows replay correctness passed, with slow frames during warm cart opening and some other transitions. The Windows frame gate and Android verification remain open. [Ownership validation evidence](save-refactor/EXECUTION.md#s07-read-only-ownership-validation-cost).
+
 **S07 checkout and engine workshop verified (2026-12-03).** A current-format typed payment survived a combined cart and engine swap, injected SQLite rollback, retry and authenticated reopen. Both engines retained their identities, fluids and faults. The native interoperability and checkout recovery suites passed. The Windows frame gate and Android verification remain open. [Workshop evidence](save-refactor/EXECUTION.md#s07-current-format-checkout-and-engine-swap).
 
 **S07 Inventory price validation measured (2026-12-03).** Post-checkout Inventory ran three full pricing passes instead of five in all six 20-car cold and warm replays. The attached grid still requires current price validation before enabling its actions. Native browser, rollback and payment checks passed. One cold Inventory frame took 52.934 ms. The Windows frame gate and Android verification remain open. [Inventory evidence](save-refactor/EXECUTION.md#s07-inventory-price-validation-before-publication).

@@ -30,21 +30,13 @@ namespace DragLab.Domain.Mechanics
             => part != null && UsesCachedTireView(part.condition) ? part.Copy() : part;
 
         internal static string ValidatePartForQuery(PartInstance part)
-            => QueryTirePart(part).Validate();
+            => part.ValidateReadOnly();
 
         internal static string ValidateConditionForQuery(ComponentCondition condition)
-            => (UsesCachedTireView(condition) ? condition.Copy() : condition).Validate();
+            => condition.ValidateReadOnly();
 
         internal static TireCondition[] ReadQueryTires(ComponentCondition condition)
-        {
-            if (!UsesCachedTireView(condition))
-                return condition.tires;
-            var elements = condition.elements;
-            return new[] {
-                (TireCondition)elements[0], (TireCondition)elements[1],
-                (TireCondition)elements[2], (TireCondition)elements[3]
-            };
-        }
+            => condition.ReadTires(false);
 
         internal static CartQueryResult Evaluate(PlayerProfile owner, string carId, CartQueryInput input,
             ReservedBuildContext reservations, CartQueryPurpose purpose, CartQueryOutputRequest output,

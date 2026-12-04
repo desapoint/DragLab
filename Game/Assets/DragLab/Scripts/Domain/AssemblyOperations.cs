@@ -7,6 +7,15 @@ namespace DragLab.Domain.Mechanics
     // A stored engine owns its real descendants. Blueprints never own physical items.
     public static class AssemblyOperations
     {
+        static readonly Dictionary<string,PartCategory> SlotNames=Enum.GetNames(typeof(PartCategory))
+            .ToDictionary(name=>name,name=>(PartCategory)Enum.Parse(typeof(PartCategory),name),StringComparer.Ordinal);
+
+        internal static bool TryGetNamedSlot(string name,out PartCategory category)
+        {
+            category=default;
+            return name!=null&&SlotNames.TryGetValue(name,out category);
+        }
+
         public static string DisplayName(PlayerProfile p,EngineAssemblyInstance engine)=>string.IsNullOrWhiteSpace(engine.customName)?p.catalog.Spec(engine.vehicleDefinitionId).displayName+" engine":engine.customName;
         public static void Rename(PlayerProfile p,string id,string name){if(p.runCheckpoints.Any(r=>!r.settled))throw new InvalidOperationException("Close the active run before renaming an engine.");var engine=p.engines.Find(e=>e.instanceId==id)??throw new InvalidOperationException("Engine no longer exists.");engine.customName=VehicleCollection.NormalizeName(name);}
         public static OwnedCar MutableCar(PlayerProfile p, string id)

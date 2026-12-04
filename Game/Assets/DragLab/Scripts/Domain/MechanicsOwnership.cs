@@ -258,12 +258,13 @@ namespace DragLab.Domain.Mechanics
             string economyError = PaidEconomy.ValidateState(profile); if (economyError != null) return economyError;
             string careerError = CareerProgression.Validate(profile); if (careerError != null) return careerError;
             string businessError=validateBusiness(profile);if(businessError!=null)return businessError;
-            // Authored model copies are only read by this validation. The typed
-            // readers can reuse one private copy per model for every fitted
-            // tire and wheel until validation returns.
-            var modelSpecs = explicitCatalog is CartQueryDeferredCatalogRead ||
-                explicitCatalog is CartApplyWorkingSet.ScopedCartCatalogRead
-                ? new Dictionary<string, VehicleSpec>(StringComparer.Ordinal) : null;
+            // The built-in typed readers expose the same definitions throughout
+            // this synchronous validation. Reuse private spec copies and pure
+            // fit checks only for its lifetime, without skipping any bindings.
+            bool scopedCatalog = explicitCatalog is CartQueryDeferredCatalogRead ||
+                explicitCatalog is CartApplyWorkingSet.ScopedCartCatalogRead;
+            var modelSpecs = scopedCatalog ? new Dictionary<string, VehicleSpec>(StringComparer.Ordinal) : null;
+            var fitting = scopedCatalog ? new HashSet<(VehicleSpec Vehicle, PartDefinition Definition)>() : null;
             VehicleSpec ModelSpec(string model)
             {
                 if (modelSpecs == null || model == null) return explicitCatalog.Spec(model);
@@ -273,6 +274,15 @@ namespace DragLab.Domain.Mechanics
                     modelSpecs.Add(model, spec);
                 }
                 return spec;
+            }
+            bool Fits(VehicleSpec spec, PartDefinition definition)
+            {
+                if(fitting==null) return explicitCatalog.Fits(spec,definition);
+                var pair=(spec,definition);
+                if(fitting.Contains(pair)) return true;
+                if(!explicitCatalog.Fits(spec,definition)) return false;
+                fitting.Add(pair);
+                return true;
             }
             using (var lookup = OwnershipValidationLookup.Capture(profile.cars, profile.engines, profile.parts))
             {
@@ -296,12 +306,14 @@ namespace DragLab.Domain.Mechanics
                     foreach (var binding in car.installed.slots)
                     {
                         PartCategory category;
-                        if (!Enum.TryParse(binding.slot, out category) || !Enum.IsDefined(typeof(PartCategory), category) || !slots.Add(binding.slot) || !bindings.Add(binding.partInstanceId)) return "Duplicate/invalid slot binding.";
+                        if ((!AssemblyOperations.TryGetNamedSlot(binding.slot,out category) &&
+                             (!Enum.TryParse(binding.slot,out category)||!Enum.IsDefined(typeof(PartCategory),category))) ||
+                            !slots.Add(binding.slot)||!bindings.Add(binding.partInstanceId)) return "Duplicate/invalid slot binding.";
                         var item = lookup.FindPart(binding.partInstanceId);
                         var definition = item == null ? null : explicitCatalog.FindDefinition(item.definitionId);
                         var location = MechanicalCatalog.EngineSlot(category) ? PartLocation.Assembly : PartLocation.Vehicle;
                         string owner = location == PartLocation.Assembly ? car.engineAssemblyId : car.instanceId;
-                        if (item == null || definition == null || definition.category != category || item.location != location || item.ownerId != owner || item.slot != binding.slot || !explicitCatalog.Fits(vehicleSpec, definition)) return "Part parent/fitment does not match its slot.";
+                        if (item == null || definition == null || definition.category != category || item.location != location || item.ownerId != owner || item.slot != binding.slot || !Fits(vehicleSpec, definition)) return "Part parent/fitment does not match its slot.";
                     }
                 }
                 foreach (var engine in profile.engines) {
@@ -314,9 +326,10 @@ namespace DragLab.Domain.Mechanics
                     var slots=new HashSet<string>();
                     foreach(var binding in engine.slots){
                         PartCategory category;
-                        if(!Enum.TryParse(binding.slot,out category)||!MechanicalCatalog.EngineSlot(category)||!slots.Add(binding.slot)||!bindings.Add(binding.partInstanceId))return "Invalid/duplicate stored engine slot.";
+                        if((!AssemblyOperations.TryGetNamedSlot(binding.slot,out category)&&!Enum.TryParse(binding.slot,out category))||
+                            !MechanicalCatalog.EngineSlot(category)||!slots.Add(binding.slot)||!bindings.Add(binding.partInstanceId))return "Invalid/duplicate stored engine slot.";
                         var item=lookup.FindPart(binding.partInstanceId);var d=item==null?null:explicitCatalog.FindDefinition(item.definitionId);
-                        if(d==null||d.category!=category||item.location!=PartLocation.Assembly||item.ownerId!=engine.instanceId||item.slot!=binding.slot||!explicitCatalog.Fits(engineSpec,d))return "Invalid stored engine descendant/fitment.";
+                        if(d==null||d.category!=category||item.location!=PartLocation.Assembly||item.ownerId!=engine.instanceId||item.slot!=binding.slot||!Fits(engineSpec,d))return "Invalid stored engine descendant/fitment.";
                     }
                 }
                 foreach(var setup in profile.savedSetups)if(SavedSetups.Validate(setup,explicitCatalog)!=null||!unique(setup.id))return "Invalid/duplicate saved setup.";
@@ -341,9 +354,9 @@ namespace DragLab.Domain.Mechanics
                 foreach(var item in profile.parts)foreach(var tire in (readTires==null?item.condition.tires:readTires(item.condition))??new TireCondition[0])if(!string.IsNullOrEmpty(tire.definitionId)){
                     var d=explicitCatalog.FindDefinition(tire.definitionId);if(d==null||d.category!=PartCategory.Tires)return "Invalid tire specification.";
                     var owner=lookup.CarContainingPart(item.instanceId);
-                    if(owner!=null&&!explicitCatalog.Fits(ModelSpec(owner.vehicleId),d))return "Incompatible individual tire.";
+                    if(owner!=null&&!Fits(ModelSpec(owner.vehicleId),d))return "Incompatible individual tire.";
                 }
-                foreach(var item in profile.parts.Where(i=>explicitCatalog.FindDefinition(i.definitionId).category==PartCategory.Wheels)){if(item.condition.elements.Length!=4)return "Four wheel members required.";foreach(var e in item.condition.elements){var d=explicitCatalog.FindDefinition(string.IsNullOrEmpty(e.definitionId)?item.definitionId:e.definitionId);if(d==null||d.category!=PartCategory.Wheels||e.role!="wheel"||e.cylinder<0||e.cylinder>3)return "Invalid individual wheel specification.";var owner=lookup.CarContainingPart(item.instanceId);if(owner!=null&&!explicitCatalog.Fits(ModelSpec(owner.vehicleId),d))return "Individual wheel does not fit.";}if(item.condition.elements.Select(e=>e.cylinder).Distinct().Count()!=4)return "Duplicate wheel positions.";}
+                foreach(var item in profile.parts.Where(i=>explicitCatalog.FindDefinition(i.definitionId).category==PartCategory.Wheels)){if(item.condition.elements.Length!=4)return "Four wheel members required.";foreach(var e in item.condition.elements){var d=explicitCatalog.FindDefinition(string.IsNullOrEmpty(e.definitionId)?item.definitionId:e.definitionId);if(d==null||d.category!=PartCategory.Wheels||e.role!="wheel"||e.cylinder<0||e.cylinder>3)return "Invalid individual wheel specification.";var owner=lookup.CarContainingPart(item.instanceId);if(owner!=null&&!Fits(ModelSpec(owner.vehicleId),d))return "Individual wheel does not fit.";}if(item.condition.elements.Select(e=>e.cylinder).Distinct().Count()!=4)return "Duplicate wheel positions.";}
                 foreach(var car in profile.cars){if(car.engineRebuild!=null&&EngineRebuilds.Validate(profile,car)!=null)return "Invalid engine rebuild reservation.";}
                 var runs = new HashSet<string>();
                 foreach (var run in profile.runCheckpoints)

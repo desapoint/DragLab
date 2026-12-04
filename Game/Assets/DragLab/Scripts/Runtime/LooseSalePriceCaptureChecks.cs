@@ -44,6 +44,7 @@ namespace DragLab.Runtime
                     LooseSaleGuardAndResultChecks(trace, profile, partIds[0]);
                     LooseSalePurityChecks(trace, profile, partIds[1], unitIds[0]);
                     LooseSaleFreshnessCheck(trace, profile, partIds[0]);
+                    LooseSaleFitmentFreshnessCheck(trace, profile, partIds[0]);
                     LooseSaleReservationCheck(trace);
                     LooseSalePriceL1DRegression(trace);
                 }
@@ -390,6 +391,32 @@ namespace DragLab.Runtime
                 second[0].Price != first[0].Price,
                 "fresh call observes same-revision authored condition edit");
             profile.parts[profile.parts.IndexOf(replacement)] = part;
+        }
+
+        static void LooseSaleFitmentFreshnessCheck(Trace trace, PlayerProfile profile, string partId)
+        {
+            var definition = profile.catalog.Find(profile.parts.First(part =>
+                part.location == PartLocation.Assembly && part.ownerId == profile.SelectedCar.engineAssemblyId).definitionId);
+            string savedFitment = definition.fitment;
+            long revision = profile.revision;
+            var requests = new[] { new LooseSalePriceRequest(partId, false) };
+            var policy = ValuationPolicy.Defaults();
+            var reservations = ReservedBuildContext.FromImportedResults(null);
+            long now = CartPreviewCharacterizationFixtures.FixedNowTicks;
+            LooseSalePriceBatch Capture() => Valuations.CaptureLooseSalePrices(profile, policy, "wholesale", now, reservations, requests, false);
+            var before = Capture();
+            LooseSalePriceBatch blocked;
+            try
+            {
+                definition.fitment = savedFitment + "/invalid-for-the-installed-engine";
+                blocked = Capture();
+            }
+            finally { definition.fitment = savedFitment; }
+            var restored = Capture();
+            trace.Assert(profile.revision == revision && before.Error == null && before.Count == 1 && before[0].Price.HasValue &&
+                blocked.Error != null && blocked.Count == 0 &&
+                restored.Error == null && restored.Count == 1 && restored[0].Price == before[0].Price,
+                "fresh quote rechecks fitment after a same-revision authored edit and recovers after restoration");
         }
 
         static void LooseSaleReservationCheck(Trace trace)

@@ -67,23 +67,7 @@ namespace DragLab.Domain.Mechanics
         [NonSerialized] TireCondition[] tireView;
         public TireCondition[] tires
         {
-            get
-            {
-                var members=elements;
-                if(members==null||members.Length==0)return Array.Empty<TireCondition>();
-                if(!(members[0] is TireCondition frontLeft))return Array.Empty<TireCondition>();
-                if(members.Length!=4||!(members[1] is TireCondition frontRight)||
-                    !(members[2] is TireCondition rearLeft)||!(members[3] is TireCondition rearRight))
-                    throw new InvalidOperationException("Invalid mixed tire element collection.");
-                if(members is TireCondition[] typed)return typed;
-                if(tireView==null||tireView.Length!=4
-                    ||!ReferenceEquals(tireView[0],frontLeft)
-                    ||!ReferenceEquals(tireView[1],frontRight)
-                    ||!ReferenceEquals(tireView[2],rearLeft)
-                    ||!ReferenceEquals(tireView[3],rearRight))
-                    tireView=new[]{frontLeft,frontRight,rearLeft,rearRight};
-                return tireView;
-            }
+            get => ReadTires(true);
             set
             {
                 if(value==null||value.Length==0){elements=new EngineElement[0];tireView=null;return;}
@@ -92,6 +76,26 @@ namespace DragLab.Domain.Mechanics
                 elements=value;
                 tireView=value;
             }
+        }
+        // Validation can request a transient view so inspecting serialized generic
+        // EngineElement arrays does not populate this nonserialized cache on live state.
+        internal TireCondition[] ReadTires(bool retainView)
+        {
+            var members=elements;
+            if(members==null||members.Length==0)return Array.Empty<TireCondition>();
+            if(!(members[0] is TireCondition frontLeft))return Array.Empty<TireCondition>();
+            if(members.Length!=4||!(members[1] is TireCondition frontRight)||
+                !(members[2] is TireCondition rearLeft)||!(members[3] is TireCondition rearRight))
+                throw new InvalidOperationException("Invalid mixed tire element collection.");
+            if(members is TireCondition[] typed)return typed;
+            if(!retainView)return new[]{frontLeft,frontRight,rearLeft,rearRight};
+            if(tireView==null||tireView.Length!=4
+                ||!ReferenceEquals(tireView[0],frontLeft)
+                ||!ReferenceEquals(tireView[1],frontRight)
+                ||!ReferenceEquals(tireView[2],rearLeft)
+                ||!ReferenceEquals(tireView[3],rearRight))
+                tireView=new[]{frontLeft,frontRight,rearLeft,rearRight};
+            return tireView;
         }
         public ComponentCondition Copy()
         {
@@ -102,15 +106,20 @@ namespace DragLab.Domain.Mechanics
             return copy;
         }
         public string Validate()
+            => Validate(true);
+        internal string ValidateReadOnly()
+            => Validate(false);
+        string Validate(bool retainTireView)
         {
             if (!MechanicsSchema.Finite(health) || health < 0 || health > 1) return "Health must be 0-1.";
             if (!MechanicsSchema.Finite(runningSeconds) || !MechanicsSchema.Finite(distanceM) || !MechanicsSchema.Finite(stressExposure) || runningSeconds < 0 || distanceM < 0 || stressExposure < 0) return "Invalid component history.";
             if (failed && string.IsNullOrWhiteSpace(failureReason)) return "Failed component needs a cause.";
             if (!MechanicsSchema.Finite(temperatureC) || temperatureC < -50 || temperatureC > 2000 || !MechanicsSchema.Finite(slipEnergyJ) || slipEnergyJ < 0) return "Invalid component thermal history.";
             if(!MechanicsSchema.Finite(deposits)||deposits<0||deposits>1||!MechanicsSchema.Finite(leakSeverity)||leakSeverity<0||leakSeverity>1||!MechanicsSchema.Finite(adjustmentError)||adjustmentError<0||adjustmentError>1||serviceCount<0||reconditionCount<0||!MechanicsSchema.Finite(serviceWearRemainder)||serviceWearRemainder<0)return "Invalid component service/fault history.";
-            if(elements!=null){var ids=new HashSet<string>();if(elements.Length>128)return "Too many engine elements.";foreach(var e in elements)if(e==null||e.Validate()!=null||!ids.Add(e.id))return "Invalid/duplicate engine elements.";}
+            if(elements!=null&&elements.Length>0){if(elements.Length>128)return "Too many engine elements.";var ids=new HashSet<string>();foreach(var e in elements)if(e==null||e.Validate()!=null||!ids.Add(e.id))return "Invalid/duplicate engine elements.";}
             if(clutch!=null&&clutch.Validate()!=null)return clutch.Validate();
-            if(tires.Length!=0){if(tires.Length!=4)return "Tire pack needs four conditions.";foreach(var t in tires)if(t==null||t.Validate()!=null)return "Invalid tire condition.";}
+            var tireConditions=ReadTires(retainTireView);
+            if(tireConditions.Length!=0){if(tireConditions.Length!=4)return "Tire pack needs four conditions.";if(retainTireView)foreach(var t in tireConditions)if(t==null||t.Validate()!=null)return "Invalid tire condition.";}
             return null;
         }
     }
@@ -125,14 +134,19 @@ namespace DragLab.Domain.Mechanics
         public IEnumerable<string> ItemIds { get {yield return instanceId;foreach(var e in condition.elements??new EngineElement[0])if(e!=null&&!string.IsNullOrEmpty(e.id))yield return e.id;} }
         public PartInstance Copy() { var copy = (PartInstance)MemberwiseClone(); copy.condition = condition == null ? null : condition.Copy(); return copy; }
         public string Validate()
+            => Validate(true);
+        internal string ValidateReadOnly()
+            => Validate(false);
+        string Validate(bool retainTireView)
         {
             if (version != MechanicsSchema.Version || string.IsNullOrWhiteSpace(instanceId) || string.IsNullOrWhiteSpace(definitionId)) return "Invalid part identity/version.";
-            if (!Enum.IsDefined(typeof(PartLocation), location)) return "Invalid part location.";
+            if (location != PartLocation.Inventory && location != PartLocation.Vehicle && location != PartLocation.Assembly) return "Invalid part location.";
             if (location == PartLocation.Inventory && (!string.IsNullOrEmpty(ownerId) || !string.IsNullOrEmpty(slot))) return "Loose part cannot also be installed.";
             if (location != PartLocation.Inventory && (string.IsNullOrWhiteSpace(ownerId) || string.IsNullOrWhiteSpace(slot))) return "Installed part requires owner/slot.";
             if(condition==null)return "Missing component condition.";
-            string error=condition.Validate();if(error!=null)return error;
-            if(Enum.TryParse(slot,out PartCategory category)&&(condition.elements??Array.Empty<EngineElement>()).Any(e=>!EngineElements.FaultAllowed(category,e)))return "Member type or fault does not match its component slot.";
+            string error=retainTireView?condition.Validate():condition.ValidateReadOnly();if(error!=null)return error;
+            var members=condition.elements;
+            if(members!=null&&members.Length>0&&(AssemblyOperations.TryGetNamedSlot(slot,out PartCategory category)||Enum.TryParse(slot,out category))&&members.Any(e=>!EngineElements.FaultAllowed(category,e)))return "Member type or fault does not match its component slot.";
             return null;
         }
     }
