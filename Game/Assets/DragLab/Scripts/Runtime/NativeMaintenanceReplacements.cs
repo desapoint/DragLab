@@ -164,9 +164,9 @@ namespace DragLab.Runtime
             var actions=root.Q("modalActions");actions.parent.Insert(actions.parent.IndexOf(actions),review);
             reprice=()=>{
                 try{
-                    plan=MaintenanceReplacements.Preview(game.Profile,carId,brokenOnly,threshold,selected);int units=plan.targets.Sum(t=>t.count);summary.text=units+(units==1?" unit selected":" units selected");
+                    plan=game.PrepareNativeReplacementSelection(carId,brokenOnly,threshold,selected,out var candidates);int units=plan.targets.Sum(t=>t.count);summary.text=units+(units==1?" unit selected":" units selected");
                     var combined=game.PreviewNativeReplacements(carId,plan);cost.text="Cart total "+DisplayUnits.Money(combined.cost)+" · Balance after "+DisplayUnits.Money((long)game.Profile.cash-combined.cost);
-                    reviewed=MaintenanceReplacementActionProof.Capture(game.Profile,carId,revision,game.Profile.selectedOwnedVehicleId,cartSnapshot,plan,combined,brokenOnly,threshold,MaintenanceReplacements.Candidates(game.Profile,carId,brokenOnly,threshold),selected);
+                    reviewed=MaintenanceReplacementActionProof.Capture(game.Profile,carId,revision,game.Profile.selectedOwnedVehicleId,cartSnapshot,plan,combined,brokenOnly,threshold,candidates,selected);
                     delivery.text="Stock "+combined.localUnits+" units · Express "+combined.expressUnits+" units"+(combined.deliveryFee>0?" · Fee "+DisplayUnits.Money(combined.deliveryFee)+" included":"");
                     foreach(var pair in pills){
                         var definitions=plan.targets.Where(t=>t.partId==pair.Key).Select(t=>t.definitionId).ToArray();
@@ -206,14 +206,30 @@ namespace DragLab.Runtime
         }
         internal CartRowsSnapshot NativeReplacementCartSnapshot(string carId)
         {try{return CartRowsSnapshot.Capture(NativeReplacementCart(carId));}catch(InvalidOperationException){return null;}}
+        internal ReplacementPlan PrepareNativeReplacementSelection(string carId,bool brokenOnly,float threshold,
+            IEnumerable<string> keys,out ReplacementTarget[] candidates)
+        {
+            if(!brokenOnly)
+            {
+                var preview=MaintenanceReplacements.Preview(profile,carId,false,threshold,keys);
+                candidates=MaintenanceReplacements.Candidates(profile,carId,false,threshold);
+                return preview;
+            }
+
+            var plan=MaintenanceReplacements.PrepareSelection(profile,carId,true,threshold,keys,out candidates);
+            foreach(var line in plan.lines)
+                MaintenanceReplacements.RequireOffer(profile,profile.catalog.Find(line.definitionId));
+            return plan;
+        }
+
         internal ReplacementCartPlan PreviewNativeReplacements(string carId,ReplacementPlan plan)
         {
             var existing=NativeReplacementCart(carId);
-            if(plan.lines.Count==0&&existing.Length==0)return new ReplacementCartPlan{lines=new List<PartCartLine>()};
+            if(plan.lines.Count==0&&existing.Length==0)
+                return new ReplacementCartPlan{lines=new List<PartCartLine>(),QueryTotal=new CartQueryTotalResult(total:0)};
             var rows=MaintenanceReplacements.MergeRows(plan,existing);
             var total=QueryCartTotal(carId,CartQueryInput.Capture(rows),true);
-            if(!total.Success)throw new InvalidOperationException(total.ErrorMessage);
-            return MaintenanceReplacements.AddToCart(plan,existing,total);
+            return MaintenanceReplacements.PriceCart(rows,total);
         }
         internal bool StageNativeReplacements(string carId,MaintenanceReplacementActionProof reviewed,CartRowsSnapshot cartSnapshot,bool brokenOnly,float threshold,string[] keys)
         {
@@ -221,9 +237,8 @@ namespace DragLab.Runtime
             try{
                 if(screen!="Garage"||pendingAction!=null||reviewed==null)throw new InvalidOperationException("Car or stock changed. Reopen maintenance.");
                 if(cartSnapshot==null||!cartSnapshot.RawEquals(NativeReplacementCartSnapshot(carId)))throw new InvalidOperationException("Cart changed. Reopen maintenance.");
-                var plan=MaintenanceReplacements.Preview(profile,carId,brokenOnly,threshold,keys);if(plan.lines.Count==0)throw new InvalidOperationException("Select at least one replacement.");
+                var plan=PrepareNativeReplacementSelection(carId,brokenOnly,threshold,keys,out var allTargets);if(plan.lines.Count==0)throw new InvalidOperationException("Select at least one replacement.");
                 var combined=PreviewNativeReplacements(carId,plan);
-                var allTargets=MaintenanceReplacements.Candidates(profile,carId,brokenOnly,threshold);
                 if(!reviewed.Matches(profile,carId,profile.revision,NativeReplacementCartSnapshot(carId),plan,combined,brokenOnly,threshold,allTargets,keys,out var mismatch))throw new InvalidOperationException("Car, stock or replacement targets changed. Reopen maintenance. Stale proof: "+mismatch+".");
                 if(!CartReservations.SameCart(profile,carId,CartQueryInput.Capture(combined.lines))&&
                     !CommitParts(reviewed.Revision,p=>CartReservations.Capture(p,carId,combined.lines)))return false;

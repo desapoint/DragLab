@@ -13,6 +13,22 @@ namespace DragLab.Domain.Mechanics
         public List<PartCartLine> lines=new List<PartCartLine>();
         public List<ReservedPartSupply> supply=new List<ReservedPartSupply>();
     }
+    internal sealed class CartReservationCapturePreparation
+    {
+        internal readonly CartReservationState State;
+        internal readonly bool Changed;
+        internal readonly DealerStock[] ReleasedOldUsedRows;
+        internal CartReservationCapturePreparation(CartReservationState state,bool changed,DealerStock[] releasedOldUsedRows)
+        {State=state;Changed=changed;ReleasedOldUsedRows=releasedOldUsedRows??Array.Empty<DealerStock>();}
+    }
+    sealed class CartReservationCaptureStatePreparation
+    {
+        internal readonly CartReservationState State,PreviousState;
+        internal readonly bool Changed;
+        internal readonly HashSet<string> KeepUsedIds;
+        internal CartReservationCaptureStatePreparation(CartReservationState state,CartReservationState previous,bool changed,HashSet<string> keepUsedIds)
+        {State=state;PreviousState=previous;Changed=changed;KeepUsedIds=keepUsedIds;}
+    }
     public static class CartReservations
     {
         public const int LifetimeRaces=9;
@@ -54,19 +70,39 @@ namespace DragLab.Domain.Mechanics
         public static bool HoldsUsed(PlayerProfile p,string id)=>Active(p)&&p.inventory.cart.lines.Any(l=>l.action==CartAction.BuyUsed&&l.assetId==id);
         public static void Capture(PlayerProfile p,string carId,IEnumerable<PartCartLine> rows)
         {
+            var preparation=PrepareCaptureState(p,carId,rows,false);
+            if(!preparation.Changed)return;
+            p.inventory.cart=preparation.State;
+            ReleaseOldUsed(p,preparation.PreviousState,preparation.KeepUsedIds);
+        }
+        internal static CartReservationCapturePreparation PrepareCapture(PlayerProfile p,string carId,IEnumerable<PartCartLine> rows)
+        {
+            var preparation=PrepareCaptureState(p,carId,rows,true);
+            var released=preparation.Changed?OldUsedRowsToRelease(p,preparation.PreviousState,preparation.KeepUsedIds):Array.Empty<DealerStock>();
+            return new CartReservationCapturePreparation(preparation.State,preparation.Changed,released);
+        }
+        static CartReservationCaptureStatePreparation PrepareCaptureState(PlayerProfile p,string carId,IEnumerable<PartCartLine> rows,bool isolatedReads)
+        {
             var lines=rows.Select(l=>l.Copy()).ToList();var old=p.inventory.cart;
-            if(lines.Count==0){Clear(p);return;}
-            if(SameCart(p,carId,CartQueryInput.Capture(lines)))return;
-            var car=p.cars.Find(c=>c.instanceId==carId);if(car==null){Clear(p);return;}
+            if(lines.Count==0)return new CartReservationCaptureStatePreparation(null,old,old!=null,new HashSet<string>());
+            // An unchanged preparation carries no next state. This keeps the common
+            // SameCart query allocation-free beyond the already captured input rows.
+            if(SameCart(p,carId,CartQueryInput.Capture(lines)))return new CartReservationCaptureStatePreparation(null,old,false,new HashSet<string>());
+            var car=p.cars.Find(c=>c.instanceId==carId);
+            if(car==null)return new CartReservationCaptureStatePreparation(null,old,old!=null,new HashSet<string>());
             bool retain=Active(p)&&old.carId==carId;
             var next=new CartReservationState{carId=carId,createdRun=p.vehicleStock.completedRuns,expiresRun=checked(p.vehicleStock.completedRuns+LifetimeRaces),generation=p.inventory.market.generation,lines=lines};
+            using(var catalog=isolatedReads?CartApplyCatalogReaders.Scoped(p.catalog):CartApplyCatalogReaders.Live(p.catalog))
+            using(var state=isolatedReads?new CartApplyWorkingSet(p,catalog):null)
+            {
+            var scopedCar=isolatedReads?state.FindCarState(carId):null;
             var products = new Dictionary<string, PartProductValue>(StringComparer.Ordinal);
             PartProductValue Product(string id)
             {
                 if (id == null) return null;
                 if (!products.TryGetValue(id, out var value))
                 {
-                    var definition = p.catalog.Find(id);
+                    var definition = catalog.FindDefinition(id);
                     products[id] = value = definition == null ? null : PartProductValue.Capture(definition);
                 }
                 return value;
@@ -75,10 +111,12 @@ namespace DragLab.Domain.Mechanics
             foreach (var line in lines)
             {
                 if (line.action != CartAction.NewSet && line.action != CartAction.NewUnits) continue;
-                var definition = p.catalog.Find(line.definitionId);
+                var definition = catalog.FindDefinition(line.definitionId);
                 if (definition == null) throw new InvalidOperationException("Offer unavailable.");
                 var product = Product(definition.id);
-                int needed = checked(line.quantity * (line.action == CartAction.NewUnits ? 1 : InventoryUnits.Count(p, car, definition)));
+                int requiredUnits=line.action==CartAction.NewUnits?1:isolatedReads
+                    ?InventoryUnits.Count(state,scopedCar,definition):InventoryUnits.Count(p,car,definition);
+                int needed = checked(line.quantity * requiredUnits);
                 int index = requirements.FindIndex(entry => SameProduct(entry.Product, product));
                 if (index < 0) requirements.Add((definition, product, needed));
                 else
@@ -87,7 +125,7 @@ namespace DragLab.Domain.Mechanics
                     requirements[index] = (existing.Definition, existing.Product, checked(existing.Needed + needed));
                 }
             }
-            using (var market = ScopedMarketReadSet.OpenBorrowed(p))
+            using (var market = isolatedReads?ScopedMarketReadSet.OpenBorrowed(p,catalog):ScopedMarketReadSet.OpenBorrowed(p))
                 foreach (var group in requirements)
                 {
                     var definition = group.Definition;
@@ -106,7 +144,16 @@ namespace DragLab.Domain.Mechanics
                     int fresh = Math.Min(needed, Math.Max(0, stock.Units - heldCurrent));
                     if (fresh > 0) next.supply.Add(new ReservedPartSupply { definitionId = definition.id, units = fresh, generation = p.inventory.market.generation });
                 }
-            p.inventory.cart=next;ReleaseOldUsed(p,old,new HashSet<string>(lines.Where(l=>l.action==CartAction.BuyUsed).Select(l=>l.assetId)));
+            var keep=new HashSet<string>(lines.Where(l=>l.action==CartAction.BuyUsed).Select(l=>l.assetId));
+            return new CartReservationCaptureStatePreparation(next,old,true,keep);
+            }
+        }
+        static DealerStock[] OldUsedRowsToRelease(PlayerProfile p,CartReservationState old,HashSet<string> keep)
+        {
+            if(old==null||old.generation>=p.inventory.market.generation)return Array.Empty<DealerStock>();
+            var ids=new HashSet<string>(old.lines.Where(l=>l.action==CartAction.BuyUsed).Select(l=>l.assetId));
+            if(ids.Count==0||ids.All(keep.Contains))return Array.Empty<DealerStock>();
+            return p.inventory.dealer.FindAll(s=>ids.Contains(s.Id)&&!keep.Contains(s.Id)).ToArray();
         }
         static void ReleaseOldUsed(PlayerProfile p,CartReservationState old,HashSet<string> keep)
         {if(old!=null&&old.generation<p.inventory.market.generation){var ids=new HashSet<string>(old.lines.Where(l=>l.action==CartAction.BuyUsed).Select(l=>l.assetId));p.inventory.dealer.RemoveAll(s=>ids.Contains(s.Id)&&!keep.Contains(s.Id));}}

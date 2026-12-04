@@ -43,11 +43,10 @@ namespace DragLab.Domain.Mechanics
             return result;
         }
         // Live native previews use the ordered typed total as their single price and supply authority.
-        internal static ReplacementCartPlan AddToCart(ReplacementPlan plan,IEnumerable<PartCartLine> existing,CartQueryTotalResult total)
+        internal static ReplacementCartPlan PriceCart(List<PartCartLine> rows,CartQueryTotalResult total)
         {
             if(total==null||!total.Success||!total.HasTotal)throw new InvalidOperationException(total?.ErrorMessage??"Cart total is unavailable.");
-            var rows=MergeRows(plan,existing);
-            var purchases=total.PurchaseRows;
+            var purchases=total.PurchaseRows??Array.Empty<CartQueryPurchaseRow>();
             var result=new ReplacementCartPlan{lines=rows,cost=total.Total,QueryTotal=total};
             foreach(var group in purchases.GroupBy(q=>q.Action+"/"+q.DefinitionId+"/"+q.Role)){
                 var quote=new SupplyQuote{cost=group.Sum(q=>q.Cost),fee=group.Sum(q=>q.Fee),localUnits=group.Sum(q=>q.LocalUnits),expressUnits=group.Sum(q=>q.ExpressUnits)};
@@ -110,10 +109,28 @@ namespace DragLab.Domain.Mechanics
         }
         public static ReplacementPlan Preview(PlayerProfile p,string carId,bool brokenOnly,double belowPercent=15,IEnumerable<string> selected=null)
         {
+            var plan=PrepareSelection(p,carId,brokenOnly,belowPercent,selected,out _);
+            var car=p.cars.Find(c=>c.instanceId==carId);
+            var supply=new PartsMarket.Ledger(p);
+            foreach(var line in plan.lines){var d=p.catalog.Find(line.definitionId);RequireOffer(p,d);int count=PartsMarket.Count(p,car,d);bool unit=line.action==CartAction.NewUnits;var q=supply.Take(d,unit?1:count,unit?InventoryPricing.NewUnit(d,count):d.price,line.quantity);plan.cost=checked(plan.cost+q.cost);plan.deliveryFee=checked(plan.deliveryFee+q.fee);plan.localUnits+=q.localUnits;plan.expressUnits+=q.expressUnits;}
+            return plan;
+        }
+
+        internal static void RequireOffer(PlayerProfile profile,PartDefinition definition)
+        {
+            if(profile.reputation<definition.reputationRequired)
+                throw new InvalidOperationException(definition.name+" requires REP "+definition.reputationRequired+". Deselect it to replace other parts.");
+        }
+
+        internal static ReplacementPlan PrepareSelection(PlayerProfile p,string carId,bool brokenOnly,double belowPercent,
+            IEnumerable<string> selected,out ReplacementTarget[] candidates)
+        {
             var car=p.cars.Find(c=>c.instanceId==carId)??throw new InvalidOperationException("Car no longer exists.");
             EngineRebuilds.RequireAvailable(car);if(p.runCheckpoints.Any(r=>!r.settled))throw new InvalidOperationException("Close the active run first.");
-            var candidates=Candidates(p,carId,brokenOnly,belowPercent);var keys=new HashSet<string>(selected??candidates.Select(t=>t.key),StringComparer.Ordinal);
-            if(keys.Any(key=>!candidates.Any(t=>t.key==key)))throw new InvalidOperationException("Replacement targets changed; reopen maintenance.");
+            candidates=Candidates(p,carId,brokenOnly,belowPercent);
+            var candidateKeys=candidates.Select(t=>t.key).ToHashSet(StringComparer.Ordinal);
+            var keys=selected==null?candidateKeys:new HashSet<string>(selected,StringComparer.Ordinal);
+            if(!keys.IsSubsetOf(candidateKeys))throw new InvalidOperationException("Replacement targets changed; reopen maintenance.");
             var plan=new ReplacementPlan();plan.targets.AddRange(candidates.Where(t=>keys.Contains(t.key)));
             void AddSet(string id){plan.lines.Add(new PartCartLine{definitionId=id,action=CartAction.NewSet,quantity=1,install=true});}
             void AddUnit(string id,string role,string position){var line=plan.lines.Find(l=>l.action==CartAction.NewUnits&&l.definitionId==id&&l.role==role);if(line==null){line=new PartCartLine{action=CartAction.NewUnits,definitionId=id,role=role,quantity=0,install=true};plan.lines.Add(line);}line.quantity++;line.positions.Add(position);}
@@ -126,8 +143,6 @@ namespace DragLab.Domain.Mechanics
                 }else if(targets.Length==(d.category==PartCategory.Tires?4:part.condition.elements.Length)&&targets.Select(t=>t.definitionId).Distinct().Count()==1)AddSet(targets[0].definitionId);
                 else foreach(var target in targets)AddUnit(target.definitionId,target.role,target.position);
             }
-            var supply=new PartsMarket.Ledger(p);
-            foreach(var line in plan.lines){var d=p.catalog.Find(line.definitionId);if(p.reputation<d.reputationRequired)throw new InvalidOperationException(d.name+" requires REP "+d.reputationRequired+". Deselect it to replace other parts.");int count=PartsMarket.Count(p,car,d);bool unit=line.action==CartAction.NewUnits;var q=supply.Take(d,unit?1:count,unit?InventoryPricing.NewUnit(d,count):d.price,line.quantity);plan.cost=checked(plan.cost+q.cost);plan.deliveryFee=checked(plan.deliveryFee+q.fee);plan.localUnits+=q.localUnits;plan.expressUnits+=q.expressUnits;}
             return plan;
         }
     }

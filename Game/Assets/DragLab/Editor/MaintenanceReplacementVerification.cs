@@ -7,6 +7,7 @@ using DragLab.Data;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
 using DragLab.Infrastructure;
+using DragLab.Runtime;
 
 namespace DragLab.Editor
 {
@@ -53,6 +54,11 @@ namespace DragLab.Editor
                 var broken=MaintenanceReplacements.Candidates(p,carId,true);var candidates=MaintenanceReplacements.Candidates(p,carId,false);
                 check(broken.Length==2&&broken.Any(t=>t.partId==brakes.instanceId)&&broken.Any(t=>t.position==pistons.condition.elements[2].id),v.spec.id+" broken mode targets a failed set and one disabled cylinder");
                 check(candidates.Length==6&&!candidates.Any(t=>t.position==pistons.condition.elements[1].id),v.spec.id+" under 15% uses remaining per-member condition and excludes the 15% boundary");
+                check(MaintenancePreparationChecks.TypedSelectionMatchesPreview(p,carId,true,15,null),v.spec.id+" typed broken selection rows exactly match the priced preview");
+                check(MaintenancePreparationChecks.TypedSelectionMatchesPreview(p,carId,false,15,null),v.spec.id+" typed worn selection rows exactly match the priced preview");
+                check(MaintenancePreparationChecks.TypedSelectionMatchesPreview(p,carId,false,15,new[]{candidates[0].key}),v.spec.id+" typed partial selection rows preserve exact position ordering through pricing");
+                if(v.spec.id=="starter-hatch")
+                    MaintenancePreparationChecks.RunReservationCapture(p,carId,pistons.definitionId,check);
                 string before=JsonUtility.ToJson(p),tune=JsonUtility.ToJson(catalog.Resolve(car.vehicleId,MechanicsOwnership.Definitions(p,car),car.tune).tune),fluids=JsonUtility.ToJson(car.fluids),other=JsonUtility.ToJson(p.cars[1]);
                 var plan=MaintenanceReplacements.Preview(p,carId,false);check(plan.lines.Sum(l=>l.quantity)==6&&plan.cost==PartCart.Total(p,carId,plan.lines),v.spec.id+" batch price equals authoritative set/unit checkout");
                 check(before==JsonUtility.ToJson(p),v.spec.id+" threshold/selection/stock preview edits and saves nothing");
