@@ -129,6 +129,24 @@ __pycache__/
 !/reports/unity-audio-reference-20261021/comparison-matrix.csv
 !/reports/unity-audio-reference-20261021/ui-contract-verification.txt
 !/reports/unity-audio-reference-20261021/verification.txt
+/reports/audio-replay-modes-20261021/*
+!/reports/audio-replay-modes-20261021/CHANGES.md
+!/reports/audio-replay-modes-20261021/README.md
+!/reports/audio-replay-modes-20261021/ui-contract-verification.txt
+!/reports/audio-replay-modes-20261021/verification.txt
+/reports/audio-signal-diagnostics-20261021/*
+!/reports/audio-signal-diagnostics-20261021/CHANGES.md
+!/reports/audio-signal-diagnostics-20261021/README.md
+!/reports/audio-signal-diagnostics-20261021/diagnostic-ui-verification.txt
+!/reports/audio-signal-diagnostics-20261021/measurement-matrix.csv
+!/reports/audio-signal-diagnostics-20261021/ui-contract-verification.txt
+!/reports/audio-signal-diagnostics-20261021/unmodified-mode-verification.txt
+!/reports/audio-signal-diagnostics-20261021/verification.txt
+# The HTML reference test writes raw Float32 samples and its input manifest
+# beside versioned test receipts. The test reads these by their exact paths.
+/reports/afterfire-lab-v3-20261021/pressure-*.f32
+/reports/afterfire-lab-v3-20261021/reference-*.f32
+/reports/afterfire-lab-v3-20261021/reference-manifest.json
 
 # Captured audio, isolated player packages and copied projects under reports.
 /reports/audio-integration-20261015/parity-harness/

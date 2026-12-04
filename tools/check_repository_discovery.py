@@ -31,6 +31,8 @@ GENERATED_DIRS = (
     "reports/audio-matrix-20261015/copied-audition",
     "reports/unity-audio-reference-20261021/inputs",
     "reports/unity-audio-reference-20261021/copied-capture",
+    "reports/audio-replay-modes-20261021/copied-capture",
+    "reports/audio-signal-diagnostics-20261021/copied-capture",
     "reports/player-fixtures",
     "reports/scene-fixtures",
     "reports/interface-screenshots",
@@ -95,6 +97,13 @@ GENERATED_FILES = (
     "reports/audio-matrix-20261015/cases.json",
     "reports/unity-audio-reference-20261021/03-i4-turbo-hiss.audio-trace.json",
     "reports/unity-audio-reference-20261021/index.html",
+    "reports/audio-replay-modes-20261021/03-i4-turbo-hiss.audio-trace.json",
+    "reports/audio-replay-modes-20261021/03-i4-turbo-hiss.html",
+    "reports/audio-signal-diagnostics-20261021/03-i4-turbo-hiss.browser-controls.json",
+    "reports/audio-signal-diagnostics-20261021/03-i4-turbo-hiss.diagnostic-manifest.json",
+    "reports/afterfire-lab-v3-20261021/reference-48000-0.f32",
+    "reports/afterfire-lab-v3-20261021/pressure-48000-0.f32",
+    "reports/afterfire-lab-v3-20261021/reference-manifest.json",
 )
 ROSTER = Path("Game/Assets/DragLab/Resources/Sprites/Vehicles/roster")
 ROSTER_ASSET = ROSTER / "model/body-paint.png"
@@ -117,6 +126,9 @@ REQUIRED_PATHS = (
     "reports/unity-audio-reference-20261021/README.md",
     "reports/unity-audio-reference-20261021/SHA256SUMS.txt",
     "reports/unity-audio-reference-20261021/comparison-matrix.csv",
+    "reports/audio-replay-modes-20261021/verification.txt",
+    "reports/audio-signal-diagnostics-20261021/measurement-matrix.csv",
+    "reports/afterfire-lab-v3-20261021/javascript-reference.txt",
     "reports/shop-responsive-20261019/CHANGES.md",
     "reports/shop-responsive-20261019/before-timings.txt",
     "reports/shop-responsive-20261019/after-timings.txt",
