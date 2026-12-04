@@ -108,13 +108,24 @@ __pycache__/
 /reports/condition-afterfire-20261021/reports/*
 /reports/runtime-audio-20261020/reports/*
 
+# These audio workbenches write large traces, copied source and viewer bundles
+# beside flat review evidence. Exclude each generated child before walking it.
+/reports/audio-matrix-20261015/*
+!/reports/audio-matrix-20261015/EFFECTS.md
+!/reports/audio-matrix-20261015/README.md
+!/reports/audio-matrix-20261015/coverage-matrix.csv
+!/reports/audio-matrix-20261015/effects-capture-verification.txt
+/reports/unity-audio-reference-20261021/*
+!/reports/unity-audio-reference-20261021/CHANGES.md
+!/reports/unity-audio-reference-20261021/README.md
+!/reports/unity-audio-reference-20261021/SHA256SUMS.txt
+!/reports/unity-audio-reference-20261021/artifact-verification.txt
+!/reports/unity-audio-reference-20261021/browser-verification.txt
+!/reports/unity-audio-reference-20261021/comparison-matrix.csv
+!/reports/unity-audio-reference-20261021/ui-contract-verification.txt
+!/reports/unity-audio-reference-20261021/verification.txt
+
 # Captured audio, isolated player packages and copied projects under reports.
-/reports/audio-matrix-20261015/audio/
-/reports/audio-matrix-20261015/raw/
-/reports/audio-matrix-20261015/effects-raw/
-/reports/audio-matrix-20261015/effects-capture/
-/reports/audio-matrix-20261015/effects-render-harness/
-/reports/audio-matrix-20261015/highlights/
 /reports/audio-integration-20261015/parity-harness/
 /reports/audio-review-20261015/revision-3/click-diagnostic/
 /reports/audio-pressure-20261019-*/

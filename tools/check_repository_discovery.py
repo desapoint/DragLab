@@ -27,6 +27,10 @@ GENERATED_DIRS = (
     "reports/branch-audit/pricing",
     "reports/audio-previews/one-run",
     "reports/audio-pop-comparison/one-run",
+    "reports/audio-matrix-20261015/effects-render-harness",
+    "reports/audio-matrix-20261015/copied-audition",
+    "reports/unity-audio-reference-20261021/inputs",
+    "reports/unity-audio-reference-20261021/copied-capture",
     "reports/player-fixtures",
     "reports/scene-fixtures",
     "reports/interface-screenshots",
@@ -81,7 +85,13 @@ NESTED_EVIDENCE = (
     "reports/condition-afterfire-20261021/reports/audio-verification.txt",
     "reports/runtime-audio-20261020/reports/audio-verification.txt",
 )
-GENERATED_SUITE_SUMMARY = "reports/unity-suite-results.csv"
+GENERATED_FILES = (
+    "reports/unity-suite-results.csv",
+    "reports/audio-matrix-20261015/CurrentDsp.cs",
+    "reports/audio-matrix-20261015/cases.json",
+    "reports/unity-audio-reference-20261021/03-i4-turbo-hiss.audio-trace.json",
+    "reports/unity-audio-reference-20261021/index.html",
+)
 ROSTER = Path("Game/Assets/DragLab/Resources/Sprites/Vehicles/roster")
 ROSTER_ASSET = ROSTER / "model/body-paint.png"
 REQUIRED_PATHS = (
@@ -98,6 +108,11 @@ REQUIRED_PATHS = (
     VERSIONED_EVIDENCE,
     "reports/audio-previews/README.md",
     "reports/audio-pop-comparison/README.md",
+    "reports/audio-matrix-20261015/README.md",
+    "reports/audio-matrix-20261015/coverage-matrix.csv",
+    "reports/unity-audio-reference-20261021/README.md",
+    "reports/unity-audio-reference-20261021/SHA256SUMS.txt",
+    "reports/unity-audio-reference-20261021/comparison-matrix.csv",
     "reports/shop-responsive-20261019/CHANGES.md",
     "reports/shop-responsive-20261019/before-timings.txt",
     "reports/shop-responsive-20261019/after-timings.txt",
@@ -150,8 +165,6 @@ def main():
     with TemporaryDirectory(prefix="draglab-discovery-") as temp:
         fixture = Path(temp)
         shutil.copyfile(ROOT / ".rgignore", fixture / ".rgignore")
-        # Use both rule sets, as rg does inside the repository.
-        shutil.copyfile(ROOT / ".gitignore", fixture / ".gitignore")
         subprocess.run(["git", "init", "-q"], cwd=fixture, check=True)
         for path in REQUIRED_PATHS:
             sentinel = fixture / path
@@ -161,8 +174,11 @@ def main():
             sentinel = fixture / directory / "run" / "sentinel.md"
             sentinel.parent.mkdir(parents=True, exist_ok=True)
             sentinel.write_text("Generated test output\n", encoding="utf-8")
-        (fixture / GENERATED_SUITE_SUMMARY).write_text("Test,Status\nSmoke,PASS\n", encoding="utf-8")
+        for path in GENERATED_FILES:
+            (fixture / path).write_text("Generated test output\n", encoding="utf-8")
 
+        # Probe the root search rules on their own so Git cannot mask a missing
+        # directory prune or generated-file exclusion.
         visible, trace = discover(fixture, debug=True)
         for directory in GENERATED_DIRS:
             if not any(f"ignoring ./{parent.as_posix()}: Ignore(" in trace
@@ -170,6 +186,13 @@ def main():
                 raise SystemExit(f"rg did not prune generated directory: {directory}")
             if f"ignoring ./{directory}/run/" in trace:
                 raise SystemExit(f"rg visited files inside generated directory: {directory}")
+        leaked = set(GENERATED_FILES) & visible
+        if leaked:
+            raise SystemExit("Generated files exposed by .rgignore:\n" + "\n".join(sorted(leaked)))
+
+        # Then cover the combined rules as they run in the real repository.
+        shutil.copyfile(ROOT / ".gitignore", fixture / ".gitignore")
+        visible, _ = discover(fixture)
         expected = {".gitignore", ".rgignore", *REQUIRED_PATHS}
         if visible != expected:
             raise SystemExit(
@@ -230,7 +253,8 @@ def main():
         shutil.copyfile(ROOT / ".rgignore", fixture / ".rgignore")
         check_unity_input_manifest(fixture)
 
-    print(f"PASS: {len(tracked)} tracked paths visible, {len(GENERATED_DIRS)} generated directories pruned")
+    print(f"PASS: {len(tracked)} tracked paths visible, "
+          f"{len(GENERATED_DIRS)} generated directories pruned, {len(GENERATED_FILES)} generated files excluded")
 
 
 if __name__ == "__main__":
