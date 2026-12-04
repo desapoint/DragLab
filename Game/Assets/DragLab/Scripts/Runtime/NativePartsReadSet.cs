@@ -82,6 +82,7 @@ namespace DragLab.Runtime
         readonly PlayerProfile profile;readonly MechanicalCatalog catalog;readonly OwnedCar selectedCar;readonly NativePartsBaseReadInputs inputs;
         readonly List<OwnedCar> carsCollection;
         readonly List<EngineAssemblyInstance> enginesCollection;readonly List<OwnerCarFact> allCars=new List<OwnerCarFact>();readonly List<OwnerEngineFact> allEngines=new List<OwnerEngineFact>();
+        readonly (EngineAssemblyInstance Source,string Id)[] usedInstallEngineKeys;
         readonly GarageBusinessState businessIdentity;readonly List<AssignedGarageJob> jobsCollection;readonly AssignedGarageJob[] targetJobs;readonly List<OwnerJobFact> jobFacts=new List<OwnerJobFact>();
         readonly HashSet<string> targetPartIds=new HashSet<string>(StringComparer.Ordinal),targetUnitIds=new HashSet<string>(StringComparer.Ordinal);
         readonly string[] targetCarIds,targetEngineIds;readonly bool captureDealer,captureStock;
@@ -213,7 +214,13 @@ namespace DragLab.Runtime
             }
             targetCarIds=targetCars.OrderBy(value=>value,StringComparer.Ordinal).ToArray();targetEngineIds=targetEngines.OrderBy(value=>value,StringComparer.Ordinal).ToArray();
             captureDealer=shop||lines.Any(line=>line?.action==CartAction.BuyUsed);
-            captureStock=shop||lines.Any(line=>line?.action==CartAction.NewSet||line?.action==CartAction.NewUnits);
+            // Installing a used part dispatches through the inventory move
+            // preamble, which reads engine identities before looking up a part.
+            if(lines.Any(line=>line?.action==CartAction.BuyUsed&&line.install))
+                usedInstallEngineKeys=enginesCollection?.Select(engine=>(engine,engine?.instanceId)).ToArray();
+            // The payable preview initializes its shelf ledger even when every
+            // purchase is used. Retain its exact inputs across staged steps.
+            captureStock=shop||lines.Any(line=>line?.action==CartAction.NewSet||line?.action==CartAction.NewUnits||line?.action==CartAction.BuyUsed);
             int pcount=partRows?.Count??0,ucount=looseRows?.Count??0,dcount=captureDealer?(inventory?.dealer?.Count??0):0;
             partCountAtStart=pcount;looseCountAtStart=ucount;dealerCountAtStart=dcount;marketCountAtStart=captureStock?(profile?.inventory?.market?.parts?.Count??0):0;
             marketCount=captureStock?(profile?.inventory?.market?.parts?.Count??0):0;
@@ -376,6 +383,15 @@ namespace DragLab.Runtime
         bool SameOwnerWideFacts()
         {
             if(!ReferenceEquals(profile.cars,carsCollection)||!ReferenceEquals(profile.engines,enginesCollection)||!ReferenceEquals(profile.business,businessIdentity)||!ReferenceEquals(profile.business?.jobs,jobsCollection)||allCars.Count!=targetCarIds.Length||allEngines.Count!=targetEngineIds.Length||jobFacts.Count!=targetJobs.Length)return false;
+            if(usedInstallEngineKeys!=null)
+            {
+                if(enginesCollection.Count!=usedInstallEngineKeys.Length)return false;
+                for(int i=0;i<usedInstallEngineKeys.Length;i++)
+                {
+                    var engine=enginesCollection[i];var key=usedInstallEngineKeys[i];
+                    if(!ReferenceEquals(key.Source,engine)||key.Id!=engine?.instanceId)return false;
+                }
+            }
             for(int i=0;i<allCars.Count;i++)if(!SameOwnerCar(allCars[i],profile.cars?.FirstOrDefault(value=>value?.instanceId==targetCarIds[i]),targetCarIds[i]))return false;
             for(int i=0;i<allEngines.Count;i++)if(!SameOwnerEngine(allEngines[i],profile.engines?.FirstOrDefault(value=>value?.instanceId==targetEngineIds[i]),targetEngineIds[i]))return false;
             if((jobsCollection?.Count??0)!=targetJobs.Length)return false;

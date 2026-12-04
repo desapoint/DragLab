@@ -160,9 +160,9 @@ namespace DragLab.Runtime
             {
                 case NativePartBrowserBuildState.SettingUp:
                     previewCart=CartQueryInput.Capture(initialInputs.Lines);
-                    // Shop captures the complete stock and dealer facts. Carts
-                    // with sales have broader valuation dependencies, so keep
-                    // their quote and projection in the same owner turn.
+                    // The read set captures the stock and dealer facts reached
+                    // by purchases. Broader operations can use additional
+                    // facts, so keep their quote and projection on one turn.
                     if(!CanStagePurchases(previewCart))
                     {
                         privatePreview=OrderedCartQueryProjection.PrepareBrowserPreview(owner,previewCart,
@@ -202,9 +202,9 @@ namespace DragLab.Runtime
             LargestPreparationStepMilliseconds=Math.Max(LargestPreparationStepMilliseconds,elapsed);
         }
 
-        bool CanStagePurchases(CartQueryInput cart)
+        static bool CanStagePurchases(CartQueryInput cart)
         {
-            if(initialInputs.Page!="Shop"||cart.Count==0||cart.HasCaptureError)return false;
+            if(cart.Count==0||cart.HasCaptureError)return false;
             for(int i=0;i<cart.Count;i++)
             {
                 var line=cart.RowAt(i);

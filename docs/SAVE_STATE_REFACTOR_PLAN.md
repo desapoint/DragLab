@@ -150,6 +150,10 @@ S06d1 attribution and native lifecycle infrastructure now passes scoped review a
 
 Independent high review accepted the Windows S06 pilot on 2026-12-01. The same built player passed the nine scaled workloads, both Parts timing replays, the held-writer and preferences overlap replay, and native recovery and suspend/resume checks. All raw frames and the approximately one-second exceptional recovery remain in the record. Begin S07 by freezing the complete-cart transaction contract. S14 still owns Android device interruption and whole-system performance, recovery and soak acceptance. [Final S06 evidence](save-refactor/EXECUTION.md#s06-windows-pilot-acceptance-evidence).
 
+### S07 Windows acceptance
+
+The S07 Windows build passed the nine cold and warm checkout workloads with every measured interaction frame at or below 50 ms. Native rollback and recovery, the schema-4 combined workshop bridge, and Parts publication passed on the same package. Independent high review confirmed the frame intervals and the exact durable payment and reservation results. Proceed in order to S08a Replace broken. Android and whole-system acceptance remain with S14. [Final S07 evidence](save-refactor/EXECUTION.md#s07-staged-purchase-browsing-and-windows-frame-target).
+
 ## Measurements and correctness gates
 
 S00 fixes disposable workloads at 1/5/20 owned cars and increasing loose-member/stock/history counts. Include fuel/oil/coolant service, stock+express checkout, cart edits, worn replacement, inventory move, rebuild/swap/sale, setup/tune, market-refresh race settlement, business claim, reset/load and recovery. Pin input hashes, content/physics revisions, seed/stream, epoch, reservation clock, settings, hardware and frame cap. Do not assume invented timings.

@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S07 Windows checkout accepted (2026-12-03).** Staged purchase previews removed the 120 ms warm cart-opening spike in the matched replays. All nine cold and warm workloads met the 50 ms frame target, and the native Parts, checkout recovery and workshop checks passed on the same build. S08 maintenance is next in the ordered plan. Android device verification remains part of S14. [Windows acceptance evidence](save-refactor/EXECUTION.md#s07-staged-purchase-browsing-and-windows-frame-target).
+
 **S07 read-only ownership validation measured (2026-12-03).** Pricing across six post-checkout Inventory visits took 12% less time in the paired runs. Same-revision mutations still invalidate the quote. Windows replay correctness passed, with slow frames during warm cart opening and some other transitions. The Windows frame gate and Android verification remain open. [Ownership validation evidence](save-refactor/EXECUTION.md#s07-read-only-ownership-validation-cost).
 
 **S07 checkout and engine workshop verified (2026-12-03).** A current-format typed payment survived a combined cart and engine swap, injected SQLite rollback, retry and authenticated reopen. Both engines retained their identities, fluids and faults. The native interoperability and checkout recovery suites passed. The Windows frame gate and Android verification remain open. [Workshop evidence](save-refactor/EXECUTION.md#s07-current-format-checkout-and-engine-swap).

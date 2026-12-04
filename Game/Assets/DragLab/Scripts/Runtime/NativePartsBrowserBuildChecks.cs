@@ -520,6 +520,133 @@ namespace DragLab.Runtime
             saleSetup.Cancel();
         }
 
+        static void StagedInventoryPurchaseFences(FixtureState fixture,Action<bool,string> check)
+        {
+            var profile=fixture.profile;
+            var stocked=profile.inventory.market.parts.FirstOrDefault(row=>row!=null&&row.units>0&&row.definitions!=null&&
+                row.definitions.Any(id=>profile.catalog.Find(id)!=null));
+            Check(check,stocked!=null,"Inventory purchase fixture has live new stock");
+            string definitionId=stocked.definitions.First(id=>profile.catalog.Find(id)!=null);
+            var dealer=profile.inventory.dealer.FirstOrDefault(row=>row!=null&&row.Id==fixture.usedPartId&&row.IsPart);
+            Check(check,dealer!=null,"Inventory purchase fixture has a real used dealer part");
+            var inventoryCart=new[]
+            {
+                new PartCartLine{action=CartAction.NewSet,definitionId=definitionId,quantity=1,install=false},
+                new PartCartLine{action=CartAction.BuyUsed,assetId=dealer.Id,definitionId=dealer.DefinitionId,quantity=1,install=false}
+            };
+            foreach(var mutation in new[]{"new stock","used dealer"})
+            {
+                PartCartLine[] cart=mutation=="new stock"
+                    ?new[]{inventoryCart[0]}
+                    :new[]{inventoryCart[1]};
+                var held=HoldAtState(profile,NativePartBrowserBuildState.ProjectingPlan,check,cart,
+                    planned:true,page:"Inventory");
+                long revision=profile.revision;
+                int units=stocked.units;float health=dealer.part.condition.health;
+                try
+                {
+                    if(mutation=="new stock")stocked.units=units+1;
+                    else dealer.part.condition.health=health-.01f;
+                    held.Advance(Inputs(profile,"Inventory",true,cart,
+                        prices:Prices(profile,"Inventory")),8,2.0);
+                    Check(check,profile.revision==revision&&held.Failed&&held.InputsChanged&&held.Model==null&&
+                        held.CompletedReadSet==null&&held.CacheBinding==null,
+                        "Same-revision "+mutation+" mutation after PricingPlan rejects before ProjectingPlan publishes");
+                }
+                finally
+                {
+                    if(mutation=="new stock")stocked.units=units;
+                    else dealer.part.condition.health=health;
+                }
+            }
+
+            var usedOnly=new[]{inventoryCart[1]};
+            var heldUsedOnly=HoldAtState(profile,NativePartBrowserBuildState.ProjectingPlan,check,usedOnly,
+                planned:true,page:"Inventory");
+            var originalDefinitions=stocked.definitions;
+            long usedOnlyRevision=profile.revision;
+            try
+            {
+                stocked.definitions=null;
+                heldUsedOnly.Advance(Inputs(profile,"Inventory",true,usedOnly,
+                    prices:Array.Empty<NativePartsPriceFact>()),8,2.0);
+                Check(check,profile.revision==usedOnlyRevision&&heldUsedOnly.Failed&&heldUsedOnly.InputsChanged&&
+                    heldUsedOnly.Model==null&&heldUsedOnly.CompletedReadSet==null&&heldUsedOnly.CacheBinding==null,
+                    "BuyUsed-only Inventory plan rejects an aliased market product change after PricingPlan");
+            }
+            finally{stocked.definitions=originalDefinitions;}
+
+            var installUsed=new[]{new PartCartLine{action=CartAction.BuyUsed,assetId=dealer.Id,
+                definitionId=dealer.DefinitionId,quantity=1,install=true}};
+            var heldInstall=HoldAtState(profile,NativePartBrowserBuildState.ProjectingPlan,check,installUsed,
+                planned:true,page:"Inventory");
+            var installInputs=Inputs(profile,"Inventory",true,installUsed,prices:Array.Empty<NativePartsPriceFact>());
+            heldInstall.Advance(installInputs,8,2.0);
+            Check(check,heldInstall.State==NativePartBrowserBuildState.ConstructingModel&&heldInstall.Model==null,
+                "The used-part install projection finishes before construction publishes any output");
+            // The move preamble scans engine identities even for a whole used
+            // part. A malformed row introduced after projection must invalidate it.
+            profile.engines.Add(null);
+            try
+            {
+                heldInstall.Advance(installInputs,8,2.0);
+                Check(check,heldInstall.Failed&&heldInstall.InputsChanged&&heldInstall.Model==null,
+                    "A same-revision malformed engine row invalidates the pending used-part install plan");
+            }
+            finally{profile.engines.RemoveAt(profile.engines.Count-1);}
+
+            var cancelled=HoldAtState(profile,NativePartBrowserBuildState.ProjectingPlan,check,inventoryCart,
+                planned:true,page:"Inventory");
+            cancelled.Cancel();
+            cancelled.Advance(Inputs(profile,"Inventory",true,inventoryCart,prices:Prices(profile,"Inventory")),8,2.0);
+            Check(check,cancelled.State==NativePartBrowserBuildState.Cancelled&&cancelled.Model==null&&
+                cancelled.CompletedReadSet==null&&cancelled.CacheBinding==null,
+                "Cancelling a staged sale-free Inventory purchase projection drops all private outputs");
+
+            var constructionFence=HoldAtState(profile,NativePartBrowserBuildState.ConstructingModel,check,
+                inventoryCart,planned:true,page:"Inventory");
+            Check(check,!constructionFence.NeedsFreshDisplayPrices&&Prices(profile,"Inventory").Length>0,
+                "Staged Inventory construction defers display prices until its full setup fence");
+            var noPrices=Inputs(profile,"Inventory",true,inventoryCart,prices:Array.Empty<NativePartsPriceFact>());
+            constructionFence.Advance(noPrices,8,2.0);
+            Check(check,constructionFence.State==NativePartBrowserBuildState.ValidatingSetup&&
+                constructionFence.NeedsFreshDisplayPrices&&constructionFence.Model==null,
+                "Staged Inventory construction remains private while requesting fresh display prices");
+            var changedPrices=Prices(profile,"Inventory");
+            changedPrices[0]=new NativePartsPriceFact(changedPrices[0].Source,changedPrices[0].AssetKey,
+                changedPrices[0].Price.GetValueOrDefault()+1);
+            constructionFence.Advance(Inputs(profile,"Inventory",true,inventoryCart,prices:changedPrices),8,2.0);
+            Check(check,constructionFence.Failed&&constructionFence.InputsChanged&&constructionFence.Model==null&&
+                constructionFence.FailureReason.Contains("price facts changed"),
+                "A changed Inventory display price rejects staged output at the post-construction fence");
+
+            var expected=SynchronousReference(profile,"Inventory",inventoryCart,true,new NativePartPreviewCache());
+            var actual=CompleteBuild(profile,"Inventory",inventoryCart,true,check,
+                "frozen purchase-only new plus used Inventory projection",out _,out _,out _);
+            CompareModels(expected,actual.Model,check,"Inventory purchase-only staged preview against synchronous source");
+
+            var installedCart=new[]{inventoryCart[0]};
+            var installedHeld=HoldAtState(profile,NativePartBrowserBuildState.PricingPlan,check,installedCart,
+                planned:true,page:"Installed");
+            Check(check,installedHeld.State==NativePartBrowserBuildState.PricingPlan&&installedHeld.Model==null,
+                "Installed purchase-only basket also enters the staged projection path");
+            var installedExpected=SynchronousReference(profile,"Installed",installedCart,true,new NativePartPreviewCache());
+            var installedActual=CompleteBuild(profile,"Installed",installedCart,true,check,
+                "frozen purchase-only Installed projection",out _,out _,out _);
+            CompareModels(installedExpected,installedActual.Model,check,
+                "Installed purchase-only staged preview against synchronous source");
+            installedHeld.Cancel();
+
+            var mixed=new[]{inventoryCart[0],new PartCartLine{action=CartAction.SellUnit,
+                assetId=profile.looseEngineElements.First().element.id}};
+            var mixedHeld=HoldAtState(profile,NativePartBrowserBuildState.SettingUp,check,mixed,
+                planned:true,page:"Inventory");
+            mixedHeld.Advance(Inputs(profile,"Inventory",true,mixed,prices:Prices(profile,"Inventory")),8,2.0);
+            Check(check,mixedHeld.State==NativePartBrowserBuildState.ValidatingSetup&&mixedHeld.Model==null,
+                "Mixed purchase-and-sale Inventory baskets retain their atomic owner-turn preview path");
+            mixedHeld.Cancel();
+        }
+
         static void SetupPhaseFences(PlayerProfile profile,Action<bool,string> check)
         {
             var sequence=BeginShop(profile);int captureCalls=0;
@@ -927,6 +1054,7 @@ namespace DragLab.Runtime
 
             var legacyLines=new[]{new PartCartLine{definitionId=catalog.Id(profile.SelectedCar.vehicleId,PartCategory.HeadIntake,1),install=true}};
             StagedPlanFences(profile,legacyLines,check);
+            StagedInventoryPurchaseFences(fixture,check);
             var legacy=SynchronousReference(profile,"Shop",legacyLines,true,new NativePartPreviewCache());
             var livePlan=CompleteBuild(profile,"Shop",legacyLines,true,check,"nonempty cart planned reference / Shop",out _,out _,out _);
             Check(check,livePlan.Model.TypedPlan!=null&&livePlan.Model.PlanError==null,"Bounded live browser publishes a valid nonempty planned reference");
