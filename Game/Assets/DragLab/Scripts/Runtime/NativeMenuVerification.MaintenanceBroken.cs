@@ -14,10 +14,14 @@ namespace DragLab.Runtime
     internal sealed partial class NativeMenuVerification
     {
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
-        IEnumerator MaintenanceBrokenSchema4Checks(WindowsKeyboardProbe input)
+        IEnumerator MaintenanceBrokenSchema4Checks(WindowsKeyboardProbe input) => MaintenanceSchema4Checks(input, false);
+
+        IEnumerator MaintenanceWornSchema4Checks(WindowsKeyboardProbe input) => MaintenanceSchema4Checks(input, true);
+
+        IEnumerator MaintenanceSchema4Checks(WindowsKeyboardProbe input, bool wornOnly)
         {
             if (!game.UsesTypedNativeCheckout)
-                throw new InvalidOperationException("S08a Replace broken requires the selected schema-4 save.");
+                throw new InvalidOperationException("S08 maintenance replacement requires the selected schema-4 save.");
             var profile = game.Profile;
             var car = profile.SelectedCar;
             if (car == null) throw new InvalidOperationException("S08a requires an actual selected owned car.");
@@ -27,7 +31,7 @@ namespace DragLab.Runtime
             var pistons = profile.parts.Single(part => part.instanceId == car.installed.slots
                 .Single(slot => slot.slot == PartCategory.Pistons.ToString()).partInstanceId);
             var faultyMember = pistons.condition.elements.FirstOrDefault();
-            if (faultyMember == null) throw new InvalidOperationException("S08a requires an authored piston member on the actual selected car.");
+            if (faultyMember == null) throw new InvalidOperationException("S08 requires an authored piston member on the actual selected car.");
 
             string brakeId = brake.instanceId;
             string pistonId = pistons.instanceId;
@@ -35,15 +39,30 @@ namespace DragLab.Runtime
             var adjacentMember = pistons.condition.elements.FirstOrDefault(member => member.id != memberId);
             if (adjacentMember == null) throw new InvalidOperationException("S08a requires an adjacent piston member to verify unchanged condition.");
             string adjacentId = adjacentMember.id;
+            var faultMember = wornOnly ? pistons.condition.elements.FirstOrDefault(member => member.id != memberId && member.id != adjacentId) : faultyMember;
+            if (wornOnly && faultMember == null) throw new InvalidOperationException("S08b requires three authored piston members for worn, boundary and fault coverage.");
+            string faultMemberId = faultMember.id;
+            float memberHealth = wornOnly ? .10f : .73f;
+            float memberSeverity = wornOnly ? 0f : .4f;
+            float faultHealth = wornOnly ? .90f : .73f;
+            faultyMember.health = memberHealth;
+            faultyMember.fault = wornOnly ? ElementFault.None : ElementFault.Disabled;
+            faultyMember.severity = memberSeverity;
+            if (wornOnly)
+            {
+                adjacentMember.health = .15f;
+                adjacentMember.fault = ElementFault.None;
+                adjacentMember.severity = 0;
+                faultMember.health = .90f;
+                faultMember.fault = ElementFault.Disabled;
+                faultMember.severity = .4f;
+            }
             float adjacentHealth = adjacentMember.health;
             ElementFault adjacentFault = adjacentMember.fault;
             float adjacentSeverity = adjacentMember.severity;
-            faultyMember.health = .73f;
-            faultyMember.fault = ElementFault.Disabled;
-            faultyMember.severity = .4f;
             EngineElementService.RefreshAggregate(pistons.condition);
-            brake.condition.failed = true;
-            brake.condition.failureReason = "S08a actual-player replacement fixture";
+            brake.condition.failed = !wornOnly;
+            brake.condition.failureReason = wornOnly ? "S08b actual-player replacement fixture" : "S08a actual-player replacement fixture";
             int cashBefore = Math.Max(profile.cash, 100000);
             profile.cash = cashBefore;
 
@@ -52,11 +71,11 @@ namespace DragLab.Runtime
             var pistonStock = profile.inventory.market.parts.Single(stock => stock.definitions.Contains(pistons.definitionId));
             int brakeStockOrder = profile.inventory.market.parts.IndexOf(brakeStock);
             int pistonStockOrder = profile.inventory.market.parts.IndexOf(pistonStock);
-            if (brakeStock.definitions.Count < 2)
+            if (!wornOnly && brakeStock.definitions.Count < 2)
                 throw new InvalidOperationException("S08a requires an equivalent authored brake product alias.");
-            brakeStock.definitions.Remove(brake.definitionId);
+            if (!wornOnly) brakeStock.definitions.Remove(brake.definitionId);
             profile.inventory.market.index = null;
-            brakeStock.units = 2;
+            brakeStock.units = wornOnly ? 0 : 2;
             brakeStock.initialUnits = Math.Max(brakeStock.initialUnits, brakeStock.units);
             brakeStock.discovered = true;
             pistonStock.units = 1;
@@ -69,19 +88,23 @@ namespace DragLab.Runtime
             { action = CartAction.BuyUsed, definitionId = row.DefinitionId, assetId = row.Id }));
             profile.inventory.cart.generation = profile.inventory.market.generation - 1;
             profile.revision++;
-            Check(ProfileStore.TrySave(profile), "Actual selected-car broken components and partial supply are saved to the current schema-4 owner.");
+            Check(ProfileStore.TrySave(profile), wornOnly ? "Actual selected-car worn and faulted positions plus mixed supply are saved to the current schema-4 owner." : "Actual selected-car broken components and partial supply are saved to the current schema-4 owner.");
 
             var setup = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
             var durableSetup = setup.LoadedProfile;
             var savedBrake = durableSetup.parts.Single(part => part.instanceId == brakeId);
             var savedMember = durableSetup.parts.Single(part => part.instanceId == pistonId).condition.elements.Single(member => member.id == memberId);
-            Check(durableSetup.SelectedCar.instanceId == carId && savedBrake.condition.failed &&
-                  savedBrake.condition.failureReason == brake.condition.failureReason && savedMember.health == .73f &&
-                  savedMember.fault == ElementFault.Disabled && savedMember.severity == .4f &&
-                  durableSetup.inventory.market.parts[brakeStockOrder].units == 2 &&
-                  !durableSetup.inventory.market.parts[brakeStockOrder].definitions.Contains(brake.definitionId) &&
+            var savedBoundary = durableSetup.parts.Single(part => part.instanceId == pistonId).condition.elements.Single(member => member.id == adjacentId);
+            var savedFault = durableSetup.parts.Single(part => part.instanceId == pistonId).condition.elements.Single(member => member.id == faultMemberId);
+            Check(durableSetup.SelectedCar.instanceId == carId && savedBrake.condition.failed == !wornOnly &&
+                  savedBrake.condition.failureReason == brake.condition.failureReason && savedMember.health == memberHealth &&
+                  savedMember.fault == (wornOnly ? ElementFault.None : ElementFault.Disabled) && savedMember.severity == memberSeverity &&
+                  (!wornOnly || (savedBoundary.health == .15f && savedFault.health == faultHealth && savedFault.fault == ElementFault.Disabled)) &&
+                  durableSetup.inventory.market.parts[brakeStockOrder].units == (wornOnly ? 0 : 2) &&
+                  (wornOnly || !durableSetup.inventory.market.parts[brakeStockOrder].definitions.Contains(brake.definitionId)) &&
                   durableSetup.inventory.market.parts[pistonStockOrder].units == 1,
-                "Strict schema-4 reopen preserves the failures and partial stock, including brakes stocked through an equivalent product alias.");
+                wornOnly ? "Strict schema-4 reopen preserves the exact worn, boundary and faulted members with one stocked piston." :
+                    "Strict schema-4 reopen preserves the failures and partial stock, including brakes stocked through an equivalent product alias.");
             var oldHoldRows = CartRowsSnapshot.Capture(durableSetup.inventory.cart.lines);
             Check(durableSetup.inventory.cart.generation < durableSetup.inventory.market.generation &&
                   retiredIds.All(id => durableSetup.inventory.dealer.Any(row => row.Id == id)),
@@ -91,10 +114,14 @@ namespace DragLab.Runtime
             Check(profile.inventory.cart == null && profile.inventory.dealer.Select(row => row.Id).SequenceEqual(survivingDealerIds),
                 "Ordinary cart clearing removes only the obsolete dealer rows from the live draft before the next save.");
 
-            var candidateTargets = MaintenanceReplacements.Candidates(profile, carId, true);
+            var candidateTargets = MaintenanceReplacements.Candidates(profile, carId, !wornOnly);
             string memberKey = pistonId + "/" + memberId;
-            Check(candidateTargets.Any(target => target.key == brakeId) && candidateTargets.Any(target => target.key == memberKey),
-                "Broken-only planner targets the real failed brake set and exact faulted piston member.");
+            string faultKey = pistonId + "/" + faultMemberId;
+            string boundaryKey = pistonId + "/" + adjacentId;
+            string[] selectedTargetKeys = wornOnly ? new[] { memberKey, faultKey } : new[] { brakeId, memberKey };
+            Check((wornOnly ? candidateTargets.All(target => target.key != brakeId) : candidateTargets.Any(target => target.key == brakeId)) &&
+                  candidateTargets.Any(target => target.key == memberKey) && (!wornOnly || (candidateTargets.Any(target => target.key == faultKey) && candidateTargets.All(target => target.key != boundaryKey))),
+                wornOnly ? "Under-15% candidates include the 10% member and fault above threshold but exclude exactly 15%." : "Broken-only planner targets the real failed brake set and exact faulted piston member.");
             long commitBeforeStage = setup.Commit;
             InterfaceComparison.SetReplacement("Garage", true);
             game.QueueNativeNavigation("Garage");
@@ -107,23 +134,59 @@ namespace DragLab.Runtime
             {
                 var scroll = shell.Root.Q<ScrollView>("modalContent");
                 foreach (var toggle in shell.Root.Query<Toggle>().ToList().Where(toggle => toggle.name.StartsWith("maintenanceTarget:") &&
-                             toggle.name != "maintenanceTarget:" + brakeId && toggle.name != "maintenanceTarget:" + memberKey).ToArray())
+                             !selectedTargetKeys.Contains(toggle.name.Substring("maintenanceTarget:".Length), StringComparer.Ordinal)).ToArray())
                 {
                     scroll.ScrollTo(toggle);
                     yield return new WaitForSecondsRealtime(.12f);
                     yield return Click(input, toggle);
                 }
             }
-            yield return MaintenanceClick(input, "maintenanceReplaceBroken");
+            yield return MaintenanceClick(input, wornOnly ? "maintenanceReplaceWorn" : "maintenanceReplaceBroken");
             var targetScroll = shell.Root.Q<ScrollView>("modalContent");
+            if (wornOnly)
+            {
+                var range = shell.Root.Q<NativeTuningRange>("tuneRange:maintenanceThreshold");
+                Check(range != null && range.Number.value == 15 && range.Step == 1 && range.FineStep == .1f &&
+                      shell.Root.Q("maintenanceTarget:" + memberKey) != null && shell.Root.Q("maintenanceTarget:" + faultKey) != null &&
+                      shell.Root.Q("maintenanceTarget:" + boundaryKey) == null,
+                    "Worn dialog defaults to 15%, includes 10% and faulted 90%, and excludes exactly 15%.");
+                range.Number.value = 15.1f;
+                Check(range.Slider.value == 15.1f && shell.Root.Q("maintenanceTarget:" + boundaryKey) != null,
+                    "Precise .1 input synchronizes the threshold slider and admits the 15% boundary above its health value.");
+                range.Number.value = 15f;
+                var track = range.Slider.Q(className: "unity-base-slider__tracker").worldBound;
+                var rows = shell.Root.Q("maintenanceReplacementTargets").Children().ToArray();
+                var summary = shell.Root.Q<Label>("maintenanceReplacementSummary").text;
+                var review = shell.Root.Q<Label>("maintenanceReplacementCost").text;
+                var thumb = range.Slider.Q(className: "unity-base-slider__dragger").worldBound.center;
+                input.MouseButtonAt((int)thumb.x, (int)thumb.y, true);
+                yield return new WaitForSecondsRealtime(.1f);
+                Check(range.Dragging && shell.Root.Q("maintenanceReplacementTargets").Children().SequenceEqual(rows) &&
+                      !shell.Root.Q<Button>("dialogConfirm").enabledInHierarchy,
+                    "Holding the existing slider thumb immediately blocks Add to cart before changing its value.");
+                input.MoveMouseAt((int)Mathf.Lerp(track.xMin, track.xMax, .45f), (int)track.center.y);
+                yield return new WaitForSecondsRealtime(.1f);
+                Check(range.Dragging && shell.Root.Q("maintenanceReplacementTargets").Children().SequenceEqual(rows) &&
+                      shell.Root.Q<Label>("maintenanceReplacementSummary").text == summary && shell.Root.Q<Label>("maintenanceReplacementCost").text == review &&
+                      !shell.Root.Q<Button>("dialogConfirm").enabledInHierarchy,
+                    "Held threshold drag keeps target rows and reviewed price stable and disables Add to cart until release.");
+                input.MouseButtonAt((int)Mathf.Lerp(track.xMin, track.xMax, .45f), (int)track.center.y, false);
+                yield return new WaitForSecondsRealtime(.1f);
+                Check(!range.Dragging && range.Number.value > 30 && shell.Root.Q("maintenanceTarget:" + boundaryKey) != null,
+                    "Releasing the moved slider applies the threshold and refreshes the newly eligible parts.");
+                input.MouseButtonAt((int)track.center.x, (int)track.center.y, true, 2);
+                input.MouseButtonAt((int)track.center.x, (int)track.center.y, false, 2);
+                yield return new WaitForSecondsRealtime(.1f);
+                Check(range.Number.value == 15 && shell.Root.Q("maintenanceTarget:" + boundaryKey) == null,
+                    "Middle-click restores 15% and removes the exact-threshold target.");
+            }
             yield return DeselectUnrelatedTargets();
-            Check(shell.Root.Q("tuneRange:maintenanceThreshold") == null &&
-                  shell.Root.Q<Toggle>("maintenanceTarget:" + brakeId)?.value == true &&
-                  shell.Root.Q<Toggle>("maintenanceTarget:" + memberKey)?.value == true &&
+            Check((wornOnly ? shell.Root.Q<NativeTuningRange>("tuneRange:maintenanceThreshold")?.Number.value == 15 : shell.Root.Q("tuneRange:maintenanceThreshold") == null) &&
+                  selectedTargetKeys.All(key => shell.Root.Q<Toggle>("maintenanceTarget:" + key)?.value == true) &&
                   shell.Root.Query<Toggle>().ToList().Where(toggle => toggle.name.StartsWith("maintenanceTarget:")).
-                      All(toggle => toggle.value == (toggle.name == "maintenanceTarget:" + brakeId || toggle.name == "maintenanceTarget:" + memberKey)),
-                "Replace broken opens with the exact failed set and faulted member selected, without a threshold control.");
-            foreach (string key in new[] { brakeId, memberKey })
+                      All(toggle => toggle.value == selectedTargetKeys.Contains(toggle.name.Substring("maintenanceTarget:".Length), StringComparer.Ordinal)),
+                wornOnly ? "Replace under 15% opens with only eligible worn and faulted targets selected." : "Replace broken opens with the exact failed set and faulted member selected, without a threshold control.");
+            foreach (string key in selectedTargetKeys)
             {
                 var toggle = shell.Root.Q<Toggle>("maintenanceTarget:" + key);
                 targetScroll.ScrollTo(toggle);
@@ -134,36 +197,36 @@ namespace DragLab.Runtime
                   shell.Root.Q<Label>("maintenanceReplacementCost").text.Contains(DisplayUnits.Money(0)) &&
                   string.IsNullOrEmpty(shell.Root.Q<Label>("maintenanceReplacementError").text) &&
                   !shell.Root.Q<Button>("dialogConfirm").enabledInHierarchy,
-                "Empty broken selection shows zero units and cost without an error and cannot be added to cart.");
-            foreach (string key in new[] { brakeId, memberKey })
+                wornOnly ? "Empty worn selection shows zero units and cost without error and cannot be added to cart." : "Empty broken selection shows zero units and cost without an error and cannot be added to cart.");
+            foreach (string key in selectedTargetKeys)
             {
                 var toggle = shell.Root.Q<Toggle>("maintenanceTarget:" + key);
                 targetScroll.ScrollTo(toggle);
                 yield return new WaitForSecondsRealtime(.12f);
                 yield return Click(input, toggle);
             }
-            Check(shell.Root.Q<Toggle>("maintenanceTarget:" + brakeId).value &&
-                  shell.Root.Q<Toggle>("maintenanceTarget:" + memberKey).value &&
+            Check(selectedTargetKeys.All(key => shell.Root.Q<Toggle>("maintenanceTarget:" + key).value) &&
                   shell.Root.Q<Button>("dialogConfirm").enabledInHierarchy,
-                "Restoring the two exact broken targets re-enables the reviewed basket.");
-            var preview = game.PreviewNativeReplacements(carId, MaintenanceReplacements.Preview(profile, carId, true, 15,
-                new[] { brakeId, memberKey }));
+                wornOnly ? "Restoring the exact worn and faulted targets re-enables the reviewed basket." : "Restoring the two exact broken targets re-enables the reviewed basket.");
+            var preview = game.PreviewNativeReplacements(carId, MaintenanceReplacements.Preview(profile, carId, !wornOnly, 15,
+                selectedTargetKeys));
             string supply = shell.Root.Q<Label>("maintenanceSupply:" + brakeId)?.text;
             string pistonSupply = shell.Root.Q<Label>("maintenanceSupply:" + pistonId)?.text;
             string displayedFee = shell.Root.Q<Label>("maintenanceReplacementDelivery")?.text;
-            Check(supply == "Express · 2/4" && pistonSupply == "In stock · 1" &&
-                  preview.localUnits == 3 && preview.expressUnits == 2 &&
+            Check((wornOnly || supply == "Express · 2/4") && pistonSupply == (wornOnly ? "Express · 1/2" : "In stock · 1") &&
+                  preview.localUnits == (wornOnly ? 1 : 3) && preview.expressUnits == (wornOnly ? 1 : 2) &&
                   preview.deliveryFee > 0 && displayedFee != null && displayedFee.Contains("Fee") &&
                   shell.Root.Q<Label>("maintenanceReplacementCost").text.Contains(DisplayUnits.Money(preview.cost)),
-                "Native replacement review captures two local and two express brakes, one stocked piston and the express fee in its total.");
+                wornOnly ? "Worn review captures one stocked and one express piston with its delivery fee included." : "Native replacement review captures two local and two express brakes, one stocked piston and the express fee in its total.");
+            if (wornOnly) yield return Capture("maintenance-worn-review");
 
             var reviewedRows = CartRowsSnapshot.Capture(preview.lines);
             bool MatchesReviewedHold(PlayerProfile owner)
                 => CartReservations.Active(owner) && owner.inventory.cart.carId == carId &&
                    reviewedRows.RawEquals(CartRowsSnapshot.Capture(owner.inventory.cart.lines)) &&
-                   owner.inventory.cart.supply.Count == 2 &&
-                   owner.inventory.cart.supply.Any(row => row.definitionId == brake.definitionId && row.units == 2 &&
-                       row.generation == owner.inventory.market.generation) &&
+                   owner.inventory.cart.supply.Count == (wornOnly ? 1 : 2) &&
+                   (wornOnly || owner.inventory.cart.supply.Any(row => row.definitionId == brake.definitionId && row.units == 2 &&
+                       row.generation == owner.inventory.market.generation)) &&
                    owner.inventory.cart.supply.Any(row => row.definitionId == pistons.definitionId && row.units == 1 &&
                        row.generation == owner.inventory.market.generation);
 
@@ -193,10 +256,12 @@ namespace DragLab.Runtime
                         retiredIds.All(id => owner.inventory.dealer.Any(row => row.Id == id))
                     : owner.inventory.cart == null && owner.inventory.dealer.Select(row => row.Id).SequenceEqual(survivingDealerIds);
                 return owner.cash == liveCashBeforeHold && owner.lastEconomyUtcTicks == liveClockBeforeHold && preservedCart &&
-                       savedBrakeNow.condition.failed && savedBrakeNow.condition.failureReason == brake.condition.failureReason &&
+                       savedBrakeNow.condition.failed == !wornOnly && savedBrakeNow.condition.failureReason == brake.condition.failureReason &&
                        savedBrakeNow.location == PartLocation.Vehicle &&
-                       savedMemberNow.health == .73f && savedMemberNow.fault == ElementFault.Disabled && savedMemberNow.severity == .4f &&
-                       savedAdjacentNow.health == adjacentHealth && savedAdjacentNow.fault == adjacentFault && savedAdjacentNow.severity == adjacentSeverity;
+                       savedMemberNow.health == memberHealth && savedMemberNow.fault == (wornOnly ? ElementFault.None : ElementFault.Disabled) && savedMemberNow.severity == memberSeverity &&
+                       savedAdjacentNow.health == adjacentHealth && savedAdjacentNow.fault == adjacentFault && savedAdjacentNow.severity == adjacentSeverity &&
+                       (!wornOnly || (savedPistonsNow.condition.elements.Single(member => member.id == faultMemberId).health == faultHealth &&
+                           savedPistonsNow.condition.elements.Single(member => member.id == faultMemberId).fault == ElementFault.Disabled));
             }
             var oldFailure = SqliteStateStore.FailureInjection;
             int beforeHoldFaults = 0, afterHoldFaults = 0;
@@ -225,6 +290,14 @@ namespace DragLab.Runtime
                       shell.Root.Q<Button>("modalClose").enabledInHierarchy == false &&
                       (game.MaintenanceReservationStatus == null || !game.MaintenanceReservationStatus.Contains("success", StringComparison.OrdinalIgnoreCase)),
                     "Held real cart-reservation write remains pending with modal actions blocked and no false success shown.");
+                if (wornOnly)
+                {
+                    var range = shell.Root.Q<NativeTuningRange>("tuneRange:maintenanceThreshold");
+                    Check(!range.Slider.enabledInHierarchy && !range.Number.enabledInHierarchy &&
+                          !range.Q("touchAdjust:maintenanceThreshold").enabledInHierarchy &&
+                          shell.Root.Query<Toggle>().ToList().Where(toggle => toggle.name.StartsWith("maintenanceTarget:")).All(toggle => !toggle.enabledInHierarchy),
+                        "A pending worn reservation disables all threshold inputs and component switches.");
+                }
                 game.ClearNativeCart();
                 input.Key(0x1B, true); yield return null; input.Key(0x1B, false);
                 yield return new WaitForSecondsRealtime(.15f);
@@ -280,18 +353,38 @@ namespace DragLab.Runtime
                       ExactUnchangedOwner(game.Profile) && shell.Root.Q<Button>("maintenanceCheckSave").enabledInHierarchy,
                     "An interrupted save check retains the committed hold proof for a second check.");
                 SqliteStateStore.FailureInjection = oldFailure;
+                if (wornOnly) faultyMember.health = .15f;
                 yield return Click(input, "maintenanceCheckSave");
                 holdUntil = Time.realtimeSinceStartup + 15f;
+                if (wornOnly)
+                {
+                    while (game.MaintenanceReservationState != NativeMaintenanceReservationState.Recover &&
+                           Time.realtimeSinceStartup < holdUntil) yield return null;
+                    Check(game.MaintenanceReservationState == NativeMaintenanceReservationState.Recover &&
+                          shell.Root.Q<Button>("maintenanceCheckSave").Q<Label>().text == "Recover save" &&
+                          game.Profile == profile && game.Profile.revision == durableSetup.revision &&
+                          game.Profile.inventory.cart == null && faultyMember.health == .15f &&
+                          noHoldRows.MatchesRows(game.CartLines),
+                        "Changing cutoff eligibility at the same revision keeps the committed reservation unpublished and shows Recover save.");
+                    yield return Click(input, "maintenanceCheckSave");
+                    holdUntil = Time.realtimeSinceStartup + 15f;
+                }
                 while (game.MaintenanceReservationState.ToString() != "Succeeded" && Time.realtimeSinceStartup < holdUntil)
                     yield return new WaitForSecondsRealtime(.1f);
                 staged = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
-                Check(game.MaintenanceReservationState.ToString() == "Succeeded" && game.Profile == profile &&
-                      game.Profile.SelectedCar == car &&
-                      game.Profile.parts.Single(part => part.instanceId == brakeId) == brake &&
-                      game.Profile.parts.Single(part => part.instanceId == pistonId) == pistons &&
-                      pistons.condition.elements.Single(member => member.id == memberId) == faultyMember &&
+                Check(game.MaintenanceReservationState == NativeMaintenanceReservationState.Succeeded &&
                       MatchesReviewedHold(game.Profile) && staged.Commit == commitBeforeStage + 1 && MatchesReviewedHold(staged.LoadedProfile),
-                    "Check save publishes the retained owner and exact held rows once while preserving profile and component references.");
+                    "The verified save publishes the exact reviewed hold once.");
+                if (wornOnly)
+                    Check(game.Profile != profile && game.Profile.SelectedCar.instanceId == carId &&
+                          game.Profile.parts.Single(part => part.instanceId == pistonId).condition.elements.Single(member => member.id == memberId).health == memberHealth,
+                        "Explicit recovery restores the authenticated worn condition and owner from the committed save.");
+                else
+                    Check(game.Profile == profile && game.Profile.SelectedCar == car &&
+                          game.Profile.parts.Single(part => part.instanceId == brakeId) == brake &&
+                          game.Profile.parts.Single(part => part.instanceId == pistonId) == pistons &&
+                          pistons.condition.elements.Single(member => member.id == memberId) == faultyMember,
+                        "Check save preserves profile and component references when the reviewed owner still matches.");
             }
             finally
             {
@@ -306,18 +399,20 @@ namespace DragLab.Runtime
             var stagedOwner = staged.LoadedProfile;
             var stagedBrake = stagedOwner.parts.Single(part => part.instanceId == brakeId);
             var stagedMember = stagedOwner.parts.Single(part => part.instanceId == pistonId).condition.elements.Single(member => member.id == memberId);
-            Check(staged.Commit == commitBeforeStage + 1 && stagedOwner.cash == cashBefore && stagedBrake.condition.failed &&
-                  stagedMember.fault == ElementFault.Disabled && stagedMember.health == .73f &&
+            Check(staged.Commit == commitBeforeStage + 1 && stagedOwner.cash == cashBefore && stagedBrake.condition.failed == !wornOnly &&
+                  stagedMember.fault == (wornOnly ? ElementFault.None : ElementFault.Disabled) && stagedMember.health == memberHealth &&
                   MatchesReviewedHold(stagedOwner) &&
-                  stagedOwner.parts.Single(part => part.instanceId == brakeId).location == PartLocation.Vehicle,
+                  stagedOwner.parts.Single(part => part.instanceId == brakeId).location == PartLocation.Vehicle &&
+                  (!wornOnly || stagedOwner.parts.Single(part => part.instanceId == pistonId).condition.elements.Single(member => member.id == faultMemberId).fault == ElementFault.Disabled),
                 "Selected-save stage reopens once while retaining cash, installed references and exact faulty original components.");
             Check(stagedOwner.inventory.dealer.Select(row => row.Id).SequenceEqual(survivingDealerIds) &&
-                  stagedOwner.inventory.market.parts[brakeStockOrder].units == 2 &&
+                  stagedOwner.inventory.market.parts[brakeStockOrder].units == (wornOnly ? 0 : 2) &&
                   stagedOwner.inventory.market.parts[pistonStockOrder].units == 1,
                 "Staging closes both obsolete durable dealer records and leaves unrelated listings and physical shelf quantities intact.");
 
             int expiresRun = stagedOwner.inventory.cart.expiresRun;
-            yield return MaintenanceClick(input, "maintenanceReplaceBroken");
+            var ownerAfterStage = game.Profile;
+            yield return MaintenanceClick(input, wornOnly ? "maintenanceReplaceWorn" : "maintenanceReplaceBroken");
             yield return DeselectUnrelatedTargets();
             yield return Click(input, "dialogConfirm");
             float repeatUntil = Time.realtimeSinceStartup + 15f;
@@ -325,7 +420,7 @@ namespace DragLab.Runtime
                    Time.realtimeSinceStartup < repeatUntil) yield return null;
             var repeated = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
             Check(game.MaintenanceReservationState == NativeMaintenanceReservationState.Succeeded && !shell.ModalOpen &&
-                  game.Profile == profile && repeated.Commit == staged.Commit && repeated.LoadedProfile.revision == stagedOwner.revision &&
+                  game.Profile == ownerAfterStage && repeated.Commit == staged.Commit && repeated.LoadedProfile.revision == stagedOwner.revision &&
                   MatchesReviewedHold(repeated.LoadedProfile) && repeated.LoadedProfile.inventory.cart.expiresRun == expiresRun,
                 "Adding the identical selection again keeps the exact hold, expiry and owner clocks without a second commit.");
 
@@ -333,9 +428,15 @@ namespace DragLab.Runtime
             yield return new WaitForSecondsRealtime(.3f);
             Check(shell.CartPageOpen && game.Profile.SelectedCar.instanceId == carId,
                 "View cart opens the shared Parts checkout for the serviced car.");
+            float checkoutReadyUntil = Time.realtimeSinceStartup + 15f;
+            bool CheckoutReady() => shell.Root.Q<Button>("cartCheckout")?.enabledInHierarchy == true &&
+                game.RequestNativePartsLayoutWarmup(game.Profile.catalog);
+            while (!CheckoutReady() && Time.realtimeSinceStartup < checkoutReadyUntil) yield return null;
+            string CartDiagnostic() => $"cart count {game.CartCount}, status {game.NativeNotice}, UI {shell.Root.Q<Label>("cartError")?.text}";
+            Check(CheckoutReady(), "Checkout becomes ready after catalogue warmup for the selected save / " + CartDiagnostic());
             yield return Click(input, "cartCheckout");
             var canceledQuote = NativeDisplayedCheckoutQuote();
-            if (canceledQuote == null) throw new InvalidOperationException("S08a checkout did not produce a typed quote.");
+            if (canceledQuote == null) throw new InvalidOperationException("Maintenance checkout did not produce a typed quote / " + CartDiagnostic());
             Check(canceledQuote.DeliveryFee == preview.deliveryFee && canceledQuote.DeliveryFee > 0 &&
                   canceledQuote.Terms.NetTotal == preview.cost,
                 "Typed checkout quote retains the exact captured express fee and delivered total.");
@@ -354,7 +455,7 @@ namespace DragLab.Runtime
             long commitAtPayment = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog).Commit;
             yield return Click(input, "dialogConfirm");
             yield return WaitCheckout(() => game.NativeCheckoutState == NativeCartCheckoutState.Succeeded && game.CartCount == 0,
-                15, "S08a typed replacement checkout completes once");
+                15, "Typed maintenance checkout completes once");
 
             var finalState = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
             var final = finalState.LoadedProfile;
@@ -369,13 +470,14 @@ namespace DragLab.Runtime
                   receipt.CashBefore == cashAtPayment && receipt.Lines.Sum(line => line.Fee) == quote.DeliveryFee &&
                   NativeCheckoutReceiptCount(quote.Terms.QuoteId) == 1,
                 "One typed checkout receipt debits the captured total and delivery fee exactly once.");
-            Check(oldBrake.location == PartLocation.Inventory && oldBrake.condition.failed &&
-                  oldBrake.condition.failureReason == brake.condition.failureReason && installedBrakeId != brakeId &&
+            Check((wornOnly ? oldBrake.location == PartLocation.Vehicle && !oldBrake.condition.failed && installedBrakeId == brakeId :
+                      oldBrake.location == PartLocation.Inventory && oldBrake.condition.failed && oldBrake.condition.failureReason == brake.condition.failureReason && installedBrakeId != brakeId) &&
                   installedBrake.location == PartLocation.Vehicle && !installedBrake.condition.failed &&
                   !final.parts.Single(part => part.instanceId == pistonId).condition.elements.Any(member => member.id == memberId) &&
-                  removedMember.health == .73f && removedMember.fault == ElementFault.Disabled && removedMember.severity == .4f &&
+                  removedMember.health == memberHealth && removedMember.fault == (wornOnly ? ElementFault.None : ElementFault.Disabled) && removedMember.severity == memberSeverity &&
                   final.parts.Single(part => part.instanceId == pistonId).condition.elements.Any(member => member.id == adjacentId &&
                       member.health == adjacentHealth && member.fault == adjacentFault && member.severity == adjacentSeverity) &&
+                  (!wornOnly || final.looseEngineElements.Any(item => item.element.id == faultMemberId && item.element.health == faultHealth && item.element.fault == ElementFault.Disabled)) &&
                   final.inventory.cart == null && final.inventory.market.parts[brakeStockOrder].units == 0 &&
                   final.inventory.market.parts[pistonStockOrder].units == 0 && MechanicsOwnership.Validate(final, final.catalog) == null,
                 "Strict schema-4 reopen installs replacement hardware and retains both removed originals with exact fault and condition.");

@@ -11,6 +11,7 @@ namespace DragLab.Runtime
         internal float Step {get;}
         internal float FineStep {get;}
         internal bool Dragging {get;private set;}
+        internal event Action GestureStarted;
         internal event Action GestureFinished;
         readonly Func<float> get,min,max,reset;
         readonly Action<float> set;
@@ -43,9 +44,13 @@ namespace DragLab.Runtime
             Number.RegisterValueChangedCallback(e=>{if(!updating)Commit(e.newValue,FineStep);});
             Slider.RegisterCallback<PointerDownEvent>(e=>{
                 if(!Slider.enabledInHierarchy)return;
+                if(Dragging){e.StopImmediatePropagation();e.PreventDefault();return;}
                 if(e.button==2){Commit(reset(),0);e.StopImmediatePropagation();e.PreventDefault();return;}
-                if(e.button==0){Dragging=true;return;}
-                if(e.button!=1)return;fine=true;Dragging=true;pointer=e.pointerId;startX=e.position.x;startValue=get();Slider.CapturePointer(pointer);e.StopImmediatePropagation();e.PreventDefault();
+                if(e.button!=0&&e.button!=1)return;
+                pointer=e.pointerId;fine=e.button==1;Dragging=true;
+                if(fine){startX=e.position.x;startValue=get();Slider.CapturePointer(pointer);}
+                GestureStarted?.Invoke();
+                if(fine){e.StopImmediatePropagation();e.PreventDefault();}
             },TrickleDown.TrickleDown);
             Slider.RegisterCallback<PointerMoveEvent>(e=>{
                 if(!fine||e.pointerId!=pointer)return;
@@ -53,10 +58,23 @@ namespace DragLab.Runtime
                 float width=Mathf.Max(1,Slider.Q(className:"unity-base-slider__tracker").worldBound.width-Slider.Q(className:"unity-base-slider__dragger").worldBound.width);
                 Commit(startValue+(e.position.x-startX)*(max()-min())/width*.1f,FineStep);e.StopImmediatePropagation();e.PreventDefault();
             },TrickleDown.TrickleDown);
-            Slider.RegisterCallback<PointerUpEvent>(e=>{bool special=fine;int captured=pointer;EndGesture();if(special&&Slider.HasPointerCapture(captured))Slider.ReleasePointer(captured);if(special){e.StopImmediatePropagation();e.PreventDefault();}},TrickleDown.TrickleDown);
-            Slider.RegisterCallback<PointerCaptureOutEvent>(_=>EndGesture());
+            Slider.RegisterCallback<PointerUpEvent>(e=>{
+                if(e.pointerId!=pointer||e.button!=(fine?1:0))return;
+                bool handled=FinishPointer();
+                if(handled){e.StopImmediatePropagation();e.PreventDefault();}
+            },TrickleDown.TrickleDown);
+            Slider.RegisterCallback<PointerCancelEvent>(e=>{if(e.pointerId==pointer)FinishPointer();},TrickleDown.TrickleDown);
+            Slider.RegisterCallback<PointerCaptureOutEvent>(e=>{if(e.pointerId==pointer)EndGesture();});
             RegisterCallback<DetachFromPanelEvent>(_=>{int captured=pointer;fine=false;Dragging=false;pointer=-1;if(captured>=0&&Slider.HasPointerCapture(captured))Slider.ReleasePointer(captured);});
             Refresh();
+        }
+        bool FinishPointer()
+        {
+            bool handled=fine;
+            int captured=pointer;
+            EndGesture();
+            if(handled&&Slider.HasPointerCapture(captured))Slider.ReleasePointer(captured);
+            return handled;
         }
         void EndGesture()
         {

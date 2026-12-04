@@ -158,6 +158,10 @@ The S07 Windows build passed the nine cold and warm checkout workloads with ever
 
 Replace broken now saves its reservation with a selected-owner lease and a scoped SQLite transaction. The final package passed native rollback, interrupted confirmation recovery, repeat staging, and checkout with exact parts and stock. Independent high review verified both save copies. Proceed to S08b Replace under 15% and retain the current shared threshold slider and selection behavior. [S08a activation evidence](save-refactor/EXECUTION.md#s08a-replace-broken-reservation-activation).
 
+### S08b Windows acceptance
+
+Replace under 15% now uses the same scoped reservation writer. The shared slider retains its gestures, threshold ties stay excluded, and changing an eligible member at the same revision requires recovery before publication. The final tests verified one local and one express unit, one payment, and the exact original members on reopen. Independent high review confirmed both save copies. Proceed to S09a inventory move. [S08b activation evidence](save-refactor/EXECUTION.md#s08b-replace-under-15-reservation-activation).
+
 ## Measurements and correctness gates
 
 S00 fixes disposable workloads at 1/5/20 owned cars and increasing loose-member/stock/history counts. Include fuel/oil/coolant service, stock+express checkout, cart edits, worn replacement, inventory move, rebuild/swap/sale, setup/tune, market-refresh race settlement, business claim, reset/load and recovery. Pin input hashes, content/physics revisions, seed/stream, epoch, reservation clock, settings, hardware and frame cap. Do not assume invented timings.

@@ -15,7 +15,6 @@ namespace DragLab.Runtime
         sealed class MaintenanceReservationPublication
         {
             internal readonly string CarId;
-            internal readonly float Threshold;
             internal readonly MaintenanceReplacementActionProof Review;
             internal readonly CartReservationState Hold;
             internal readonly PartCartLine[] CartRows;
@@ -28,10 +27,9 @@ namespace DragLab.Runtime
             internal readonly long EconomyTick;
 
             internal MaintenanceReservationPublication(PlayerProfile owner, string carId,
-                MaintenanceReplacementActionProof review, ReplacementCartPlan quote, float threshold)
+                MaintenanceReplacementActionProof review, ReplacementCartPlan quote)
             {
                 CarId = carId;
-                Threshold = threshold;
                 Review = review;
                 var prepared = CartReservations.PrepareCapture(owner, carId, quote.lines);
                 Hold = prepared.Changed ? prepared.State : owner.inventory.cart;
@@ -84,8 +82,7 @@ namespace DragLab.Runtime
                 var owner = game.profile;
                 if (game.screen != "Garage" || owner.lastEconomyUtcTicks != EconomyTick ||
                     !SameRecord(Epoch, TypedMarketRecords.CaptureEpoch(owner.inventory.market, owner.vehicleStock)) ||
-                    !Review.MatchesOwner(owner, CarId, owner.revision, game.NativeReplacementCartSnapshot(CarId),
-                        MaintenanceReplacements.Candidates(owner, CarId, true, Threshold), out _) ||
+                    !Review.MatchesCurrentOwner(owner, CarId, game.NativeReplacementCartSnapshot(CarId)) ||
                     !AvailableUsedIds.SequenceEqual(owner.inventory.dealer.Select(row => row.Id), StringComparer.Ordinal) ||
                     ReleasedDealer.Any(row => !owner.inventory.dealer.Contains(row)))
                     return false;
@@ -124,7 +121,7 @@ namespace DragLab.Runtime
             maintenanceReservationState == NativeMaintenanceReservationState.Recover;
         internal bool MaintenanceReservationNeedsReload => maintenanceReloadBinding != null && ProfileStore.OwnerEpoch == maintenanceReloadEpoch;
 
-        bool BeginMaintenanceReservation(string carId, MaintenanceReplacementActionProof review, ReplacementCartPlan quote, float threshold)
+        bool BeginMaintenanceReservation(string carId, MaintenanceReplacementActionProof review, ReplacementCartPlan quote)
         {
             if (PreferenceWriteLease.IsHeld || ResultSettlementPending || race != null && !liveRunClosed)
             {
@@ -141,7 +138,7 @@ namespace DragLab.Runtime
             maintenanceReservation ??= new TypedCartHoldCoordinator();
             bool started = maintenanceReservation.TryBegin(owner, (binding, expected) =>
             {
-                var prepared = new MaintenanceReservationPublication(owner, carId, review, quote, threshold);
+                var prepared = new MaintenanceReservationPublication(owner, carId, review, quote);
                 var command = new TypedCartHoldWrite(binding, expected, carId, owner.cash, prepared.EconomyTick,
                     owner.vehicleStock.completedRuns, owner.inventory.market.generation, TypedCartHoldRecords.Capture(prepared.Hold),
                     prepared.StockFacts, prepared.HeldStockOrders, prepared.ReleasedDealer.Select(row => row.Id), prepared.AvailableUsedIds);

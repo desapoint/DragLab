@@ -20,6 +20,7 @@ namespace DragLab.Runtime
         public static void RunReservationCapture(PlayerProfile original,string carId,string newDefinitionId,Action<bool,string> check)
         {
             var profile=EngineWorkshop.Copy(original);
+            CheckThresholdReview(profile,carId,check);
             var definition=profile.catalog.Find(newDefinitionId);
             if(definition==null)throw new InvalidOperationException("Maintenance preparation fixture definition is unavailable.");
             var newLine=new PartCartLine{action=CartAction.NewSet,definitionId=definition.id,quantity=1};
@@ -70,6 +71,61 @@ namespace DragLab.Runtime
             var expectedDealer=originalDealer.Concat(new[]{retained,unrelated}).ToArray();
             check(release.inventory.cart!=null&&release.inventory.cart.lines.Count==1&&SameReferences(expectedDealer,release.inventory.dealer),
                 "capture retires only the old-generation unretained listing and preserves exact retained row references");
+        }
+
+        static void CheckThresholdReview(PlayerProfile profile,string carId,Action<bool,string> check)
+        {
+            var car=profile.cars.Find(value=>value.instanceId==carId);
+            PartInstance Installed(PartCategory category)
+                => profile.parts.Find(part=>part.instanceId==car.installed.slots.Find(slot=>slot.slot==category.ToString()).partInstanceId);
+            var piston=Installed(PartCategory.Pistons).condition.elements[1];
+            var tire=Installed(PartCategory.Tires).condition.tires[1];
+            float originalHealth=piston.health,originalTireHealth=tire.health;
+            string tireId=tire.id;
+            double originalConsumedLife=tire.consumedLife;
+            bool Includes(double threshold,string memberId)
+                => MaintenanceReplacements.Candidates(profile,carId,false,threshold).Any(target=>target.MemberId==memberId);
+            try
+            {
+                piston.health=.35f;
+                tire.consumedLife=.65;
+                check(!Includes(35,piston.id)&&!Includes(35,tire.id)&&Includes(35.1,piston.id)&&Includes(35.1,tire.id),
+                    "float component health and exact tire life both exclude the 35% cutoff");
+                piston.health=.151f;
+                check(!Includes(15.1,piston.id)&&Includes(15.2,piston.id),
+                    "a precise 15.1% cutoff excludes the exact float condition boundary");
+
+                tire.health=1;
+                foreach(var boundary in new[]{(Threshold:33d,Consumed:.67),(Threshold:99.9,Consumed:.001)})
+                {
+                    tire.consumedLife=boundary.Consumed;
+                    bool excludesExact=!Includes(boundary.Threshold,tire.id);
+                    tire.consumedLife=BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(boundary.Consumed)+1);
+                    check(excludesExact&&Includes(boundary.Threshold,tire.id),
+                        "tire life excludes the exact decimal cutoff and includes the next worn value at "+boundary.Threshold);
+                }
+
+                piston.health=.1f;
+                tire.consumedLife=.9;
+                var plan=MaintenanceReplacements.PrepareSelection(profile,carId,false,15,null,out var candidates);
+                var originalCart=CartRowsSnapshot.Capture(Array.Empty<PartCartLine>());
+                var quote=new ReplacementCartPlan{lines=plan.lines,QueryTotal=new CartQueryTotalResult(total:0)};
+                var proof=MaintenanceReplacementActionProof.Capture(profile,carId,profile.revision,profile.selectedOwnedVehicleId,
+                    originalCart,plan,quote,false,15,candidates,plan.targets.Select(target=>target.key));
+                check(proof.MatchesCurrentOwner(profile,carId,originalCart),"deferred verification reproduces the reviewed worn candidates");
+                piston.health=.15f;
+                check(!proof.MatchesCurrentOwner(profile,carId,originalCart),"same-revision eligibility change invalidates the deferred worn review");
+                piston.health=.1f;
+                tire.id=tireId+"-different";
+                check(!proof.MatchesCurrentOwner(profile,carId,originalCart),"same-position tire identity change invalidates the deferred worn review");
+            }
+            finally
+            {
+                piston.health=originalHealth;
+                tire.health=originalTireHealth;
+                tire.id=tireId;
+                tire.consumedLife=originalConsumedLife;
+            }
         }
 
         static bool SameReferences<T>(IEnumerable<T> expected,IEnumerable<T> actual) where T:class

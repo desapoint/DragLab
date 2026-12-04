@@ -7,6 +7,8 @@ namespace DragLab.Domain.Mechanics
     public sealed class ReplacementTarget
     {
         public string key, partId, definitionId, position, role;
+        internal string MemberId;
+        internal ElementFault Fault;
         public bool complete, broken;
         public double condition;
         public int count;
@@ -72,7 +74,15 @@ namespace DragLab.Domain.Mechanics
             return rows;
         }
         static bool Broken(ComponentCondition c)=>c.failed||c.health<=0;
-        static bool Select(bool broken,double health,bool brokenOnly,double threshold)=>broken||!brokenOnly&&health<threshold/100;
+        static bool Select(bool broken,float health,bool brokenOnly,double threshold,double consumedLife=0)
+        {
+            if(broken)return true;
+            if(brokenOnly)return false;
+            double cutoff=threshold/100;
+            if(health<(float)cutoff)return true;
+            // Subtract before converting back to double so an exact decimal limit stays exact.
+            return consumedLife>0&&consumedLife>(double)((100m-(decimal)threshold)/100m);
+        }
         public static ReplacementTarget[] Candidates(PlayerProfile p,string carId,bool brokenOnly,double belowPercent=15)
         {
             if(double.IsNaN(belowPercent)||double.IsInfinity(belowPercent)||belowPercent<0||belowPercent>100)throw new InvalidOperationException("Condition must be 0–100%.");
@@ -101,10 +111,10 @@ namespace DragLab.Domain.Mechanics
                 bool tire=d.category==PartCategory.Tires;var e=tire?null:c.elements[n];var t=tire?c.tires[n]:null;
                 double health=tire?Math.Min(t.health,Math.Max(0,1-t.consumedLife)):e.health;
                 bool failed=tire?t.failed||health<=0:e.Failed||e.fault!=ElementFault.None;
-                if(!Select(failed,health,brokenOnly,belowPercent))continue;
+                if(!Select(failed,tire?t.health:e.health,brokenOnly,belowPercent,t?.consumedLife??0))continue;
                 string def=tire?TireFitments.DefinitionId(part,n):d.category==PartCategory.Wheels?WheelFitments.DefinitionId(part,n):d.id;
                 string position=tire?"tire:"+n:d.category==PartCategory.Wheels?"wheel:"+n:e.id;
-                yield return new ReplacementTarget{key=part.instanceId+"/"+position,partId=part.instanceId,definitionId=def,position=position,role=tire?"tire":e.role,condition=health,broken=failed,category=d.category,count=1};
+                yield return new ReplacementTarget{key=part.instanceId+"/"+position,partId=part.instanceId,definitionId=def,position=position,role=tire?"tire":e.role,condition=health,broken=failed,category=d.category,count=1,MemberId=tire?t.id:e.id,Fault=tire?t.fault:e.fault};
             }
         }
         public static ReplacementPlan Preview(PlayerProfile p,string carId,bool brokenOnly,double belowPercent=15,IEnumerable<string> selected=null)
