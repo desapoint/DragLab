@@ -22,6 +22,11 @@
 /Game/*.booproj
 /Game/*.opendb
 /Game/*.VC.db
+# Temporary resources from the Unity performance test package on player builds.
+/Game/Assets/Resources/PerformanceTestRunInfo.json
+/Game/Assets/Resources/PerformanceTestRunInfo.json.meta
+/Game/Assets/Resources/PerformanceTestRunSettings.json
+/Game/Assets/Resources/PerformanceTestRunSettings.json.meta
 .vs/
 .idea/
 

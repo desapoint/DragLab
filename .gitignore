@@ -8,6 +8,11 @@ Game/Builds/
 Game/.vs/
 Game/*.csproj
 Game/*.sln
+# Unity's performance test build resources can remain after a failed build.
+/Game/Assets/Resources/PerformanceTestRunInfo.json
+/Game/Assets/Resources/PerformanceTestRunInfo.json.meta
+/Game/Assets/Resources/PerformanceTestRunSettings.json
+/Game/Assets/Resources/PerformanceTestRunSettings.json.meta
 *.user
 *.suo
 __pycache__/

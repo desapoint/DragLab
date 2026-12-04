@@ -86,6 +86,10 @@ NESTED_EVIDENCE = (
     "reports/runtime-audio-20261020/reports/audio-verification.txt",
 )
 GENERATED_FILES = (
+    "Game/Assets/Resources/PerformanceTestRunInfo.json",
+    "Game/Assets/Resources/PerformanceTestRunInfo.json.meta",
+    "Game/Assets/Resources/PerformanceTestRunSettings.json",
+    "Game/Assets/Resources/PerformanceTestRunSettings.json.meta",
     "reports/unity-suite-results.csv",
     "reports/audio-matrix-20261015/CurrentDsp.cs",
     "reports/audio-matrix-20261015/cases.json",
@@ -175,7 +179,9 @@ def main():
             sentinel.parent.mkdir(parents=True, exist_ok=True)
             sentinel.write_text("Generated test output\n", encoding="utf-8")
         for path in GENERATED_FILES:
-            (fixture / path).write_text("Generated test output\n", encoding="utf-8")
+            sentinel = fixture / path
+            sentinel.parent.mkdir(parents=True, exist_ok=True)
+            sentinel.write_text("Generated test output\n", encoding="utf-8")
 
         # Probe the root search rules on their own so Git cannot mask a missing
         # directory prune or generated-file exclusion.
