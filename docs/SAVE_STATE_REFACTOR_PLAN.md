@@ -162,6 +162,10 @@ Replace broken now saves its reservation with a selected-owner lease and a scope
 
 Replace under 15% now uses the same scoped reservation writer. The shared slider retains its gestures, threshold ties stay excluded, and changing an eligible member at the same revision requires recovery before publication. The final tests verified one local and one express unit, one payment, and the exact original members on reopen. Independent high review confirmed both save copies. Proceed to S09a inventory move. [S08b activation evidence](save-refactor/EXECUTION.md#s08b-replace-under-15-reservation-activation).
 
+### S09a Windows acceptance
+
+The stored-engine Fit and Remove actions now have one scoped worker command with exact durable operation receipts. The existing cart move uses typed checkout. Native tests covered sparse inventory order, exact part condition, rollback, recovery, unrelated reservations, a conflicting reservation and operation with no car owned. Independent high review approved both save files and the frozen package. Proceed to S09b individual member install and swap. [S09a checkpoint evidence](save-refactor/EXECUTION.md#s09a-stored-engine-whole-part-move).
+
 ## Measurements and correctness gates
 
 S00 fixes disposable workloads at 1/5/20 owned cars and increasing loose-member/stock/history counts. Include fuel/oil/coolant service, stock+express checkout, cart edits, worn replacement, inventory move, rebuild/swap/sale, setup/tune, market-refresh race settlement, business claim, reset/load and recovery. Pin input hashes, content/physics revisions, seed/stream, epoch, reservation clock, settings, hardware and frame cap. Do not assume invented timings.

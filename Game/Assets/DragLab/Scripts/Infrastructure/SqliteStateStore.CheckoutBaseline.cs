@@ -115,7 +115,8 @@ namespace DragLab.Infrastructure
             }
         }
 
-        static void VerifyCheckoutBaselineFence(SqliteNative db, TypedSaveSlotBinding binding, SqliteStateOwnerReceipt expected, string carId)
+        static void VerifyCheckoutBaselineFence(SqliteNative db, TypedSaveSlotBinding binding, SqliteStateOwnerReceipt expected,
+            string carId, bool allowNoCar = false)
         {
             long generation = VerifyMigrationClock(db, "reset_generation", true);
             if (generation != binding.ResetGeneration || generation != expected.Generation || generation < ResetFloor(binding.CanonicalPath) ||
@@ -125,7 +126,7 @@ namespace DragLab.Infrastructure
                 Meta(db, "physics_identity") != expected.PhysicsIdentity ||
                 Meta(db, "profile_contract") != MechanicsOwnership.SaveVersion.ToString(CultureInfo.InvariantCulture))
                 throw new InvalidDataException("Checkout baseline owner versions changed.");
-            if (db.Scalar("SELECT 1 FROM owners WHERE id=? AND kind='car'", carId) == null ||
+            if ((!allowNoCar || carId != null) && db.Scalar("SELECT 1 FROM owners WHERE id=? AND kind='car'", carId) == null ||
                 db.Scalar("SELECT 1 FROM pending_checkpoints LIMIT 1") != null)
                 throw new InvalidDataException("Reconcile the current vehicle and race checkpoint before checking out.");
         }

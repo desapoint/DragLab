@@ -26,10 +26,11 @@ namespace DragLab.Runtime
         internal string NativeCheckoutStatus => nativeCheckoutStatus;
         internal bool NativeCheckoutBlocksMutation => nativeCheckoutState == NativeCartCheckoutState.Pending ||
             nativeCheckoutState == NativeCartCheckoutState.CheckSave || nativeCheckoutState == NativeCartCheckoutState.Recover;
-        internal bool NativeCommerceSaveBlocksMutation => NativeCheckoutBlocksMutation || MaintenanceReservationBlocksMutation;
+        internal bool NativeCommerceSaveBlocksMutation => NativeCheckoutBlocksMutation || MaintenanceReservationBlocksMutation || NativeInventoryMoveBlocksMutation;
         internal bool PendingSaveBlocksMutation => NativeCommerceSaveBlocksMutation || ManualRefillBlocksMutation;
         string PendingSaveStatus => NativeCheckoutBlocksMutation ? NativeCheckoutStatus :
-            MaintenanceReservationBlocksMutation ? MaintenanceReservationStatus : ManualRefillStatus;
+            MaintenanceReservationBlocksMutation ? MaintenanceReservationStatus :
+            NativeInventoryMoveBlocksMutation ? NativeInventoryMoveStatus : ManualRefillStatus;
 
         internal bool BlockForPendingSave()
         {

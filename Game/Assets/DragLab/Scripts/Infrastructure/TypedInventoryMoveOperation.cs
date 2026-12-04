@@ -1,0 +1,110 @@
+using System;
+using System.Threading.Tasks;
+using DragLab.Domain;
+using TypedOwnerLease = DragLab.Infrastructure.ProfileStore.TypedOwnerLease;
+
+namespace DragLab.Infrastructure
+{
+    internal sealed class TypedInventoryMoveOperation : ITypedOwnerOperation
+    {
+        TypedInventoryMoveWrite command;
+        Task<TypedInventoryMoveOutcome> pending;
+        internal TypedOwnerLease Lease { get; private set; }
+        internal TypedInventoryMoveOutcome Outcome { get; private set; }
+        internal bool IsRunning => pending != null;
+        public bool HasPending => command != null;
+        public bool HasCommittedOutcome => !IsRunning && Outcome?.Status == TypedInventoryMoveStatus.Committed;
+
+        internal bool TryBegin(PlayerProfile profile,
+            Func<TypedSaveSlotBinding, SqliteStateOwnerReceipt, TypedInventoryMoveWrite> prepare, out string error)
+        {
+            if (HasPending)
+            {
+                error = "An inventory move is already awaiting its save result.";
+                return false;
+            }
+            bool began = ProfileStore.TryBeginTypedOperation(profile, this,
+                (TypedOwnerLease lease, TypedSaveSlotBinding binding, out string reason) =>
+                {
+                    reason = null;
+                    if (!ProfileStore.TryGetPreparingCommandOwner(profile, lease, out var exact, out var receipt) ||
+                        !binding.Matches(exact))
+                    {
+                        reason = "The selected save changed. Review the move again.";
+                        return false;
+                    }
+                    var request = prepare(exact, receipt);
+                    if (!request.ExpectedBinding.Matches(exact) || !ReferenceEquals(request.ExpectedOwner, receipt))
+                    {
+                        reason = "The move could not retain the selected save proof.";
+                        return false;
+                    }
+                    pending = StartCommit(request);
+                    command = request;
+                    return true;
+                }, out var acquired, out error);
+            Lease = acquired;
+            return began;
+        }
+
+        internal void Poll()
+        {
+            if (pending == null || !pending.IsCompleted) return;
+            var prior = Outcome;
+            try { Outcome = pending.GetAwaiter().GetResult(); }
+            catch (Exception error) { Outcome = Unknown(error.Message, prior); }
+            Outcome ??= Unknown("The save did not return a result.", prior);
+            pending = null;
+        }
+
+        internal bool TryCheckSave(out string error)
+        {
+            error = null;
+            if (!HasPending || IsRunning || Outcome?.Status != TypedInventoryMoveStatus.Unknown)
+            {
+                error = "There is no uncertain move to check.";
+                return false;
+            }
+            var request = command;
+            var prior = Outcome;
+            try { pending = Task.Run(() => SqliteStateStore.ReconcileInventoryMove(request, prior)); }
+            catch (Exception problem) { error = problem.Message; return false; }
+            return true;
+        }
+
+        internal bool TryDismiss(out string error)
+        {
+            var lease = Lease;
+            var status = Outcome?.Status;
+            if (!Acknowledge(false, out error)) return false;
+            if (status == TypedInventoryMoveStatus.RolledBack
+                ? ProfileStore.ReleaseUnchangedTypedLease(lease) : ProfileStore.ReleaseTypedLease(lease))
+                return true;
+            error = "The move save could not release the selected profile.";
+            return false;
+        }
+
+        public bool Acknowledge(bool ownerHandled, out string error)
+        {
+            error = null;
+            var status = Outcome?.Status;
+            if (!HasPending || IsRunning || status == null || status == TypedInventoryMoveStatus.Unknown ||
+                status == TypedInventoryMoveStatus.Committed && !ownerHandled)
+            {
+                error = "The inventory move still requires a confirmed save result.";
+                return false;
+            }
+            command = null;
+            Outcome = null;
+            Lease = null;
+            return true;
+        }
+
+        TypedInventoryMoveOutcome Unknown(string error, TypedInventoryMoveOutcome prior)
+            => new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, command.ExpectedOwner,
+                prior?.NextOwner, error, prior?.BeforeDigest, prior?.AfterDigest);
+
+        static Task<TypedInventoryMoveOutcome> StartCommit(TypedInventoryMoveWrite command)
+            => Task.Run(() => SqliteStateStore.CommitInventoryMove(command));
+    }
+}

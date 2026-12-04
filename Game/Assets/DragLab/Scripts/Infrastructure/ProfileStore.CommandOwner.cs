@@ -396,6 +396,57 @@ namespace DragLab.Infrastructure
             finally { handlingOwnerResult = false; }
         }
 
+        internal static bool TryPublishInventoryMove(TypedInventoryMoveOperation operation, Func<bool> matches,
+            Action apply, out string error)
+        {
+            CheckCommandOwnerThread();
+            var lease = operation.Lease;
+            var outcome = operation.Outcome;
+            var next = outcome?.NextOwner;
+            if (!ReferenceEquals(lease?.Operation, operation) || !operation.HasCommittedOutcome || outcome.RequiresRecovery ||
+                !TryGetRetainedCommandOwner(lease, out _, out var current) ||
+                !TypedCartHoldCoordinator.SameReceipt(outcome?.ExpectedOwner, current) || next == null ||
+                next.Generation != current.Generation || next.ContentRevision != current.ContentRevision ||
+                next.PhysicsIdentity != current.PhysicsIdentity || current.CommitId == long.MaxValue ||
+                current.LedgerRevision == long.MaxValue || next.CommitId != current.CommitId + 1 ||
+                next.LedgerRevision != current.LedgerRevision + 1)
+            {
+                error = "The confirmed move requires the original save owner.";
+                return false;
+            }
+            try
+            {
+                handlingOwnerResult = true;
+                if (!matches())
+                {
+                    error = "The live engine or parts changed. Recover the saved move.";
+                    return false;
+                }
+                var profile = lease.Profile;
+                var nextProof = new SelectedOwnerProof
+                {
+                    Profile = profile, Slot = lease.Slot, Path = lease.Path, Epoch = lease.Epoch,
+                    ProfileRevision = next.LedgerRevision, StorageCommit = next.CommitId, Receipt = next
+                };
+                var nextReservations = PrepareTypedReservedBuildOwner(profile, next.CommitId);
+                selectedOwnerProof = null;
+                apply();
+                profile.storageCommit = next.CommitId;
+                profile.revision = next.LedgerRevision;
+                if (!operation.Acknowledge(true, out error)) return false;
+                selectedOwnerProof = nextProof;
+                reservedBuildOwner = nextReservations;
+                typedOwnerLease = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "The saved move requires recovery: " + ex.Message;
+                return false;
+            }
+            finally { handlingOwnerResult = false; }
+        }
+
         // Completes a controlled validated load while preserving its proof. The caller
         // verifies command-specific receipt facts before calling this acknowledgement gate.
         internal static bool TryCompleteControlledRecovery(TypedOwnerLease lease, PlayerProfile profile,

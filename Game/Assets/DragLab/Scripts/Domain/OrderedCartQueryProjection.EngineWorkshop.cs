@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace DragLab.Domain.Mechanics
 {
-    internal enum EngineWorkshopPreviewView { Detail, Swap }
+    internal enum EngineWorkshopPreviewView { Detail, Swap, PartMove }
     internal enum EngineWorkshopPreviewStage
     {
         None, CartCapture, Total, CartApply, Swap, Readiness, Proposed, Healthy, Stats
@@ -94,7 +94,7 @@ namespace DragLab.Domain.Mechanics
 
                     // Detail asks the owned-car cache for Current before entering Preview.
                     // A missing engine or an unavailable inspection simply omits Current.
-                    if (view == EngineWorkshopPreviewView.Detail)
+                    if (view != EngineWorkshopPreviewView.Swap)
                         CaptureOriginalEngineCurrent(actualOwner, scope, targetCarId, catalog,
                             out current, out currentInspection);
 

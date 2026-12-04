@@ -58,7 +58,7 @@ namespace DragLab.Runtime
             // These suites also exercise block/engine transactions across the full
             // authored roster. Keep their bounded overall budget separate from
             // interactive latency assertions and retain every model's coverage.
-            if(Array.Exists(Environment.GetCommandLineArgs(),arg=>arg=="--draglab-workshop-only-verify"||arg=="--draglab-block-only-verify"))timeoutSeconds=1200;
+            if(Array.Exists(Environment.GetCommandLineArgs(),arg=>arg=="--draglab-workshop-only-verify"||arg=="--draglab-block-only-verify"||arg=="--draglab-inventory-move-only-verify"))timeoutSeconds=1200;
             started = Time.realtimeSinceStartup;
             var routines = new System.Collections.Generic.Stack<IEnumerator>(); routines.Push(Run());
             while (routines.Count > 0)
@@ -135,6 +135,7 @@ namespace DragLab.Runtime
                 if(game.Profile.firstPurchasePending)yield return StarterPurchaseChecks(input);
                 if(Array.IndexOf(args,"--draglab-typed-checkout-only-verify")>=0){yield return TypedCheckoutActivationChecks(input);yield break;}
                 if(Array.IndexOf(args,"--draglab-checkout-workshop-only-verify")>=0){yield return TypedCheckoutWorkshopInteropChecks(input);yield break;}
+                if(Array.IndexOf(args,"--draglab-inventory-move-only-verify")>=0){yield return InventoryMoveOnlyChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-native-cart-preview-destinations-only-verify")>=0){yield return CartPreviewDestinationChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-native-cart-preview-passive-envelope-only-verify")>=0){yield return CartPreviewPassiveEnvelopeChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-native-cart-preview-characterization-only-verify")>=0){yield return CartPreviewCharacterizationChecks(input);yield break;}

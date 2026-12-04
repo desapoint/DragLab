@@ -312,21 +312,23 @@ namespace DragLab.Infrastructure
                 throw new InvalidDataException("Checkout stock debit disagrees with its supply receipt.");
         }
 
-        static void VerifyCheckoutHoldState(SqliteNative db)
+        static bool VerifyCheckoutHoldState(SqliteNative db, IReadOnlyList<TypedStateRecord> holdRows = null)
         {
-            var holdRows = CheckoutHoldTables.SelectMany(table => Schema4CheckoutTables.ReadScopedGroup(db, table, ("singleton", 1L))).ToArray();
-            if (holdRows.Length == 0) return;
+            holdRows ??= ReadCartHoldRows(db);
+            if (holdRows.Count == 0) return false;
             var epoch = Schema4CheckoutTables.ReadScopedGroup(db, "parts_commerce_epoch", ("singleton", 1L)).Single();
             VerifyCheckoutRow(db, epoch, epoch, true);
             var generation = checked((int)epoch.ReadInt64("market_generation"));
             var completedRuns = checked((int)epoch.ReadInt64("completed_runs"));
             var hold = TypedCartHoldRecords.Restore(holdRows, generation, completedRuns);
             foreach (var row in holdRows) VerifyCheckoutRow(db, row, row, true);
-            if (completedRuns <= hold.expiresRun && db.Scalar("SELECT 1 FROM parts_cart_supply h " +
+            bool active = completedRuns <= hold.expiresRun;
+            if (active && db.Scalar("SELECT 1 FROM parts_cart_supply h " +
                 "JOIN new_part_aliases a ON a.market_generation=h.market_generation AND a.definition_id=h.definition_id " +
                 "JOIN new_part_stock s ON s.market_generation=a.market_generation AND s.stock_order=a.stock_order " +
                 "WHERE h.singleton=1 AND h.market_generation=? GROUP BY s.stock_order HAVING SUM(h.units)>s.units LIMIT 1", (long)generation) != null)
                 throw new InvalidDataException("Checkout would leave a reservation beyond its current stock.");
+            return active;
         }
 
         static bool CheckoutRowsEqual(TypedStateRecord before, TypedStateRecord after)

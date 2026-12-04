@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S09a stored-engine inventory moves accepted on Windows (2026-12-04).** Direct Fit and Remove now use a scoped SQLite worker with exact command receipts. The Windows package passed 247 native checks and the editor passed 1,034 move assertions. Independent review verified the current save and backup. S09b individual member install and swap is next. [Checkpoint evidence](save-refactor/EXECUTION.md#s09a-stored-engine-whole-part-move).
+
 **S08b Replace under 15% reservation accepted on Windows (2026-12-04).** Both current-format maintenance actions now share the scoped reservation writer. The threshold preserves exact eligibility, stable dragging, recovery and mixed-stock checkout. The 2,900 domain checks and 269 native checks passed, and independent review verified the primary and backup. S09a inventory move is next. [Activation evidence](save-refactor/EXECUTION.md#s08b-replace-under-15-reservation-activation).
 
 **S08a Replace broken reservation accepted on Windows (2026-12-04).** The current-format dialog now reserves stock through a scoped SQLite worker. Rollback, interrupted save checks, no-op repeat, equivalent stock aliases, obsolete dealer releases and checkout passed the packaged checks. Independent review verified the primary and backup. Replace under 15% is next. [Activation evidence](save-refactor/EXECUTION.md#s08a-replace-broken-reservation-activation).

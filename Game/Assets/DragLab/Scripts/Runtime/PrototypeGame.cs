@@ -306,6 +306,7 @@ namespace DragLab.Runtime
             UpdateManualRefill();
             UpdateNativeCheckout();
             UpdateNativeMaintenanceReservation();
+            UpdateNativeInventoryMove();
             if(AudioAuditionActive){AdvanceAudioAudition();return;}
             if(FramePacingProbe.Active&&screen=="Race"&&race!=null)FramePacingProbe.Phase=race.ResultReady?"race/results":"race/driving";
             AdvanceMenuWarmup();

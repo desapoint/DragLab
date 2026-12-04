@@ -1,0 +1,296 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using DragLab.Domain;
+using DragLab.Domain.Mechanics;
+using DragLab.Infrastructure;
+
+namespace DragLab.Runtime
+{
+    internal enum NativeInventoryMoveState { Idle, Pending, CheckSave, Recover, Reload, Failed, Succeeded }
+
+    public sealed partial class PrototypeGame
+    {
+        TypedInventoryMoveOperation inventoryMoveOperation;
+        InventoryMovePublication inventoryMovePublication;
+        TypedSaveSlotBinding inventoryMoveReloadBinding;
+        long inventoryMoveReloadEpoch;
+        internal NativeInventoryMoveState NativeInventoryMoveState { get; private set; }
+        internal string NativeInventoryMoveStatus { get; private set; }
+        internal bool NativeInventoryMoveBlocksMutation => NativeInventoryMoveState == NativeInventoryMoveState.Pending ||
+            NativeInventoryMoveState == NativeInventoryMoveState.CheckSave || NativeInventoryMoveState == NativeInventoryMoveState.Recover ||
+            NativeInventoryMoveState == NativeInventoryMoveState.Reload;
+
+        internal bool BeginNativeInventoryMove(StoredEnginePartMove move, PlayerProfile reviewed, long revision)
+        {
+            if (BlockForPendingSave()) return false;
+            if (!ReferenceEquals(profile, reviewed) || profile.revision != revision || screen != "Parts" ||
+                cart.Count != 0 || pendingAction != null || PreferenceWriteLease.IsHeld ||
+                ResultSettlementPending || race != null && !liveRunClosed)
+            {
+                notice = "The workshop or cart changed. Review the move again.";
+                return false;
+            }
+
+            inventoryMoveOperation ??= new TypedInventoryMoveOperation();
+            bool began = inventoryMoveOperation.TryBegin(profile, (binding, receipt) =>
+            {
+                if (!move.MatchesTopology(profile)) throw new InvalidOperationException("The selected part or engine changed.");
+                var publication = new InventoryMovePublication(move, Build?.instanceId);
+                if (!publication.MatchesLive(profile)) throw new InvalidOperationException("The reviewed engine or part condition changed.");
+                var command = new TypedInventoryMoveWrite(binding, receipt, publication.CarId,
+                    publication.Placement, publication.Rows, Guid.NewGuid().ToString("N"), RuntimeEntropy.UtcNow.Ticks);
+                inventoryMovePublication = publication;
+                return command;
+            }, out var error);
+            if (!began && inventoryMoveOperation.Lease == null)
+            {
+                inventoryMovePublication = null;
+                notice = error;
+                return false;
+            }
+            SetInventoryMoveState(NativeInventoryMoveState.Pending, "Saving part move…");
+            return true;
+        }
+
+        void UpdateNativeInventoryMove()
+        {
+            if (NativeInventoryMoveState == NativeInventoryMoveState.Pending)
+            {
+                inventoryMoveOperation.Poll();
+                if (inventoryMoveOperation.IsRunning) return;
+                var outcome = inventoryMoveOperation.Outcome;
+                switch (outcome.Status)
+                {
+                    case TypedInventoryMoveStatus.Committed:
+                        if (ProfileStore.TryPublishInventoryMove(inventoryMoveOperation,
+                            () => screen == "Parts" && cart.Count == 0 && Build?.instanceId == inventoryMovePublication.CarId &&
+                                inventoryMovePublication.MatchesLive(profile),
+                            inventoryMovePublication.Apply, out var publishError))
+                            CompleteInventoryMove("Part move saved.");
+                        else
+                            SetInventoryMoveState(NativeInventoryMoveState.Recover, publishError);
+                        break;
+                    case TypedInventoryMoveStatus.Unknown:
+                        SetInventoryMoveState(NativeInventoryMoveState.CheckSave,
+                            "The move could not be confirmed. Check the save before trying again.");
+                        break;
+                    default:
+                        var lease = inventoryMoveOperation.Lease;
+                        if (!inventoryMoveOperation.TryDismiss(out var dismissError))
+                        {
+                            NativeInventoryMoveStatus = dismissError;
+                            break;
+                        }
+                        inventoryMovePublication = null;
+                        if (outcome.Status == TypedInventoryMoveStatus.Stale)
+                        {
+                            inventoryMoveReloadBinding = new TypedSaveSlotBinding(lease.Path, lease.Slot, outcome.ExpectedOwner.Generation);
+                            inventoryMoveReloadEpoch = lease.Epoch;
+                            SetInventoryMoveState(NativeInventoryMoveState.Reload, "The save changed. Reload the garage to review the move again.");
+                        }
+                        else
+                            SetInventoryMoveState(NativeInventoryMoveState.Failed, outcome.Error ?? "The move was rolled back. Try again.");
+                        break;
+                }
+            }
+            nativeMenu?.UpdateEngineInventoryMoveDialog();
+        }
+
+        internal void ResolveNativeInventoryMove()
+        {
+            if (NativeInventoryMoveState == NativeInventoryMoveState.CheckSave)
+            {
+                if (inventoryMoveOperation.TryCheckSave(out var error))
+                    SetInventoryMoveState(NativeInventoryMoveState.Pending, "Checking the saved move…");
+                else
+                    NativeInventoryMoveStatus = error;
+            }
+            else if (NativeInventoryMoveState == NativeInventoryMoveState.Recover)
+                RecoverInventoryMove();
+            else if (NativeInventoryMoveState == NativeInventoryMoveState.Reload)
+                ReloadInventoryMoveOwner();
+        }
+
+        void RecoverInventoryMove()
+        {
+            var lease = inventoryMoveOperation.Lease;
+            if (!ProfileStore.TryControlledRecoveryLoad(lease, out var recovered, out var receipt, out var error))
+            {
+                NativeInventoryMoveStatus = error;
+                return;
+            }
+            var committed = inventoryMoveOperation.Outcome.NextOwner;
+            bool matches;
+            try { matches = receipt.CommitId != committed.CommitId || inventoryMovePublication.MatchesRecovered(recovered); }
+            catch (Exception problem)
+            {
+                ProfileStore.AbandonControlledRecoveryLoad(lease);
+                NativeInventoryMoveStatus = "Could not verify the recovered part move: " + problem.Message;
+                return;
+            }
+            if (!matches)
+            {
+                ProfileStore.AbandonControlledRecoveryLoad(lease);
+                NativeInventoryMoveStatus = "The recovered engine or parts differ from the saved move.";
+                return;
+            }
+            if (!ProfileStore.TryCompleteControlledRecovery(lease, recovered, receipt, committed.Generation,
+                committed.CommitId, committed.LedgerRevision, out error))
+            {
+                NativeInventoryMoveStatus = error;
+                return;
+            }
+            UseRecoveredInventoryMoveOwner(recovered);
+            CompleteInventoryMove("Part move recovered.");
+        }
+
+        void ReloadInventoryMoveOwner()
+        {
+            ProfileStore.CaptureSelectedContext(out var slot, out var path, out var epoch);
+            var expected = inventoryMoveReloadBinding;
+            if (epoch != inventoryMoveReloadEpoch || !expected.Matches(new TypedSaveSlotBinding(path, slot, expected.ResetGeneration)))
+            {
+                NativeInventoryMoveStatus = "The selected save changed. Reopen the game to review its workshop.";
+                return;
+            }
+            PlayerProfile refreshed;
+            try
+            {
+                refreshed = ProfileStore.Load(false);
+                if (!ProfileStore.TryGetCommandOwner(refreshed, out var binding) || !expected.Matches(binding))
+                    throw new InvalidOperationException("The current save could not be verified. Reopen the game to recover it.");
+            }
+            catch (Exception problem)
+            {
+                NativeInventoryMoveStatus = problem.Message;
+                return;
+            }
+            UseRecoveredInventoryMoveOwner(refreshed);
+            CompleteInventoryMove("Garage reloaded. Review the move again.");
+        }
+
+        void UseRecoveredInventoryMoveOwner(PlayerProfile recovered)
+        {
+            profile = recovered;
+            settings = recovered.driving;
+            cartOwner = null;
+            cart.Clear();
+            PrepareNativeCart();
+        }
+
+        void CompleteInventoryMove(string message)
+        {
+            inventoryMovePublication = null;
+            inventoryMoveReloadBinding = null;
+            InvalidateCheckoutViews();
+            SetInventoryMoveState(NativeInventoryMoveState.Succeeded, message);
+        }
+
+        void SetInventoryMoveState(NativeInventoryMoveState state, string status)
+        {
+            NativeInventoryMoveState = state;
+            notice = NativeInventoryMoveStatus = status;
+        }
+
+        sealed class InventoryMovePublication
+        {
+            readonly StoredEnginePartMove move;
+            internal readonly string CarId;
+            internal readonly TypedStateRecord Placement;
+            internal readonly CheckoutRowDelta[] Rows;
+
+            internal InventoryMovePublication(StoredEnginePartMove move, string carId)
+            {
+                this.move = move;
+                CarId = carId;
+                Placement = TypedOwnerPlacementRecords.CaptureEnginePlacement(move.Engine);
+                var rows = new List<CheckoutRowDelta>();
+                foreach (var part in move.Parts)
+                {
+                    rows.Add(new CheckoutRowDelta(TypedPartRecord.CaptureHardware(part.Before, part.Order),
+                        TypedPartRecord.CaptureHardware(part.After, part.Order)));
+                    rows.Add(new CheckoutRowDelta(Component(part.Before), Component(part.After)));
+                    Keep(rows, TypedPartRecord.CaptureCondition(part.Before.instanceId, part.Before.condition));
+                    foreach (var member in TypedPartRecord.CaptureMembers(part.Before)) Keep(rows, member);
+                }
+                var before = Bindings(move.Engine.instanceId, move.BeforeBindings).ToDictionary(row => (row.TableName, row.RecordKey));
+                var after = Bindings(move.Engine.instanceId, move.AfterBindings).ToDictionary(row => (row.TableName, row.RecordKey));
+                foreach (var key in before.Keys.Union(after.Keys))
+                {
+                    before.TryGetValue(key, out var old);
+                    after.TryGetValue(key, out var next);
+                    rows.Add(new CheckoutRowDelta(old, next));
+                }
+                Rows = rows.ToArray();
+            }
+
+            internal bool MatchesLive(PlayerProfile owner)
+                => move.MatchesTopology(owner) && Matches(owner, after: false);
+
+            internal bool MatchesRecovered(PlayerProfile owner) => Matches(owner, after: true);
+
+            internal void Apply() => move.Apply();
+
+            bool Matches(PlayerProfile owner, bool after)
+            {
+                int memberCount = 0;
+                var physical = new Dictionary<(string Table, string Key), TypedStateRecord>();
+                foreach (var part in move.Parts)
+                {
+                    if (part.Order >= owner.parts.Count) return false;
+                    var item = owner.parts[part.Order];
+                    if (item.instanceId != part.Before.instanceId) return false;
+                    Add(TypedPartRecord.CaptureHardware(item, part.Order));
+                    Add(Component(item));
+                    Add(TypedPartRecord.CaptureCondition(item.instanceId, item.condition));
+                    var members = TypedPartRecord.CaptureMembers(item);
+                    memberCount += members.Length;
+                    foreach (var row in members) Add(row);
+                }
+
+                var engine = owner.engines.Find(item => item.instanceId == move.Engine.instanceId);
+                var bindings = after ? move.AfterBindings : move.BeforeBindings;
+                if (engine == null || engine.slots.Count != bindings.Length ||
+                    !Same(Placement, TypedOwnerPlacementRecords.CaptureEnginePlacement(engine)) ||
+                    memberCount != Rows.Count(row => row.Key.TableName == "part_members"))
+                    return false;
+                foreach (var row in Bindings(engine.instanceId, engine.slots)) Add(row);
+                foreach (var row in Rows)
+                {
+                    physical.TryGetValue((row.Key.TableName, row.Key.RecordKey), out var observed);
+                    if (!Same(after ? row.After : row.Before, observed)) return false;
+                }
+                return true;
+
+                void Add(TypedStateRecord row) => physical.Add((row.TableName, row.RecordKey), row);
+            }
+
+            static void Keep(List<CheckoutRowDelta> rows, TypedStateRecord record) => rows.Add(new CheckoutRowDelta(record, record));
+
+            static bool Same(TypedStateRecord expected, TypedStateRecord actual) => ReferenceEquals(expected, actual) ||
+                expected != null && actual != null && expected.CanonicalBytes().AsSpan().SequenceEqual(actual.CanonicalBytes());
+
+            static TypedStateRecord Component(PartInstance part) =>
+                new TypedStateRecord("components", part.instanceId, new[]
+                {
+                    TypedStateField.Text("id", part.instanceId), TypedStateField.Text("definition_id", part.definitionId),
+                    string.IsNullOrEmpty(part.ownerId) ? TypedStateField.Null("owner_id") : TypedStateField.Text("owner_id", part.ownerId),
+                    TypedStateField.Int64("location", (int)part.location)
+                });
+
+            static IEnumerable<TypedStateRecord> Bindings(string engineId, IReadOnlyList<SlotBinding> bindings)
+            {
+                var owner = TypedStateField.Text("owner_id", engineId);
+                for (int index = 0; index < bindings.Count; index++)
+                {
+                    var binding = bindings[index];
+                    yield return TypedOwnerPlacementRecords.CaptureBinding(engineId, binding, index);
+                    var slot = TypedStateField.Text("slot", binding.slot);
+                    yield return new TypedStateRecord("installed_slots", TypedStateEncoding.CompositeKey(owner, slot),
+                        new[] { owner, slot, TypedStateField.Text("part_id", binding.partInstanceId) });
+                }
+            }
+        }
+    }
+}
