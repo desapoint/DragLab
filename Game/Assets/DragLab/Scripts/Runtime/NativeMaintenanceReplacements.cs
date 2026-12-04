@@ -66,12 +66,26 @@ namespace DragLab.Runtime
             ReplacementPlan plan,ReplacementCartPlan combined,bool onlyBroken,float threshold,
             IEnumerable<ReplacementTarget> currentCandidates,IEnumerable<string> keys,out string mismatch)
         {
-            mismatch=null;
-
-            if(!ReferenceEquals(owner,profile)||targetCarId!=carId||currentRevision!=revision||profile.selectedOwnedVehicleId!=selectedOwnerId||
-                !ReferenceEquals(targetOwner,profile.cars.Find(c=>c.instanceId==carId))||brokenOnly!=onlyBroken||thresholdBits!=BitConverter.SingleToInt32Bits(threshold)||
-                originalCart==null||!originalCart.RawEquals(currentCart)||!plannedRows.RawEquals(CartRowsSnapshot.Capture(combined.lines))||
+            if(!MatchesOwner(profile,targetCarId,currentRevision,currentCart,currentCandidates,out mismatch))return false;
+            if(brokenOnly!=onlyBroken||thresholdBits!=BitConverter.SingleToInt32Bits(threshold)||
+                !plannedRows.RawEquals(CartRowsSnapshot.Capture(combined.lines))||
                 !selectedKeys.SequenceEqual((keys??Enumerable.Empty<string>()).OrderBy(x=>x,StringComparer.Ordinal),StringComparer.Ordinal))return Fail(out mismatch,"review context or cart rows differ");
+            var nowSelected=plan.targets.Select(t=>new TargetFact(t)).ToArray();
+            if(!MatchTargets(selectedTargets,nowSelected))return Fail(out mismatch,"selected target facts differ");
+            if(combined.cost!=total||combined.deliveryFee!=deliveryFee||combined.localUnits!=localUnits||combined.expressUnits!=expressUnits)return Fail(out mismatch,"combined total or delivery facts differ");
+            if(!MatchPurchases(purchases,combined.QueryTotal.PurchaseRows))return Fail(out mismatch,"ordered purchase rows differ");
+            if(!MatchSales(sales,combined.QueryTotal.SaleRows))return Fail(out mismatch,"ordered sale rows differ");
+            if(!MatchBlocks(blocks,combined.QueryTotal.BlockChecks))return Fail(out mismatch,"ordered physical block checks differ");
+            return true;
+        }
+
+        internal bool MatchesOwner(PlayerProfile profile,string targetCarId,long currentRevision,CartRowsSnapshot currentCart,
+            IEnumerable<ReplacementTarget> currentCandidates,out string mismatch)
+        {
+            mismatch=null;
+            if(!ReferenceEquals(owner,profile)||targetCarId!=carId||currentRevision!=revision||profile.selectedOwnedVehicleId!=selectedOwnerId||
+                !ReferenceEquals(targetOwner,profile.cars.Find(c=>c.instanceId==carId))||originalCart==null||!originalCart.RawEquals(currentCart))
+                return Fail(out mismatch,"review context or cart rows differ");
             if(profile.cash!=cash||profile.reputation!=reputation||profile.vehicleStock.completedRuns!=completedRuns)return Fail(out mismatch,"cash, reputation or run count differs");
             var reservation=profile.inventory.cart;
             if((reservation?.version??-1)!=cartVersion||(reservation?.createdRun??-1)!=cartCreatedRun||(reservation?.expiresRun??-1)!=cartExpiresRun||
@@ -81,16 +95,7 @@ namespace DragLab.Runtime
             var supplyNow=reservation?.supply==null?Array.Empty<SupplyFact>():reservation.supply.Select(s=>new SupplyFact(s)).ToArray();
             if(reservedSupply.Length!=supplyNow.Length)return Fail(out mismatch,"reserved supply count differs");for(int i=0;i<reservedSupply.Length;i++)if(!reservedSupply[i].Matches(supplyNow[i]))return Fail(out mismatch,"reserved supply facts differ");
             var nowCandidates=currentCandidates.Select(t=>new TargetFact(t)).ToArray();
-            var nowSelected=plan.targets.Select(t=>new TargetFact(t)).ToArray();
             if(!MatchTargets(candidates,nowCandidates))return Fail(out mismatch,"candidate target facts differ");
-            if(!MatchTargets(selectedTargets,nowSelected))return Fail(out mismatch,"selected target facts differ");
-            if(combined.cost!=total||combined.deliveryFee!=deliveryFee||combined.localUnits!=localUnits||combined.expressUnits!=expressUnits)return Fail(out mismatch,"combined total or delivery facts differ");
-            var nowPurchases=combined.QueryTotal.PurchaseRows;
-            if(!MatchPurchases(purchases,nowPurchases))return Fail(out mismatch,"ordered purchase rows differ");
-            var nowSales=combined.QueryTotal.SaleRows;
-            if(!MatchSales(sales,nowSales))return Fail(out mismatch,"ordered sale rows differ");
-            var nowBlocks=combined.QueryTotal.BlockChecks;
-            if(!MatchBlocks(blocks,nowBlocks))return Fail(out mismatch,"ordered physical block checks differ");
             return true;
         }
         static bool Fail(out string mismatch,string reason){mismatch=reason;return false;}
@@ -120,6 +125,10 @@ namespace DragLab.Runtime
     }
     internal sealed partial class NativeMenuShell
     {
+        Action updateMaintenanceReservationDialog;
+
+        internal void UpdateMaintenanceReservationDialog() => updateMaintenanceReservationDialog?.Invoke();
+
         void ReplacementActions(VisualElement parent,OwnedCar car,bool available,bool hasBroken)
         {
             var row=new VisualElement();row.AddToClassList("maintenance-part-actions");parent.Add(row);
@@ -144,11 +153,22 @@ namespace DragLab.Runtime
             var review=new VisualElement{name="maintenanceReplacementReview"};review.AddToClassList("part-purchase-review");review.Add(summary);review.Add(cost);review.Add(delivery);review.Add(error);
             Action reprice=null,rebuild=null;MaintenanceReplacementActionProof reviewed=null;
             var cartSnapshot=game.NativeReplacementCartSnapshot(carId);
-            OpenDialog(brokenOnly?"Replace broken":"Replace worn",null,new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Add to cart",()=>{
+            bool typedReservation=brokenOnly&&game.UsesTypedNativeCheckout;
+            bool submitted=typedReservation&&game.MaintenanceReservationNeedsReload;
+            var dialogActions=new List<DialogAction>{new DialogAction("Cancel",CloseDialog),new DialogAction("Add to cart",()=>{
                 if(plan==null||plan.lines.Count==0)return;
                 if(!game.StageNativeReplacements(carId,reviewed,cartSnapshot,brokenOnly,threshold,selected.ToArray())){error.text=game.NativeNotice;return;}
+                if(typedReservation){submitted=true;UpdateMaintenanceReservationDialog();return;}
                 CloseDialog();InvalidateOwnedGrid();Refresh();
-            },true,id:"dialogConfirm")},dismiss:()=>review.RemoveFromHierarchy(),populate:content=>{
+            },true,id:"dialogConfirm")};
+            if(typedReservation)
+                dialogActions.Add(new DialogAction("Check save",()=>{
+                    game.ResolveNativeMaintenanceReservation();UpdateMaintenanceReservationDialog();
+                },true,id:"maintenanceCheckSave"));
+            OpenDialog(brokenOnly?"Replace broken":"Replace worn",null,dialogActions.ToArray(),dismiss:()=>{
+                updateMaintenanceReservationDialog=null;
+                review.RemoveFromHierarchy();
+            },populate:content=>{
                 var car=game.Profile.cars.Find(c=>c.instanceId==carId);content.Add(new Label(VehicleCollection.DisplayName(game.Profile.catalog,car)){name="maintenanceReplacementCar",enableRichText=false});
                 content.Add(new Label("Matching parts · Install checked · Pay at checkout"){enableRichText=false});
                 if(!brokenOnly){
@@ -192,6 +212,42 @@ namespace DragLab.Runtime
                 if(candidates.Length==0)list.Add(new Label("No matching components"));reprice();ExcludeTabTraversal();
             };
             rebuild();
+
+            if(!typedReservation)return;
+            var confirm=root.Q<Button>("dialogConfirm");
+            var cancel=root.Q<Button>("dialogCancel");
+            var close=root.Q<Button>("modalClose");
+            var checkSave=root.Q<Button>("maintenanceCheckSave");
+            checkSave.AddToClassList("hidden");
+            NativeMaintenanceReservationState? shownState=null;
+            string shownStatus=null;
+            updateMaintenanceReservationDialog=()=>{
+                if(!submitted)return;
+                var state=game.MaintenanceReservationState;
+                string status=game.MaintenanceReservationStatus;
+                if(shownState==state&&shownStatus==status)return;
+                shownState=state;shownStatus=status;
+
+                if(state==NativeMaintenanceReservationState.Succeeded||state==NativeMaintenanceReservationState.Idle)
+                {
+                    CloseDialog();InvalidateOwnedGrid();Refresh();return;
+                }
+
+                bool held=game.MaintenanceReservationBlocksMutation;
+                bool reload=game.MaintenanceReservationNeedsReload;
+                bool check=state==NativeMaintenanceReservationState.CheckSave||state==NativeMaintenanceReservationState.Recover||reload;
+                cancel.SetEnabled(!held);close.SetEnabled(!held);list.SetEnabled(!held&&!reload);
+                confirm.EnableInClassList("hidden",check);
+                confirm.SetEnabled(!held&&!reload&&plan!=null&&plan.lines.Count>0);
+                checkSave.EnableInClassList("hidden",!check);
+                checkSave.SetEnabled(check);
+                if(check)checkSave.text=reload?"Reload garage":state==NativeMaintenanceReservationState.Recover?"Recover save":"Check save";
+                error.text=status;
+                error.EnableInClassList("car-critical",state==NativeMaintenanceReservationState.Failed);
+                error.EnableInClassList("car-warning",held);
+                if(state==NativeMaintenanceReservationState.Failed&&!reload)submitted=false;
+            };
+            UpdateMaintenanceReservationDialog();
         }
     }
     public sealed partial class PrototypeGame
@@ -240,6 +296,8 @@ namespace DragLab.Runtime
                 var plan=PrepareNativeReplacementSelection(carId,brokenOnly,threshold,keys,out var allTargets);if(plan.lines.Count==0)throw new InvalidOperationException("Select at least one replacement.");
                 var combined=PreviewNativeReplacements(carId,plan);
                 if(!reviewed.Matches(profile,carId,profile.revision,NativeReplacementCartSnapshot(carId),plan,combined,brokenOnly,threshold,allTargets,keys,out var mismatch))throw new InvalidOperationException("Car, stock or replacement targets changed. Reopen maintenance. Stale proof: "+mismatch+".");
+                if(brokenOnly&&UsesTypedNativeCheckout)
+                    return BeginMaintenanceReservation(carId,reviewed,combined,threshold);
                 if(!CartReservations.SameCart(profile,carId,CartQueryInput.Capture(combined.lines))&&
                     !CommitParts(reviewed.Revision,p=>CartReservations.Capture(p,carId,combined.lines)))return false;
                 cartOwner=carId;cart.Clear();cart.AddRange(combined.lines.Select(l=>l.Copy()));CartChanged();notice="Replacements added to cart. Pay and install at checkout.";return true;

@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S08a Replace broken reservation accepted on Windows (2026-12-04).** The current-format dialog now reserves stock through a scoped SQLite worker. Rollback, interrupted save checks, no-op repeat, equivalent stock aliases, obsolete dealer releases and checkout passed the packaged checks. Independent review verified the primary and backup. Replace under 15% is next. [Activation evidence](save-refactor/EXECUTION.md#s08a-replace-broken-reservation-activation).
+
 **S08a Replace broken preparation verified (2026-12-03).** Broken-only previews use the ordered cart quote for pricing and delivery. The reservation planner prepares a detached hold and identifies obsolete used offers. The Windows build passed the domain and native checkout checks. Durable Add to cart still runs through the whole-profile save path and remains the next S08a increment. [Preparation evidence](save-refactor/EXECUTION.md#s08a-replace-broken-preparation).
 
 **S07 Windows checkout accepted (2026-12-03).** Staged purchase previews removed the 120 ms warm cart-opening spike in the matched replays. All nine cold and warm workloads met the 50 ms frame target, and the native Parts, checkout recovery and workshop checks passed on the same build. S08 maintenance is next in the ordered plan. Android device verification remains part of S14. [Windows acceptance evidence](save-refactor/EXECUTION.md#s07-staged-purchase-browsing-and-windows-frame-target).

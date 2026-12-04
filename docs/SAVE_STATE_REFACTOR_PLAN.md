@@ -154,6 +154,10 @@ Independent high review accepted the Windows S06 pilot on 2026-12-01. The same b
 
 The S07 Windows build passed the nine cold and warm checkout workloads with every measured interaction frame at or below 50 ms. Native rollback and recovery, the schema-4 combined workshop bridge, and Parts publication passed on the same package. Independent high review confirmed the frame intervals and the exact durable payment and reservation results. Proceed in order to S08a Replace broken. Android and whole-system acceptance remain with S14. [Final S07 evidence](save-refactor/EXECUTION.md#s07-staged-purchase-browsing-and-windows-frame-target).
 
+### S08a Windows acceptance
+
+Replace broken now saves its reservation with a selected-owner lease and a scoped SQLite transaction. The final package passed native rollback, interrupted confirmation recovery, repeat staging, and checkout with exact parts and stock. Independent high review verified both save copies. Proceed to S08b Replace under 15% and retain the current shared threshold slider and selection behavior. [S08a activation evidence](save-refactor/EXECUTION.md#s08a-replace-broken-reservation-activation).
+
 ## Measurements and correctness gates
 
 S00 fixes disposable workloads at 1/5/20 owned cars and increasing loose-member/stock/history counts. Include fuel/oil/coolant service, stock+express checkout, cart edits, worn replacement, inventory move, rebuild/swap/sale, setup/tune, market-refresh race settlement, business claim, reset/load and recovery. Pin input hashes, content/physics revisions, seed/stream, epoch, reservation clock, settings, hardware and frame cap. Do not assume invented timings.

@@ -67,14 +67,14 @@ namespace DragLab.Runtime
         internal RaceSimulation Race { get { return race; } }
         internal EngineAudio Audio { get { return engineAudio; } }
         internal EngineAudio OpponentAudio => opponentAudio;
-        internal void ShowDrivingSettings() { if(NativeCheckoutBlocksMutation)return; DiscardPreviews(); screen="Driving"; scroll=Vector2.zero; }
+        internal void ShowDrivingSettings() { if(NativeCommerceSaveBlocksMutation)return; DiscardPreviews(); screen="Driving"; scroll=Vector2.zero; }
         internal LayeredCarView PlayerView=>playerView;
         internal string ScreenName { get { return screen; } }
         internal bool IsPractice { get { return practiceRun; } }
         internal void PauseRace(bool value) { SetPaused(value); }
-        internal void OpenAudioSettings() { if(NativeCheckoutBlocksMutation)return; if (screen == "Race") { SetPaused(true); audioSettingsOpen = true; } else { if (screen != "Settings") SettingsReturnRoute = screen; DiscardPreviews(); screen = "Settings"; scroll = Vector2.zero; } }
+        internal void OpenAudioSettings() { if(NativeCommerceSaveBlocksMutation)return; if (screen == "Race") { SetPaused(true); audioSettingsOpen = true; } else { if (screen != "Settings") SettingsReturnRoute = screen; DiscardPreviews(); screen = "Settings"; scroll = Vector2.zero; } }
         internal void PreviewVehicle(string id) { if(BlockForPendingSave())return; DiscardPreviews(); profile.selectedVehicleId = id; MechanicsOwnership.Ensure(profile,profile.catalog); lastBenchmarkKey = null; screen = "Garage"; ShowGarageCar(); }
-        public void ReturnToGarage() { if(NativeCheckoutBlocksMutation)return; if(AudioAuditionActive)auditionFiles=null; DiscardPreviews(); if(!SyncRaceWear(true,"Returned to garage"))return; race?.CloseOpponentWorker(); race = null; screen = "Garage"; nativeMenu?.ResetMenuEntry("Garage"); ShowGarageCar(); }
+        public void ReturnToGarage() { if(NativeCommerceSaveBlocksMutation)return; if(AudioAuditionActive)auditionFiles=null; DiscardPreviews(); if(!SyncRaceWear(true,"Returned to garage"))return; race?.CloseOpponentWorker(); race = null; screen = "Garage"; nativeMenu?.ResetMenuEntry("Garage"); ShowGarageCar(); }
         public void StartPractice() { StartRace(null, true); }
         internal bool ResetIncompatibleSave(out string error)
         {
@@ -305,6 +305,7 @@ namespace DragLab.Runtime
             if (profile == null || resetRequired) return;
             UpdateManualRefill();
             UpdateNativeCheckout();
+            UpdateNativeMaintenanceReservation();
             if(AudioAuditionActive){AdvanceAudioAudition();return;}
             if(FramePacingProbe.Active&&screen=="Race"&&race!=null)FramePacingProbe.Phase=race.ResultReady?"race/results":"race/driving";
             AdvanceMenuWarmup();
@@ -469,7 +470,7 @@ namespace DragLab.Runtime
 
         internal void QueueNativeNavigation(string route,bool resetMenu=false,PartCategory? shopCategory=null,Action arrived=null)
         {
-            if (NativeCheckoutBlocksMutation) return;
+            if (NativeCommerceSaveBlocksMutation) return;
             bool legacySettingsDestination = screen == "Settings" && (route == "Career" || route == "Driving");
             if ((!NativeMenuShell.Supports(route) && route != SettingsReturnRoute && !legacySettingsDestination) || (screen == route&&!resetMenu) || pendingAction != null) return;
             pendingAction = () => {
@@ -508,7 +509,7 @@ namespace DragLab.Runtime
             GUILayout.BeginHorizontal();
             foreach (string tab in new[] { "Garage", "Parts", "Tuning", "Stats", "Race setup", "Career", "Business", "Driving", "Settings" })
             {
-                GUI.enabled = !NativeCheckoutBlocksMutation && (Build != null || tab == "Garage" || tab == "Driving" || tab == "Settings");
+                GUI.enabled = !NativeCommerceSaveBlocksMutation && (Build != null || tab == "Garage" || tab == "Driving" || tab == "Settings");
                 if (GUILayout.Button(tab, GUILayout.Height(32)) && !(nativeMenu != null && nativeMenu.GuardLegacyNavigation(tab))) pendingAction = () => { if (tab == "Settings" && screen != "Settings") SettingsReturnRoute = screen; resetGameConfirm = false; DiscardPreviews(); screen = tab; scroll = Vector2.zero; nativeMenu?.ResetMenuEntry(tab); if (tab == "Parts") repairsOnly = false; if (tab == "Tuning") BeginTuneDraft(); };
             }
             GUI.enabled = true;

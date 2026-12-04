@@ -324,6 +324,78 @@ namespace DragLab.Infrastructure
             finally { handlingOwnerResult = false; }
         }
 
+        internal static bool TryPublishTypedCartHold(TypedOwnerLease lease, TypedCartHoldWriteOutcome outcome,
+            Func<bool> matches, Action applyPreparedHold, out string error)
+        {
+            CheckCommandOwnerThread(); error = null;
+            var profile = lease?.Profile;
+            var coordinator = lease?.Operation as TypedCartHoldCoordinator;
+            if (handlingOwnerResult || controlledRecoveryLease != null || lease == null ||
+                !ReferenceEquals(typedOwnerLease, lease) || !lease.BeginAttempted || coordinator == null ||
+                !ReferenceEquals(coordinator.Lease, lease) || coordinator.State != TypedCartHoldCoordinatorState.CommittedAwaitingHandling ||
+                !ReferenceEquals(coordinator.Outcome, outcome) || outcome?.Status != TypedCartHoldWriteStatus.Committed ||
+                outcome.ExpectedOwner == null || outcome.NextOwner == null ||
+                !TryGetRetainedCommandOwner(lease, out _, out var current) ||
+                !TypedCartHoldCoordinator.SameReceipt(outcome.ExpectedOwner, current) ||
+                !ContextMatches(lease.Slot, lease.Path, lease.Epoch) || profile == null)
+            { error = "Cart-hold publication requires the exact committed owner lease and receipt."; return false; }
+            if (matches == null || applyPreparedHold == null)
+            { error = "A live-state match and prepared cart-hold application are required."; return false; }
+
+            var next = outcome.NextOwner;
+            bool noOp = TypedCartHoldCoordinator.SameReceipt(current, next);
+            if (!noOp && (current.CommitId == long.MaxValue || current.LedgerRevision == long.MaxValue ||
+                next.Generation != current.Generation || next.CommitId != current.CommitId + 1 ||
+                next.LedgerRevision != current.LedgerRevision + 1 || next.ContentRevision != current.ContentRevision ||
+                !string.Equals(next.PhysicsIdentity, current.PhysicsIdentity, StringComparison.Ordinal)))
+            { error = "Cart-hold committed owner receipt has an unexpected version step."; return false; }
+
+            SelectedOwnerProof nextProof;
+            ReservedBuildOwnerBinding nextReservedOwner;
+            try
+            {
+                nextProof = new SelectedOwnerProof
+                {
+                    Profile = profile, Slot = lease.Slot, Path = CanonicalOwnerPath(lease.Path), Epoch = lease.Epoch,
+                    ProfileRevision = next.LedgerRevision, StorageCommit = next.CommitId, Receipt = next
+                };
+                nextReservedOwner = PrepareTypedReservedBuildOwner(profile, next.CommitId);
+            }
+            catch (Exception ex) { error = "Cart-hold owner proof could not be prepared: " + ex.Message; return false; }
+
+            try
+            {
+                handlingOwnerResult = true;
+                if (!matches())
+                { error = "The live cart or selected owner changed; the committed hold remains retained for recovery."; return false; }
+                if (noOp)
+                {
+                    var unchangedProof = selectedOwnerProof;
+                    selectedOwnerProof = null;
+                    applyPreparedHold();
+                    if (!lease.Operation.Acknowledge(true, out error)) return false;
+                    typedOwnerLease = null;
+                    selectedOwnerProof = unchangedProof;
+                    return true;
+                }
+                selectedOwnerProof = null;
+                applyPreparedHold();
+                profile.storageCommit = next.CommitId;
+                profile.revision = next.LedgerRevision;
+                if (!lease.Operation.Acknowledge(true, out error)) return false;
+                selectedOwnerProof = nextProof;
+                reservedBuildOwner = nextReservedOwner;
+                typedOwnerLease = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "The committed cart hold remains retained; prepared publication failed: " + ex.Message;
+                return false;
+            }
+            finally { handlingOwnerResult = false; }
+        }
+
         // Completes a controlled validated load while preserving its proof. The caller
         // verifies command-specific receipt facts before calling this acknowledgement gate.
         internal static bool TryCompleteControlledRecovery(TypedOwnerLease lease, PlayerProfile profile,

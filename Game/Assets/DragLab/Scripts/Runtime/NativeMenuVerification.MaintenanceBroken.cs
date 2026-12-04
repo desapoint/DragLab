@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
 using System.Linq;
+using System.IO;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.UIElements;
 using DragLab.Domain;
@@ -48,12 +50,24 @@ namespace DragLab.Runtime
             foreach (var stock in profile.inventory.market.parts) stock.units = 0;
             var brakeStock = profile.inventory.market.parts.Single(stock => stock.definitions.Contains(brake.definitionId));
             var pistonStock = profile.inventory.market.parts.Single(stock => stock.definitions.Contains(pistons.definitionId));
+            int brakeStockOrder = profile.inventory.market.parts.IndexOf(brakeStock);
+            int pistonStockOrder = profile.inventory.market.parts.IndexOf(pistonStock);
+            if (brakeStock.definitions.Count < 2)
+                throw new InvalidOperationException("S08a requires an equivalent authored brake product alias.");
+            brakeStock.definitions.Remove(brake.definitionId);
+            profile.inventory.market.index = null;
             brakeStock.units = 2;
             brakeStock.initialUnits = Math.Max(brakeStock.initialUnits, brakeStock.units);
             brakeStock.discovered = true;
             pistonStock.units = 1;
             pistonStock.initialUnits = Math.Max(pistonStock.initialUnits, pistonStock.units);
             pistonStock.discovered = true;
+            var retiredParts = new[] { profile.inventory.dealer.First(row => row.IsPart), profile.inventory.dealer.First(row => row.IsUnit) };
+            var retiredIds = retiredParts.Select(row => row.Id).ToArray();
+            var survivingDealerIds = profile.inventory.dealer.Select(row => row.Id).Except(retiredIds, StringComparer.Ordinal).ToArray();
+            CartReservations.Capture(profile, carId, retiredParts.Select(row => new PartCartLine
+            { action = CartAction.BuyUsed, definitionId = row.DefinitionId, assetId = row.Id }));
+            profile.inventory.cart.generation = profile.inventory.market.generation - 1;
             profile.revision++;
             Check(ProfileStore.TrySave(profile), "Actual selected-car broken components and partial supply are saved to the current schema-4 owner.");
 
@@ -64,9 +78,18 @@ namespace DragLab.Runtime
             Check(durableSetup.SelectedCar.instanceId == carId && savedBrake.condition.failed &&
                   savedBrake.condition.failureReason == brake.condition.failureReason && savedMember.health == .73f &&
                   savedMember.fault == ElementFault.Disabled && savedMember.severity == .4f &&
-                  durableSetup.inventory.market.parts.Single(stock => stock.definitions.Contains(brake.definitionId)).units == 2 &&
-                  durableSetup.inventory.market.parts.Single(stock => stock.definitions.Contains(pistons.definitionId)).units == 1,
-                "Strict schema-4 reopen preserves the exact failed brake, faulted member and 2-of-4/1-of-2 supply fixture.");
+                  durableSetup.inventory.market.parts[brakeStockOrder].units == 2 &&
+                  !durableSetup.inventory.market.parts[brakeStockOrder].definitions.Contains(brake.definitionId) &&
+                  durableSetup.inventory.market.parts[pistonStockOrder].units == 1,
+                "Strict schema-4 reopen preserves the failures and partial stock, including brakes stocked through an equivalent product alias.");
+            var oldHoldRows = CartRowsSnapshot.Capture(durableSetup.inventory.cart.lines);
+            Check(durableSetup.inventory.cart.generation < durableSetup.inventory.market.generation &&
+                  retiredIds.All(id => durableSetup.inventory.dealer.Any(row => row.Id == id)),
+                "Fixture has a durable old-generation cart with a dealer part and a loose unit.");
+            game.PrepareNativeCart();
+            game.ClearNativeCart();
+            Check(profile.inventory.cart == null && profile.inventory.dealer.Select(row => row.Id).SequenceEqual(survivingDealerIds),
+                "Ordinary cart clearing removes only the obsolete dealer rows from the live draft before the next save.");
 
             var candidateTargets = MaintenanceReplacements.Candidates(profile, carId, true);
             string memberKey = pistonId + "/" + memberId;
@@ -80,15 +103,20 @@ namespace DragLab.Runtime
             shell.InvalidateOwnedGrid();
             shell.Refresh();
             if (!shell.OwnedDetailsOpen) yield return Click(input, "ownedCar:" + carId);
+            IEnumerator DeselectUnrelatedTargets()
+            {
+                var scroll = shell.Root.Q<ScrollView>("modalContent");
+                foreach (var toggle in shell.Root.Query<Toggle>().ToList().Where(toggle => toggle.name.StartsWith("maintenanceTarget:") &&
+                             toggle.name != "maintenanceTarget:" + brakeId && toggle.name != "maintenanceTarget:" + memberKey).ToArray())
+                {
+                    scroll.ScrollTo(toggle);
+                    yield return new WaitForSecondsRealtime(.12f);
+                    yield return Click(input, toggle);
+                }
+            }
             yield return MaintenanceClick(input, "maintenanceReplaceBroken");
             var targetScroll = shell.Root.Q<ScrollView>("modalContent");
-            foreach (var toggle in shell.Root.Query<Toggle>().ToList().Where(toggle => toggle.name.StartsWith("maintenanceTarget:") &&
-                         toggle.name != "maintenanceTarget:" + brakeId && toggle.name != "maintenanceTarget:" + memberKey).ToArray())
-            {
-                targetScroll.ScrollTo(toggle);
-                yield return new WaitForSecondsRealtime(.12f);
-                yield return Click(input, toggle);
-            }
+            yield return DeselectUnrelatedTargets();
             Check(shell.Root.Q("tuneRange:maintenanceThreshold") == null &&
                   shell.Root.Q<Toggle>("maintenanceTarget:" + brakeId)?.value == true &&
                   shell.Root.Q<Toggle>("maintenanceTarget:" + memberKey)?.value == true &&
@@ -132,24 +160,149 @@ namespace DragLab.Runtime
             var reviewedRows = CartRowsSnapshot.Capture(preview.lines);
             bool MatchesReviewedHold(PlayerProfile owner)
                 => CartReservations.Active(owner) && owner.inventory.cart.carId == carId &&
-                   reviewedRows.RawEquals(CartRowsSnapshot.Capture(owner.inventory.cart.lines));
+                   reviewedRows.RawEquals(CartRowsSnapshot.Capture(owner.inventory.cart.lines)) &&
+                   owner.inventory.cart.supply.Count == 2 &&
+                   owner.inventory.cart.supply.Any(row => row.definitionId == brake.definitionId && row.units == 2 &&
+                       row.generation == owner.inventory.market.generation) &&
+                   owner.inventory.cart.supply.Any(row => row.definitionId == pistons.definitionId && row.units == 1 &&
+                       row.generation == owner.inventory.market.generation);
 
-            yield return Click(input, "dialogConfirm");
-            float stageUntil = Time.realtimeSinceStartup + 15f;
-            while (!MatchesReviewedHold(game.Profile) && Time.realtimeSinceStartup < stageUntil)
-                yield return new WaitForSecondsRealtime(.1f);
-            Check(MatchesReviewedHold(game.Profile) && game.CartCount > 0 &&
-                  reviewedRows.RawEquals(CartRowsSnapshot.Capture(game.CartLines)),
-                "Add to cart publishes the exact reviewed replacement basket.");
-            SqliteStateLoadResult staged = null;
-            while (Time.realtimeSinceStartup < stageUntil)
+            string[] ReadMaintenanceHoldHeaderClock()
             {
-                var latest = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
-                if (latest.Commit == commitBeforeStage + 1 && MatchesReviewedHold(latest.LoadedProfile))
-                { staged = latest; break; }
-                yield return new WaitForSecondsRealtime(.1f);
+                using (var db = new SqliteNative(ProfileStore.FilePath, true, create: false))
+                {
+                    var rows = db.Query("SELECT cash,last_economy_utc_ticks,revision,(SELECT value FROM state_meta WHERE name='commit_id')," +
+                        "(SELECT COUNT(*) FROM parts_cart_hold WHERE singleton=1),(SELECT COUNT(*) FROM parts_cart_lines) " +
+                        "FROM profile_economy WHERE singleton=1");
+                    if (rows.Count != 1) throw new InvalidOperationException("S08a read-only cart-hold probe could not read the selected owner.");
+                    return rows[0];
+                }
             }
-            if (staged == null) staged = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+
+            int liveCashBeforeHold = profile.cash;
+            long liveClockBeforeHold = profile.lastEconomyUtcTicks;
+            var noHoldRows = CartRowsSnapshot.Capture(game.CartLines);
+            bool ExactUnchangedOwner(PlayerProfile owner, bool durable = false)
+            {
+                var savedBrakeNow = owner.parts.Single(part => part.instanceId == brakeId);
+                var savedPistonsNow = owner.parts.Single(part => part.instanceId == pistonId);
+                var savedMemberNow = savedPistonsNow.condition.elements.Single(member => member.id == memberId);
+                var savedAdjacentNow = savedPistonsNow.condition.elements.Single(member => member.id == adjacentId);
+                bool preservedCart = durable
+                    ? CartReservations.Active(owner) && oldHoldRows.MatchesRows(owner.inventory.cart.lines) &&
+                        retiredIds.All(id => owner.inventory.dealer.Any(row => row.Id == id))
+                    : owner.inventory.cart == null && owner.inventory.dealer.Select(row => row.Id).SequenceEqual(survivingDealerIds);
+                return owner.cash == liveCashBeforeHold && owner.lastEconomyUtcTicks == liveClockBeforeHold && preservedCart &&
+                       savedBrakeNow.condition.failed && savedBrakeNow.condition.failureReason == brake.condition.failureReason &&
+                       savedBrakeNow.location == PartLocation.Vehicle &&
+                       savedMemberNow.health == .73f && savedMemberNow.fault == ElementFault.Disabled && savedMemberNow.severity == .4f &&
+                       savedAdjacentNow.health == adjacentHealth && savedAdjacentNow.fault == adjacentFault && savedAdjacentNow.severity == adjacentSeverity;
+            }
+            var oldFailure = SqliteStateStore.FailureInjection;
+            int beforeHoldFaults = 0, afterHoldFaults = 0;
+            var beforeHoldEntered = new ManualResetEventSlim(false);
+            var releaseBeforeHold = new ManualResetEventSlim(false);
+            SqliteStateLoadResult staged = null;
+            try
+            {
+                SqliteStateStore.FailureInjection = stage =>
+                {
+                    if (stage == "cart-hold:before-commit" && Interlocked.Increment(ref beforeHoldFaults) == 1)
+                    {
+                        beforeHoldEntered.Set();
+                        if (!releaseBeforeHold.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("S08a held cart-reservation pre-commit gate expired.");
+                        throw new IOException("S08a injected definite pre-commit cart-reservation failure.");
+                    }
+                };
+                yield return Click(input, "dialogConfirm");
+                float holdUntil = Time.realtimeSinceStartup + 10f;
+                while (!beforeHoldEntered.IsSet && Time.realtimeSinceStartup < holdUntil)
+                    yield return new WaitForSecondsRealtime(.1f);
+                Check(beforeHoldEntered.IsSet && game.MaintenanceReservationState.ToString() == "Pending" &&
+                      game.MaintenanceReservationBlocksMutation &&
+                      shell.ModalOpen && shell.Root.Q<Button>("dialogConfirm").enabledInHierarchy == false &&
+                      shell.Root.Q<Button>("dialogCancel").enabledInHierarchy == false &&
+                      shell.Root.Q<Button>("modalClose").enabledInHierarchy == false &&
+                      (game.MaintenanceReservationStatus == null || !game.MaintenanceReservationStatus.Contains("success", StringComparison.OrdinalIgnoreCase)),
+                    "Held real cart-reservation write remains pending with modal actions blocked and no false success shown.");
+                game.ClearNativeCart();
+                input.Key(0x1B, true); yield return null; input.Key(0x1B, false);
+                yield return new WaitForSecondsRealtime(.15f);
+                var durableWhileHeld = ReadMaintenanceHoldHeaderClock();
+                for (int frame = 0; frame < 4; frame++) yield return null;
+                Check(game.MaintenanceReservationState.ToString() == "Pending" && ExactUnchangedOwner(game.Profile) &&
+                      noHoldRows.RawEquals(CartRowsSnapshot.Capture(game.CartLines)) &&
+                      durableWhileHeld[0] == liveCashBeforeHold.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
+                      durableWhileHeld[1] == liveClockBeforeHold.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
+                      durableWhileHeld[3] == commitBeforeStage.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
+                      durableWhileHeld[4] == "1" && durableWhileHeld[5] == "2" && shell.ModalOpen,
+                    "Escape and programmatic cart clear stay fenced while several rendered frames preserve live owner and read-only durable clock/hold state.");
+                releaseBeforeHold.Set();
+                holdUntil = Time.realtimeSinceStartup + 15f;
+                while (game.MaintenanceReservationState.ToString() != "Failed" && Time.realtimeSinceStartup < holdUntil)
+                    yield return new WaitForSecondsRealtime(.1f);
+                SqliteStateStore.FailureInjection = oldFailure;
+                var failedHold = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+                Check(beforeHoldFaults == 1 && game.MaintenanceReservationState.ToString() == "Failed" &&
+                      ExactUnchangedOwner(game.Profile) && noHoldRows.RawEquals(CartRowsSnapshot.Capture(game.CartLines)) &&
+                      ExactUnchangedOwner(failedHold.LoadedProfile, durable:true) &&
+                      failedHold.Commit == commitBeforeStage,
+                    "Injected pre-commit failure rolls back without changing either hold owner, cash, faulted parts, clock or commit.");
+
+                SqliteStateStore.FailureInjection = stage =>
+                {
+                    if (stage == "cart-hold:after-commit" && Interlocked.Increment(ref afterHoldFaults) == 1)
+                        throw new IOException("S08a injected lost post-commit cart-reservation acknowledgement.");
+                };
+                yield return Click(input, "dialogConfirm");
+                holdUntil = Time.realtimeSinceStartup + 15f;
+                while (game.MaintenanceReservationState.ToString() != "CheckSave" && Time.realtimeSinceStartup < holdUntil)
+                    yield return new WaitForSecondsRealtime(.1f);
+                var committedHold = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+                Check(afterHoldFaults == 1 && game.MaintenanceReservationState.ToString() == "CheckSave" &&
+                      game.Profile == profile && game.Profile.parts.Single(part => part.instanceId == brakeId) == brake &&
+                      game.Profile.parts.Single(part => part.instanceId == pistonId) == pistons &&
+                      ExactUnchangedOwner(game.Profile) && committedHold.Commit == commitBeforeStage + 1 &&
+                      MatchesReviewedHold(committedHold.LoadedProfile) && committedHold.LoadedProfile.cash == liveCashBeforeHold &&
+                      committedHold.LoadedProfile.lastEconomyUtcTicks == liveClockBeforeHold,
+                    "Lost post-commit acknowledgement enters CheckSave with one exact durable hold and no speculative live publication.");
+                int checkFaults = 0;
+                SqliteStateStore.FailureInjection = stage =>
+                {
+                    if (stage == "cart-hold:reconcile" && Interlocked.Increment(ref checkFaults) == 1)
+                        throw new IOException("S08a injected temporary failure while checking the save.");
+                };
+                yield return Click(input, "maintenanceCheckSave");
+                holdUntil = Time.realtimeSinceStartup + 15f;
+                while ((checkFaults == 0 || game.MaintenanceReservationState != NativeMaintenanceReservationState.CheckSave) &&
+                       Time.realtimeSinceStartup < holdUntil) yield return null;
+                Check(checkFaults == 1 && game.MaintenanceReservationState == NativeMaintenanceReservationState.CheckSave &&
+                      ExactUnchangedOwner(game.Profile) && shell.Root.Q<Button>("maintenanceCheckSave").enabledInHierarchy,
+                    "An interrupted save check retains the committed hold proof for a second check.");
+                SqliteStateStore.FailureInjection = oldFailure;
+                yield return Click(input, "maintenanceCheckSave");
+                holdUntil = Time.realtimeSinceStartup + 15f;
+                while (game.MaintenanceReservationState.ToString() != "Succeeded" && Time.realtimeSinceStartup < holdUntil)
+                    yield return new WaitForSecondsRealtime(.1f);
+                staged = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+                Check(game.MaintenanceReservationState.ToString() == "Succeeded" && game.Profile == profile &&
+                      game.Profile.SelectedCar == car &&
+                      game.Profile.parts.Single(part => part.instanceId == brakeId) == brake &&
+                      game.Profile.parts.Single(part => part.instanceId == pistonId) == pistons &&
+                      pistons.condition.elements.Single(member => member.id == memberId) == faultyMember &&
+                      MatchesReviewedHold(game.Profile) && staged.Commit == commitBeforeStage + 1 && MatchesReviewedHold(staged.LoadedProfile),
+                    "Check save publishes the retained owner and exact held rows once while preserving profile and component references.");
+            }
+            finally
+            {
+                SqliteStateStore.FailureInjection = oldFailure;
+                releaseBeforeHold.Set();
+                if (!game.MaintenanceReservationBlocksMutation)
+                {
+                    beforeHoldEntered.Dispose();
+                    releaseBeforeHold.Dispose();
+                }
+            }
             var stagedOwner = staged.LoadedProfile;
             var stagedBrake = stagedOwner.parts.Single(part => part.instanceId == brakeId);
             var stagedMember = stagedOwner.parts.Single(part => part.instanceId == pistonId).condition.elements.Single(member => member.id == memberId);
@@ -158,6 +311,23 @@ namespace DragLab.Runtime
                   MatchesReviewedHold(stagedOwner) &&
                   stagedOwner.parts.Single(part => part.instanceId == brakeId).location == PartLocation.Vehicle,
                 "Selected-save stage reopens once while retaining cash, installed references and exact faulty original components.");
+            Check(stagedOwner.inventory.dealer.Select(row => row.Id).SequenceEqual(survivingDealerIds) &&
+                  stagedOwner.inventory.market.parts[brakeStockOrder].units == 2 &&
+                  stagedOwner.inventory.market.parts[pistonStockOrder].units == 1,
+                "Staging closes both obsolete durable dealer records and leaves unrelated listings and physical shelf quantities intact.");
+
+            int expiresRun = stagedOwner.inventory.cart.expiresRun;
+            yield return MaintenanceClick(input, "maintenanceReplaceBroken");
+            yield return DeselectUnrelatedTargets();
+            yield return Click(input, "dialogConfirm");
+            float repeatUntil = Time.realtimeSinceStartup + 15f;
+            while (game.MaintenanceReservationState != NativeMaintenanceReservationState.Succeeded &&
+                   Time.realtimeSinceStartup < repeatUntil) yield return null;
+            var repeated = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+            Check(game.MaintenanceReservationState == NativeMaintenanceReservationState.Succeeded && !shell.ModalOpen &&
+                  game.Profile == profile && repeated.Commit == staged.Commit && repeated.LoadedProfile.revision == stagedOwner.revision &&
+                  MatchesReviewedHold(repeated.LoadedProfile) && repeated.LoadedProfile.inventory.cart.expiresRun == expiresRun,
+                "Adding the identical selection again keeps the exact hold, expiry and owner clocks without a second commit.");
 
             yield return MaintenanceClick(input, "maintenanceCart");
             yield return new WaitForSecondsRealtime(.3f);
@@ -206,7 +376,8 @@ namespace DragLab.Runtime
                   removedMember.health == .73f && removedMember.fault == ElementFault.Disabled && removedMember.severity == .4f &&
                   final.parts.Single(part => part.instanceId == pistonId).condition.elements.Any(member => member.id == adjacentId &&
                       member.health == adjacentHealth && member.fault == adjacentFault && member.severity == adjacentSeverity) &&
-                  final.inventory.cart == null && MechanicsOwnership.Validate(final, final.catalog) == null,
+                  final.inventory.cart == null && final.inventory.market.parts[brakeStockOrder].units == 0 &&
+                  final.inventory.market.parts[pistonStockOrder].units == 0 && MechanicsOwnership.Validate(final, final.catalog) == null,
                 "Strict schema-4 reopen installs replacement hardware and retains both removed originals with exact fault and condition.");
         }
 #endif

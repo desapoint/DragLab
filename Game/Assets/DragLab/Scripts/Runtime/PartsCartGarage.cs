@@ -428,7 +428,8 @@ namespace DragLab.Runtime
         }
         internal void StageInventory(PartCartLine line){if(BlockForPendingSave())return;EnsureCartOwner();if(cart.Count>=100&&!cart.Any(l=>l.assetId==line.assetId)){notice="Cart holds at most 100 lines.";return;}cart.RemoveAll(l=>!string.IsNullOrEmpty(line.assetId)&&l.assetId==line.assetId);cart.Add(line);CartChanged();}
         void PersistNativeCartReservation(){if(PendingSaveBlocksMutation)return;if(cartOwner!=null)CartReservations.Capture(profile,cartOwner,cart);}
-        void CartChanged(){if(profile.inventory.cart!=null&&cartOwner!=null)PersistNativeCartReservation();previewCart=true;previewDefinitionId=previewInstanceId=null;previewRemoval=null;statsKey=null;cartPriceKey=null;}
+        void CartChanged(){if(profile.inventory.cart!=null&&cartOwner!=null)PersistNativeCartReservation();InvalidateCartPreview();}
+        void InvalidateCartPreview(){previewCart=true;previewDefinitionId=previewInstanceId=null;previewRemoval=null;statsKey=null;cartPriceKey=null;}
         bool IsUnit(PartCartLine line)=>line.action==CartAction.NewUnits||line.action==CartAction.BuyUsed&&profile.inventory.dealer.Any(s=>s.Id==line.assetId&&s.IsUnit);
         void SetCartInstallation(PartCartLine line,bool value)
         {

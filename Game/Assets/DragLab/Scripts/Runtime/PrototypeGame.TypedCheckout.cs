@@ -26,12 +26,15 @@ namespace DragLab.Runtime
         internal string NativeCheckoutStatus => nativeCheckoutStatus;
         internal bool NativeCheckoutBlocksMutation => nativeCheckoutState == NativeCartCheckoutState.Pending ||
             nativeCheckoutState == NativeCartCheckoutState.CheckSave || nativeCheckoutState == NativeCartCheckoutState.Recover;
-        internal bool PendingSaveBlocksMutation => NativeCheckoutBlocksMutation || ManualRefillBlocksMutation;
+        internal bool NativeCommerceSaveBlocksMutation => NativeCheckoutBlocksMutation || MaintenanceReservationBlocksMutation;
+        internal bool PendingSaveBlocksMutation => NativeCommerceSaveBlocksMutation || ManualRefillBlocksMutation;
+        string PendingSaveStatus => NativeCheckoutBlocksMutation ? NativeCheckoutStatus :
+            MaintenanceReservationBlocksMutation ? MaintenanceReservationStatus : ManualRefillStatus;
 
         internal bool BlockForPendingSave()
         {
             if (!PendingSaveBlocksMutation) return false;
-            notice = NativeCheckoutBlocksMutation ? NativeCheckoutStatus : ManualRefillStatus;
+            notice = PendingSaveStatus;
             return true;
         }
 
@@ -87,7 +90,7 @@ namespace DragLab.Runtime
             if (!UsesTypedNativeCheckout || profile == null || resetRequired || Build == null ||
                 cartOwner != Build.instanceId || cart.Count == 0 || screen != "Parts")
                 return "Open the selected car’s cart before checkout.";
-            if (PendingSaveBlocksMutation) return NativeCheckoutBlocksMutation ? NativeCheckoutStatus : ManualRefillStatus;
+            if (PendingSaveBlocksMutation) return PendingSaveStatus;
             if (PreferenceWriteLease.IsHeld) return PreferenceWriteLease.BusyMessage;
             if (pendingAction != null || ResultSettlementPending || race != null && !liveRunClosed)
                 return "Finish saving the current action before checkout.";
