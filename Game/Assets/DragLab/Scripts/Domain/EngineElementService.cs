@@ -28,7 +28,7 @@ namespace DragLab.Domain.Mechanics
         {
             var car=p.cars.Find(c=>c.instanceId==carId);var item=Installed(p,car,partId);if(p.catalog.Find(item.definitionId).category==PartCategory.Tires)throw new InvalidOperationException("Use per-corner tire replacement instead of generic engine-element service.");if(p.catalog.Find(item.definitionId).category==PartCategory.Wheels){int corner=Array.FindIndex(item.condition.elements,e=>e.id==elementId);if(corner<0)throw new InvalidOperationException("Wheel position changed.");var unit=spareId==null?InventoryUnits.Buy(p,carId,WheelFitments.DefinitionId(item,corner),"wheel"):p.looseEngineElements.Find(u=>u.element.id==spareId);if(unit==null||p.catalog.Find(unit.definitionId)?.category!=PartCategory.Wheels)throw new InvalidOperationException("Choose an owned compatible wheel.");InventoryUnits.Install(p,carId,unit.element.id,"wheel:"+corner);return;}ReplacePack(p,item,elementId,spareId);
         }
-        internal static void Replace(ICartApplyState state,string carId,PartInstance sourcePart,string elementId,LooseEngineElement sourceUnit,CartApplyIdentityRef unitIdentity,int rowIndex,int quantityOrdinal,PartMoveMemberPolicy memberPolicy,bool useProjectedPosition=false)
+        internal static void Replace(ICartApplyState state,string carId,PartInstance sourcePart,string elementId,LooseEngineElement sourceUnit,CartApplyIdentityRef unitIdentity,int rowIndex,int quantityOrdinal,PartMoveMemberPolicy memberPolicy,bool useProjectedPosition=false,bool preserveFailedPackHistory=false)
         {
             var car=state.FindCarState(carId);
             EngineRebuilds.RequireAvailable(car!=null,car?.GarageJobId,car!=null&&car.RebuildActive);
@@ -36,7 +36,7 @@ namespace DragLab.Domain.Mechanics
             var part=sourcePart==null?null:state.FindPart(partIdentity);
             if(part==null||!car.Bindings.Any(s=>s.partInstanceId==part.instanceId)||part.condition.elements==null||part.condition.elements.Length==0)
                 throw new InvalidOperationException("Individual part is no longer installed.");
-            if(part.condition.failed)
+            if(part.condition.failed&&!preserveFailedPackHistory)
             {
                 part=state.EditPart(part);
                 foreach(var e in part.condition.elements)e.health=0;
@@ -48,10 +48,6 @@ namespace DragLab.Domain.Mechanics
                 if(corner<0)throw new InvalidOperationException("Wheel position changed.");
                 throw new InvalidOperationException("Choose an owned compatible wheel.");
             }
-            var requestedElement=useProjectedPosition?state.IdentityFromOwnedField(elementId):CartApplyIdentityRef.Existing(elementId);
-            var old=part.condition.elements.FirstOrDefault(e=>(useProjectedPosition||state.IsCandidateCreated(part)?state.IdentityFromOwnedField(e.id):CartApplyIdentityRef.Existing(e.id))==requestedElement);
-            if(old==null)throw new InvalidOperationException("Individual component changed; refresh the quote.");
-            var definition=state.Catalog.FindDefinition(part.definitionId);
             LooseEngineElement unit=sourceUnit;
             if(memberPolicy==PartMoveMemberPolicy.LegacyEnsure)
             {
@@ -60,14 +56,55 @@ namespace DragLab.Domain.Mechanics
                 foreach(var candidate in state.UnitsInOrder)if(candidate.element.id==externalId){unit=candidate;break;}
             }
             unit=unit??state.FindUnit(unitIdentity);
+            ReplaceMember(state,part,elementId,unit,unitIdentity,useProjectedPosition,preserveFailedPackHistory);
+        }
+        internal static void ReplaceStoredMember(ICartApplyState state,EngineAssemblyInstance engine,PartInstance sourcePart,
+            string elementId,LooseEngineElement sourceUnit,CartApplyIdentityRef unitIdentity)
+        {
+            if(state==null||engine==null||sourcePart==null)throw new ArgumentNullException();
+            if(!string.IsNullOrEmpty(engine.parentVehicleId))throw new InvalidOperationException("Detach the engine before editing its stored assembly.");
+            var binding=engine.slots?.FirstOrDefault(row=>row!=null&&row.partInstanceId==sourcePart.instanceId);
+            if(binding==null||sourcePart.location!=PartLocation.Assembly||sourcePart.ownerId!=engine.instanceId||sourcePart.slot!=binding.slot)
+                throw new InvalidOperationException("Stored component placement is inconsistent.");
+            if(sourcePart.condition?.elements==null||sourcePart.condition.elements.Length==0)
+                throw new InvalidOperationException("Stored component changed; refresh the quote.");
+            var part=state.FindPart(CartApplyIdentityRef.Existing(sourcePart.instanceId))
+                ??throw new InvalidOperationException("Stored component changed; refresh the quote.");
+            var unit=sourceUnit??state.FindUnit(unitIdentity);
+            ReplaceMember(state,part,elementId,unit,unitIdentity,false,true);
+        }
+
+        // Shared no-cost member exchange used by owned and detached assemblies.
+        // Callers prepare against CartApplyWorkingSet so failure leaves live data untouched.
+        internal static void ReplaceMember(ICartApplyState state,PartInstance sourcePart,string elementId,
+            LooseEngineElement sourceUnit,CartApplyIdentityRef unitIdentity,bool useProjectedPosition,bool preserveFailedPackHistory=false)
+        {
+            if(sourcePart==null||sourcePart.condition?.elements==null||sourcePart.condition.elements.Length==0)
+                throw new InvalidOperationException("Individual part is no longer installed.");
+            bool aggregateFailed=sourcePart.condition.failed;
+            bool everyOriginalMemberFailed=sourcePart.condition.elements.All(element=>element!=null&&element.Failed);
+            float aggregateHealth=sourcePart.condition.health;
+            string aggregateFailureReason=sourcePart.condition.failureReason;
+            var part=state.EditPart(sourcePart);
+            if(part.condition.failed&&!preserveFailedPackHistory)foreach(var element in part.condition.elements)element.health=0;
+            var requested=useProjectedPosition?state.IdentityFromOwnedField(elementId):CartApplyIdentityRef.Existing(elementId);
+            var old=part.condition.elements.FirstOrDefault(element=>
+                (useProjectedPosition||state.IsCandidateCreated(part)?state.IdentityFromOwnedField(element.id):CartApplyIdentityRef.Existing(element.id))==requested);
+            if(old==null)throw new InvalidOperationException("Individual component changed; refresh the quote.");
+            var unit=sourceUnit??state.FindUnit(unitIdentity);
+            var definition=state.Catalog.FindDefinition(part.definitionId);
             var spareDefinition=unit==null?null:state.Catalog.FindDefinition(unit.definitionId);
             var replacement=MatchedMemberReplacement(definition,spareDefinition,old,unit);
             state.RemoveUnit(unit);
             int index=Array.IndexOf(part.condition.elements,old);
             state.AppendUnit(new LooseEngineElement{definitionId=part.definitionId,unitPrice=Price(definition,part.condition),element=old.Copy()});
-            CartApplyWorkingSet.RecordPayableDisplacement(state, old.id);
-            part=state.EditPart(part);
-            part.condition.elements[index]=replacement;RefreshAggregate(part.condition);part.condition.serviceCount++;part.condition.lastService="Individual "+old.role+" replaced / cylinder "+(old.cylinder+1);
+            CartApplyWorkingSet.RecordPayableDisplacement(state,old.id);
+            part=state.EditPart(part);part.condition.elements[index]=replacement;RefreshAggregate(part.condition);
+            if(preserveFailedPackHistory&&aggregateFailed&&!everyOriginalMemberFailed)
+            {
+                part.condition.health=aggregateHealth;part.condition.failed=true;part.condition.failureReason=aggregateFailureReason;
+            }
+            part.condition.serviceCount++;part.condition.lastService="Individual "+old.role+" replaced / cylinder "+(old.cylinder+1);
         }
         public static void ReplaceStored(PlayerProfile p,string engineId,string partId,string elementId,string spareId=null)
         {

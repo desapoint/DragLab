@@ -12,7 +12,9 @@ namespace DragLab.Runtime
     public sealed partial class PrototypeGame
     {
         TypedInventoryMoveOperation inventoryMoveOperation;
-        InventoryMovePublication inventoryMovePublication;
+        InventoryPublication inventoryMovePublication;
+        CartRowsSnapshot inventoryMoveCart;
+        string inventoryMoveCartOwner;
         TypedSaveSlotBinding inventoryMoveReloadBinding;
         long inventoryMoveReloadEpoch;
         internal NativeInventoryMoveState NativeInventoryMoveState { get; private set; }
@@ -23,14 +25,7 @@ namespace DragLab.Runtime
 
         internal bool BeginNativeInventoryMove(StoredEnginePartMove move, PlayerProfile reviewed, long revision)
         {
-            if (BlockForPendingSave()) return false;
-            if (!ReferenceEquals(profile, reviewed) || profile.revision != revision || screen != "Parts" ||
-                cart.Count != 0 || pendingAction != null || PreferenceWriteLease.IsHeld ||
-                ResultSettlementPending || race != null && !liveRunClosed)
-            {
-                notice = "The workshop or cart changed. Review the move again.";
-                return false;
-            }
+            if (!CanBeginInventoryMove(reviewed, revision, requireEmptyCart: true)) return false;
 
             inventoryMoveOperation ??= new TypedInventoryMoveOperation();
             bool began = inventoryMoveOperation.TryBegin(profile, (binding, receipt) =>
@@ -43,13 +38,57 @@ namespace DragLab.Runtime
                 inventoryMovePublication = publication;
                 return command;
             }, out var error);
+            return FinishInventoryMoveSubmission(began, error, "Saving part move…");
+        }
+
+        internal bool BeginNativeMemberInstallation(IndividualMemberInstallation move, PlayerProfile reviewed, long revision)
+        {
+            if (move.Purchase?.IsPreview == true)
+            {
+                notice = "Confirm the replacement to prepare its purchase.";
+                return false;
+            }
+            if (!CanBeginInventoryMove(reviewed, revision, requireEmptyCart: move.Engine != null)) return false;
+            inventoryMoveOperation ??= new TypedInventoryMoveOperation();
+            bool began = inventoryMoveOperation.TryBeginMemberInstallation(profile, (binding, receipt) =>
+            {
+                var publication = new MemberInstallationPublication(profile, move, Build?.instanceId);
+                if (!publication.MatchesLive(profile)) throw new InvalidOperationException("The reviewed component or inventory changed.");
+                var savedCart = profile.inventory.cart;
+                if (publication.ConflictsWithCart(profile, cart, cartOwner) ||
+                    CartReservations.Active(profile) && publication.ConflictsWithCart(profile, savedCart.lines, savedCart.carId))
+                    throw new InvalidOperationException("The cart already uses one of these components or positions.");
+                var command = new TypedMemberInstallationWrite(binding, receipt, publication.CarId,
+                    publication.Placement, publication.Binding, publication.Rows, Guid.NewGuid().ToString("N"),
+                    RuntimeEntropy.UtcNow.Ticks, publication.Purchase);
+                inventoryMovePublication = publication;
+                return command;
+            }, out var error);
+            return FinishInventoryMoveSubmission(began, error, "Saving component installation…");
+        }
+
+        bool CanBeginInventoryMove(PlayerProfile reviewed, long revision, bool requireEmptyCart)
+        {
+            if (BlockForPendingSave()) return false;
+            if (ReferenceEquals(profile, reviewed) && profile.revision == revision && screen == "Parts" &&
+                (!requireEmptyCart || cart.Count == 0) && pendingAction == null && !PreferenceWriteLease.IsHeld &&
+                !ResultSettlementPending && (race == null || liveRunClosed))
+                return true;
+            notice = "The workshop or cart changed. Review the move again.";
+            return false;
+        }
+
+        bool FinishInventoryMoveSubmission(bool began, string error, string pendingMessage)
+        {
             if (!began && inventoryMoveOperation.Lease == null)
             {
                 inventoryMovePublication = null;
                 notice = error;
                 return false;
             }
-            SetInventoryMoveState(NativeInventoryMoveState.Pending, "Saving part move…");
+            inventoryMoveCart = CartRowsSnapshot.Capture(cart);
+            inventoryMoveCartOwner = cartOwner;
+            SetInventoryMoveState(NativeInventoryMoveState.Pending, pendingMessage);
             return true;
         }
 
@@ -64,7 +103,8 @@ namespace DragLab.Runtime
                 {
                     case TypedInventoryMoveStatus.Committed:
                         if (ProfileStore.TryPublishInventoryMove(inventoryMoveOperation,
-                            () => screen == "Parts" && cart.Count == 0 && Build?.instanceId == inventoryMovePublication.CarId &&
+                            () => screen == "Parts" && cartOwner == inventoryMoveCartOwner && inventoryMoveCart.MatchesRows(cart) &&
+                                Build?.instanceId == inventoryMovePublication.CarId &&
                                 inventoryMovePublication.MatchesLive(profile),
                             inventoryMovePublication.Apply, out var publishError))
                             CompleteInventoryMove("Part move saved.");
@@ -83,6 +123,8 @@ namespace DragLab.Runtime
                             break;
                         }
                         inventoryMovePublication = null;
+                        inventoryMoveCart = null;
+                        inventoryMoveCartOwner = null;
                         if (outcome.Status == TypedInventoryMoveStatus.Stale)
                         {
                             inventoryMoveReloadBinding = new TypedSaveSlotBinding(lease.Path, lease.Slot, outcome.ExpectedOwner.Generation);
@@ -141,7 +183,9 @@ namespace DragLab.Runtime
                 NativeInventoryMoveStatus = error;
                 return;
             }
-            UseRecoveredInventoryMoveOwner(recovered);
+            bool retainDraft = receipt.CommitId == committed.CommitId && inventoryMoveCartOwner == cartOwner &&
+                inventoryMoveCart.MatchesRows(cart) && recovered.SelectedCar?.instanceId == inventoryMovePublication.CarId;
+            UseRecoveredInventoryMoveOwner(recovered, retainDraft);
             CompleteInventoryMove("Part move recovered.");
         }
 
@@ -170,10 +214,11 @@ namespace DragLab.Runtime
             CompleteInventoryMove("Garage reloaded. Review the move again.");
         }
 
-        void UseRecoveredInventoryMoveOwner(PlayerProfile recovered)
+        void UseRecoveredInventoryMoveOwner(PlayerProfile recovered, bool retainDraft = false)
         {
             profile = recovered;
             settings = recovered.driving;
+            if (retainDraft) return;
             cartOwner = null;
             cart.Clear();
             PrepareNativeCart();
@@ -182,6 +227,8 @@ namespace DragLab.Runtime
         void CompleteInventoryMove(string message)
         {
             inventoryMovePublication = null;
+            inventoryMoveCart = null;
+            inventoryMoveCartOwner = null;
             inventoryMoveReloadBinding = null;
             InvalidateCheckoutViews();
             SetInventoryMoveState(NativeInventoryMoveState.Succeeded, message);
@@ -193,17 +240,27 @@ namespace DragLab.Runtime
             notice = NativeInventoryMoveStatus = status;
         }
 
-        sealed class InventoryMovePublication
+        abstract class InventoryPublication
+        {
+            internal string CarId { get; }
+            protected InventoryPublication(string carId) => CarId = carId;
+            internal abstract bool MatchesLive(PlayerProfile owner);
+            internal abstract bool MatchesRecovered(PlayerProfile owner);
+            internal abstract void Apply();
+
+            protected static bool Same(TypedStateRecord expected, TypedStateRecord actual) => ReferenceEquals(expected, actual) ||
+                expected != null && actual != null && expected.CanonicalBytes().AsSpan().SequenceEqual(actual.CanonicalBytes());
+        }
+
+        sealed class InventoryMovePublication : InventoryPublication
         {
             readonly StoredEnginePartMove move;
-            internal readonly string CarId;
             internal readonly TypedStateRecord Placement;
             internal readonly CheckoutRowDelta[] Rows;
 
-            internal InventoryMovePublication(StoredEnginePartMove move, string carId)
+            internal InventoryMovePublication(StoredEnginePartMove move, string carId) : base(carId)
             {
                 this.move = move;
-                CarId = carId;
                 Placement = TypedOwnerPlacementRecords.CaptureEnginePlacement(move.Engine);
                 var rows = new List<CheckoutRowDelta>();
                 foreach (var part in move.Parts)
@@ -225,12 +282,12 @@ namespace DragLab.Runtime
                 Rows = rows.ToArray();
             }
 
-            internal bool MatchesLive(PlayerProfile owner)
+            internal override bool MatchesLive(PlayerProfile owner)
                 => move.MatchesTopology(owner) && Matches(owner, after: false);
 
-            internal bool MatchesRecovered(PlayerProfile owner) => Matches(owner, after: true);
+            internal override bool MatchesRecovered(PlayerProfile owner) => Matches(owner, after: true);
 
-            internal void Apply() => move.Apply();
+            internal override void Apply() => move.Apply();
 
             bool Matches(PlayerProfile owner, bool after)
             {
@@ -267,9 +324,6 @@ namespace DragLab.Runtime
             }
 
             static void Keep(List<CheckoutRowDelta> rows, TypedStateRecord record) => rows.Add(new CheckoutRowDelta(record, record));
-
-            static bool Same(TypedStateRecord expected, TypedStateRecord actual) => ReferenceEquals(expected, actual) ||
-                expected != null && actual != null && expected.CanonicalBytes().AsSpan().SequenceEqual(actual.CanonicalBytes());
 
             static TypedStateRecord Component(PartInstance part) =>
                 new TypedStateRecord("components", part.instanceId, new[]

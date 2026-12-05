@@ -230,8 +230,18 @@ namespace DragLab.Domain.Mechanics
             get { Check();if(catalogRead==null){if(ownsCatalogRead){catalogSource=SourceProfile.catalog;catalogRead=new ScopedCartCatalogRead(catalogSource);}else catalogRead=borrowedCatalog;market=checkoutAliases==null?ScopedMarketReadSet.OpenBorrowed(SourceProfile,catalogRead):ScopedMarketReadSet.OpenBorrowedForCheckout(SourceProfile,catalogRead,checkoutAliases);if(usingCartReservationOverride.HasValue)market.SetUsingCartReservation(usingCartReservationOverride.Value);supply=new ScopedCartApplySupply(market);allocator=new CandidateIdentityAllocator(this);}return catalogRead; }
         }
         public ICartApplySupply Supply { get { _=Catalog;return supply; } }
-        internal bool TryReadPaymentStockSource(string definitionId, out (int Ordinal, int Units, int DeliveryPercent) source)
-            => market.TryReadStockSource(Catalog.FindDefinition(definitionId), out source);
+        internal bool TryReadPaymentStockSource(string definitionId, out (int Ordinal, int Units, int DeliveryPercent) source,
+            bool inspectLiveAliases=false)
+        {
+            var definition = Catalog.FindDefinition(definitionId);
+            return market.TryReadStockSource(definition, out source, inspectLiveAliases);
+        }
+        internal int EffectiveUnreservedPaymentAvailability(string definitionId)
+        {
+            var definition=Catalog.FindDefinition(definitionId)
+                ??throw new InvalidOperationException("Payment product is unavailable.");
+            return market.Available(definition);
+        }
         public ICartIdentityAllocator Identities { get { _=Catalog;return allocator; } }
         public IEnumerable<PartInstance> PartsInOrder { get { Check();return EnumerateParts(); } }
         IEnumerable<PartInstance> EnumerateParts(){foreach(var source in SourceProfile.parts)if(!partDeletes.Contains(source))yield return ReadCurrentPart(source);foreach(var added in partAdds)if(added!=null&&!partDeletes.Contains(added))yield return added;}

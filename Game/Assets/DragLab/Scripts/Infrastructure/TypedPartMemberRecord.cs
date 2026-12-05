@@ -9,6 +9,7 @@ namespace DragLab.Infrastructure
     internal static class TypedPartMemberRecord
     {
         internal const string Table = "part_members";
+        internal const int TireTypeTag = 14;
 
         static readonly string[] Columns =
         {
@@ -124,7 +125,7 @@ namespace DragLab.Infrastructure
             if (type == typeof(SparkPlugElement)) return 11;
             if (type == typeof(GlowPlugElement)) return 12;
             if (type == typeof(FuelSystemElement)) return 13;
-            if (type == typeof(TireCondition)) return 14;
+            if (type == typeof(TireCondition)) return TireTypeTag;
             throw new InvalidDataException("Unsupported physical member concrete type.");
         }
 

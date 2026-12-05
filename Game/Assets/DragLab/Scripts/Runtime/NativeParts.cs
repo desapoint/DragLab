@@ -1181,7 +1181,7 @@ namespace DragLab.Runtime
                 if(e.Source=="New"||e.Source=="Used"){partDetailPurchaseAction=Guarded(()=>StagePurchase(offer,false,actionOrigin));PartButton(actions,"partAdd","Choose purchase",partDetailPurchaseAction,true,true).SetEnabled(game.Profile.reputation>=e.Definition.reputationRequired&&PartsMarket.FitsAny(game.Profile,e.Definition));}
                 if(e.Source!="New"&&e.Source!="Used"){var fit=PartButton(actions,"partPlanInstall",e.Unit!=null&&e.Source=="Owned"?"Install unit":e.Source=="New"||e.Source=="Used"?"Add & install":"Plan install",Guarded(()=>{
                     if(game.NativeBlockPreparationPending(e.Definition)){OpenBlockPreparation(e,origin:actionOrigin);return;}
-                    if(e.Unit!=null&&e.Source=="Owned"){long revision=game.Profile.revision;OpenDialog("Install unit?",partsBrowser.PositionLabel(game.Profile,e,e.Position),new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Install",()=>{if(actionOrigin!=null&&!TryValidatePartAction(actionOrigin,out _,out var reason)){RejectPartAction(reason);return;}if(game.InstallNativeUnit(e.Unit.element.id,e.Position,revision)){CloseDialog();partsStateKey=null;}else root.Q<ScrollView>("modalContent").Add(new Label(game.NativeNotice));},true)});}
+                    if(e.Unit!=null&&e.Source=="Owned")ConfirmOwnedUnitInstall(e,actionOrigin);
                     else StagePurchase(offer,true,actionOrigin);
                 }),true,true);fit.tooltip=e.Unit!=null&&e.Source=="Owned"?"Replace the selected unit after confirmation.":"Adds an installation plan to the cart; apply it at checkout.";fit.SetEnabled(fitting&&actualPosition&&(e.Unit==null||e.Position!=null)&&game.Profile.reputation>=e.Definition.reputationRequired);}
             }else PartButton(actions,"partPlanRemove","Remove via cart",Guarded(()=>{game.StageInventory(new PartCartLine{action=CartAction.Move,assetId=e.AssetId,definitionId=e.Definition.id,destination=InventoryKind.Storage,destinationId=SharedInventory.Garage});partsStateKey=null;}),detail:true);
@@ -1417,11 +1417,49 @@ namespace DragLab.Runtime
             var queue=new Label(queued==0?"":"In cart · "+string.Join("\n",queuedLines.Select(CartLineSummary).Distinct())){name="partQueued",enableRichText=false};queue.AddToClassList("part-queued");review.Add(queue);PartButton(review,"partReviewCart","Review cart",OpenNativeCart,detail:true);
             if(game.PartsPage!="Installed"){
             if(e.Source=="New"||e.Source=="Used"){work.PurchaseAction=Guarded(()=>StagePurchase(offer,false,actionOrigin));PartButton(actions,"partAdd","Choose purchase",work.PurchaseAction,true,true).SetEnabled(game.Profile.reputation>=e.Definition.reputationRequired&&PartsMarket.FitsAny(game.Profile,e.Definition));}
-                if(e.Source!="New"&&e.Source!="Used"){var fit=PartButton(actions,"partPlanInstall",e.Unit!=null&&e.Source=="Owned"?"Install unit":e.Source=="New"||e.Source=="Used"?"Add & install":"Plan install",Guarded(()=>{if(game.NativeBlockPreparationPending(e.Definition)){OpenBlockPreparation(e,origin:actionOrigin);return;}if(e.Unit!=null&&e.Source=="Owned"){long revision=game.Profile.revision;OpenDialog("Install unit?",partsBrowser.PositionLabel(game.Profile,e,e.Position),new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Install",()=>{if(actionOrigin!=null&&!TryValidatePartAction(actionOrigin,out _,out var reason)){RejectPartAction(reason);return;}if(game.InstallNativeUnit(e.Unit.element.id,e.Position,revision)){CloseDialog();partsStateKey=null;}else root.Q<ScrollView>("modalContent").Add(new Label(game.NativeNotice));},true)});}else StagePurchase(offer,true,actionOrigin);}),true,true);fit.tooltip=e.Unit!=null&&e.Source=="Owned"?"Replace the selected unit after confirmation.":"Adds an installation plan to the cart; apply it at checkout.";fit.SetEnabled(fitting&&actualPosition&&(e.Unit==null||e.Position!=null)&&game.Profile.reputation>=e.Definition.reputationRequired);}
+                if(e.Source!="New"&&e.Source!="Used"){var fit=PartButton(actions,"partPlanInstall",e.Unit!=null&&e.Source=="Owned"?"Install unit":"Plan install",Guarded(()=>{if(game.NativeBlockPreparationPending(e.Definition)){OpenBlockPreparation(e,origin:actionOrigin);return;}if(e.Unit!=null&&e.Source=="Owned")ConfirmOwnedUnitInstall(e,actionOrigin);else StagePurchase(offer,true,actionOrigin);}),true,true);fit.tooltip=e.Unit!=null&&e.Source=="Owned"?"Replace the selected unit after confirmation.":"Adds an installation plan to the cart; apply it at checkout.";fit.SetEnabled(fitting&&actualPosition&&(e.Unit==null||e.Position!=null)&&game.Profile.reputation>=e.Definition.reputationRequired);}
             }else PartButton(actions,"partPlanRemove","Remove via cart",Guarded(()=>{game.StageInventory(new PartCartLine{action=CartAction.Move,assetId=e.AssetId,definitionId=e.Definition.id,destination=InventoryKind.Storage,destinationId=SharedInventory.Garage});partsStateKey=null;}),detail:true);
             if(e.Source=="Owned"&&(e.Unit!=null||e.Part?.location==PartLocation.Inventory))PartButton(actions,"partPlanSale","Add sale to cart",Guarded(()=>{game.StageInventory(new PartCartLine{action=e.Unit==null?CartAction.SellPart:CartAction.SellUnit,assetId=e.AssetId,definitionId=e.Definition.id});partsStateKey=null;}),detail:true);
             if(e.Source=="Owned"||e.Source=="Installed"){PartDetailFact(work.Facts,"Location",InventoryLocation(e.Location));PartButton(actions,"partMove","Move",Guarded(()=>OpenInventoryMove(e,actionOrigin)),detail:true).SetEnabled(game.Profile.SelectedCar!=null);}
         }
+        void ConfirmOwnedUnitInstall(NativePartEntry entry, PartActionOrigin origin)
+        {
+            var owner = game.Profile;
+            long revision = owner.revision;
+            string carId = owner.SelectedCar?.instanceId;
+            string unitId = entry.Unit.element.id;
+            string position = entry.Position;
+            string description = partsBrowser.PositionLabel(owner, entry, position);
+            if (game.UsesTypedNativeCheckout)
+            {
+                ConfirmMemberInstallation(owner, "Install unit?", description, "Install", () =>
+                {
+                    if (origin != null && !TryValidatePartAction(origin, out _, out var reason, includePrices: false))
+                    {
+                        RejectPartAction(reason);
+                        throw new InvalidOperationException(reason);
+                    }
+                    return IndividualMemberInstallation.PrepareCar(owner, carId, unitId, position);
+                });
+                return;
+            }
+
+            OpenDialog("Install unit?", description, new[]
+            {
+                new DialogAction("Cancel", CloseDialog),
+                new DialogAction("Install", () =>
+                {
+                    if (origin != null && !TryValidatePartAction(origin, out _, out var reason))
+                    {
+                        RejectPartAction(reason);
+                        return;
+                    }
+                    if (game.InstallNativeUnit(unitId, position, revision)) { CloseDialog(); partsStateKey = null; }
+                    else root.Q<ScrollView>("modalContent").Add(new Label(game.NativeNotice));
+                }, true)
+            });
+        }
+
         static void InitializePartEffectCollapse(InspectionStatGroup group,IDictionary<string,bool> collapsed,bool topLevel)
         {
             if(group==null)return;

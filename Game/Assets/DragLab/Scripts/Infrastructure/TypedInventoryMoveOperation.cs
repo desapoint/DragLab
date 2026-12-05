@@ -8,11 +8,12 @@ namespace DragLab.Infrastructure
     internal sealed class TypedInventoryMoveOperation : ITypedOwnerOperation
     {
         TypedInventoryMoveWrite command;
+        TypedMemberInstallationWrite memberCommand;
         Task<TypedInventoryMoveOutcome> pending;
         internal TypedOwnerLease Lease { get; private set; }
         internal TypedInventoryMoveOutcome Outcome { get; private set; }
         internal bool IsRunning => pending != null;
-        public bool HasPending => command != null;
+        public bool HasPending => command != null || memberCommand != null;
         public bool HasCommittedOutcome => !IsRunning && Outcome?.Status == TypedInventoryMoveStatus.Committed;
 
         internal bool TryBegin(PlayerProfile profile,
@@ -47,6 +48,39 @@ namespace DragLab.Infrastructure
             return began;
         }
 
+        internal bool TryBeginMemberInstallation(PlayerProfile profile,
+            Func<TypedSaveSlotBinding, SqliteStateOwnerReceipt, TypedMemberInstallationWrite> prepare, out string error)
+        {
+            if (HasPending)
+            {
+                error = "An inventory move is already awaiting its save result.";
+                return false;
+            }
+            if (prepare == null) { error = "Member installation preparation is required."; return false; }
+            bool began = ProfileStore.TryBeginTypedOperation(profile, this,
+                (TypedOwnerLease lease, TypedSaveSlotBinding binding, out string reason) =>
+                {
+                    reason = null;
+                    if (!ProfileStore.TryGetPreparingCommandOwner(profile, lease, out var exact, out var receipt) ||
+                        !binding.Matches(exact))
+                    {
+                        reason = "The selected save changed. Review the member installation again.";
+                        return false;
+                    }
+                    var request = prepare(exact, receipt);
+                    if (!request.ExpectedBinding.Matches(exact) || !ReferenceEquals(request.ExpectedOwner, receipt))
+                    {
+                        reason = "The member installation could not retain the selected save proof.";
+                        return false;
+                    }
+                    pending = StartMemberCommit(request);
+                    memberCommand = request;
+                    return true;
+                }, out var acquired, out error);
+            Lease = acquired;
+            return began;
+        }
+
         internal void Poll()
         {
             if (pending == null || !pending.IsCompleted) return;
@@ -67,7 +101,9 @@ namespace DragLab.Infrastructure
             }
             var request = command;
             var prior = Outcome;
-            try { pending = Task.Run(() => SqliteStateStore.ReconcileInventoryMove(request, prior)); }
+            try { pending = memberCommand != null
+                    ? Task.Run(() => SqliteStateStore.ReconcileMemberInstallation(memberCommand, prior))
+                    : Task.Run(() => SqliteStateStore.ReconcileInventoryMove(request, prior)); }
             catch (Exception problem) { error = problem.Message; return false; }
             return true;
         }
@@ -95,16 +131,20 @@ namespace DragLab.Infrastructure
                 return false;
             }
             command = null;
+            memberCommand = null;
             Outcome = null;
             Lease = null;
             return true;
         }
 
         TypedInventoryMoveOutcome Unknown(string error, TypedInventoryMoveOutcome prior)
-            => new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, command.ExpectedOwner,
+            => new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, memberCommand?.ExpectedOwner ?? command.ExpectedOwner,
                 prior?.NextOwner, error, prior?.BeforeDigest, prior?.AfterDigest);
 
         static Task<TypedInventoryMoveOutcome> StartCommit(TypedInventoryMoveWrite command)
             => Task.Run(() => SqliteStateStore.CommitInventoryMove(command));
+
+        static Task<TypedInventoryMoveOutcome> StartMemberCommit(TypedMemberInstallationWrite command)
+            => Task.Run(() => SqliteStateStore.CommitMemberInstallation(command));
     }
 }

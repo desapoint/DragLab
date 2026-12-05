@@ -152,6 +152,145 @@ namespace DragLab.Runtime
 
         internal void UpdateEngineInventoryMoveDialog() => updateEngineInventoryMove?.Invoke();
 
+        void WatchInventorySaveDialog(Label feedback, string buttonId, string idleCaption, Action<bool> holdChoices = null)
+        {
+            var primary = root.Q<Button>(buttonId);
+            var cancel = root.Q<Button>("dialogCancel");
+            var close = root.Q<Button>("modalClose");
+            NativeInventoryMoveState? rendered = null;
+            string renderedStatus = null;
+            updateEngineInventoryMove = () =>
+            {
+                if (!IsPartDialogOwner(feedback))
+                {
+                    updateEngineInventoryMove = null;
+                    return;
+                }
+                var state = game.NativeInventoryMoveState;
+                string status = game.NativeInventoryMoveStatus;
+                if (rendered == state && renderedStatus == status) return;
+                rendered = state;
+                renderedStatus = status;
+                if (state == NativeInventoryMoveState.Succeeded)
+                {
+                    CloseDialog();
+                    engineViewKey = partsStateKey = null;
+                    cartPageKey = null;
+                    Refresh();
+                    return;
+                }
+                bool held = game.NativeInventoryMoveBlocksMutation;
+                cancel.SetEnabled(!held);
+                close.SetEnabled(!held);
+                primary.SetEnabled(state != NativeInventoryMoveState.Pending);
+                holdChoices?.Invoke(held);
+                string caption = InventorySaveCaption(state, idleCaption);
+                var captionLabel = primary.Q<Label>();
+                if (captionLabel == null) primary.text = caption;
+                else captionLabel.text = caption;
+                feedback.text = status;
+            };
+            UpdateEngineInventoryMoveDialog();
+        }
+
+        static string InventorySaveCaption(NativeInventoryMoveState state, string idleCaption) => state switch
+        {
+            NativeInventoryMoveState.Pending => "Saving…",
+            NativeInventoryMoveState.CheckSave => "Check save",
+            NativeInventoryMoveState.Recover => "Recover save",
+            NativeInventoryMoveState.Reload => "Reload garage",
+            _ => idleCaption
+        };
+
+        void ConfirmMemberInstallation(PlayerProfile owner, string title, string description, string caption,
+            Func<IndividualMemberInstallation> prepare, string storedEngineId = null, Func<IndividualMemberInstallation> preparePreview = null)
+        {
+            long revision = owner.revision;
+            string buttonId = "dialog" + caption.Replace(" ", "");
+            var feedback = new Label { name = "memberInstallationStatus", enableRichText = false };
+            feedback.AddToClassList("car-critical");
+            var preview = storedEngineId == null ? null : new VisualElement { name = "engineActionPreview" };
+            IndividualMemberInstallation prepared = null;
+            OpenDialog(title, description, new[]
+            {
+                new DialogAction("Cancel", CloseDialog),
+                new DialogAction(caption, () =>
+                {
+                    if (game.NativeInventoryMoveBlocksMutation) { game.ResolveNativeInventoryMove(); return; }
+                    if (!IsPartDialogOwner(feedback)) return;
+                    if (!ReferenceEquals(game.Profile, owner) || owner.revision != revision)
+                    {
+                        feedback.text = "Inventory changed. Review the installation again.";
+                        return;
+                    }
+                    try
+                    {
+                        var move = prepared ??= prepare();
+                        if (game.BeginNativeMemberInstallation(move, owner, revision))
+                            WatchInventorySaveDialog(feedback, buttonId, caption, held => preview?.SetEnabled(!held));
+                        else feedback.text = game.NativeNotice;
+                    }
+                    catch (InvalidOperationException error) { feedback.text = error.Message; }
+                }, true, buttonId)
+            }, dismiss: () => updateEngineInventoryMove = null, populate: content =>
+            {
+                if (preview != null)
+                {
+                    preview.Add(new Label("Preparing preview…"));
+                    content.Add(preview);
+                }
+                content.Add(feedback);
+            });
+            if (preview == null) return;
+            var primary = root.Q<Button>(buttonId);
+            primary.SetEnabled(false);
+            game.StartCoroutine(PrepareStoredPreview());
+
+            IEnumerator PrepareStoredPreview()
+            {
+                yield return null;
+                if (!Application.isEditor && !Application.isBatchMode) yield return new WaitForEndOfFrame();
+                if (!IsPartDialogOwner(feedback)) yield break;
+                preview.Clear();
+                using var timing = FramePacingProbe.MeasurePartsPhase(FramePacingProbe.PartsPhase.MovePreview);
+                try
+                {
+                    if (!ReferenceEquals(game.Profile, owner) || owner.revision != revision)
+                        throw new InvalidOperationException("Inventory changed. Review the installation again.");
+                    if (game.CartCount > 0)
+                        throw new InvalidOperationException("Checkout or clear the cart before this workshop action.");
+                    var previewPlan = preparePreview == null ? (prepared = prepare()) : preparePreview();
+                    primary.SetEnabled(true);
+                    var reference = EngineReference(previewPlan.Engine);
+                    if (reference == null) yield break;
+                    var result = OrderedCartQueryProjection.PreviewEngineWorkshop(owner, storedEngineId, reference.instanceId,
+                        CartQueryInput.Capture(Array.Empty<PartCartLine>()), PrototypeGame.CartReservationsForQuery(owner),
+                        PrototypeGame.CartQueryClock(), EngineWorkshopPreviewView.PartMove, previewPlan);
+                    if (result.Failure != null)
+                    {
+                        feedback.text = result.Failure.ErrorMessage;
+                        yield break;
+                    }
+                    AddEngineTypedStats(preview, result.Stats, Decorate, "engineActionSummary");
+                    AddEngineTypedDyno(preview, "engineAction", result.Current, result.Proposed, result.Healthy, "With replacement");
+                    foreach (var warning in result.Proposed?.Inspection.Warnings ?? Array.Empty<CartQueryWarningSnapshot>())
+                    {
+                        var label = new Label(warning.Title + " · " + warning.Explanation) { enableRichText = false };
+                        label.AddToClassList(warning.Critical ? "car-critical" : "car-warning");
+                        preview.Add(label);
+                    }
+                    ExcludeTabTraversal(preview);
+                }
+                catch (Exception error) { feedback.text = error.Message; }
+            }
+
+            void Decorate(VisualElement element, RacingSurface.Kind kind)
+            {
+                AddSurface(element, kind);
+                dialogSurfaces.Add(element.Q<RacingSurface>());
+            }
+        }
+
         void ConfirmStoredEnginePartMove(string engineId, string partId, bool install)
         {
             var owner = game.Profile;
@@ -174,7 +313,6 @@ namespace DragLab.Runtime
             var error = new Label { name = "engineActionError", enableRichText = false };
             error.AddToClassList("car-critical");
             var previewPanel = new VisualElement { name = "engineActionPreview" };
-            bool started = false;
             OpenDialog(title, message, new[]
             {
                 new DialogAction("Cancel", CloseDialog),
@@ -183,8 +321,9 @@ namespace DragLab.Runtime
                     if (game.NativeInventoryMoveBlocksMutation) game.ResolveNativeInventoryMove();
                     else if (move != null)
                     {
-                        started = game.BeginNativeInventoryMove(move, owner, revision);
-                        if (!started) error.text = game.NativeNotice;
+                        if (game.BeginNativeInventoryMove(move, owner, revision))
+                            WatchInventorySaveDialog(error, "dialogConfirm", "Confirm", held => previewPanel.SetEnabled(!held));
+                        else error.text = game.NativeNotice;
                     }
                     UpdateEngineInventoryMoveDialog();
                 }, true)
@@ -195,8 +334,6 @@ namespace DragLab.Runtime
                 content.Add(error);
             });
             var primary = root.Q<Button>("dialogConfirm");
-            var cancel = root.Q<Button>("dialogCancel");
-            var close = root.Q<Button>("modalClose");
             primary.SetEnabled(false);
             game.StartCoroutine(PreparePreview());
 
@@ -250,42 +387,6 @@ namespace DragLab.Runtime
                 }
                 catch (Exception failure) { error.text = failure.Message; }
             }
-            NativeInventoryMoveState? rendered = null;
-            string renderedStatus = null;
-            updateEngineInventoryMove = () =>
-            {
-                if (!started || !IsPartDialogOwner(error)) return;
-                var state = game.NativeInventoryMoveState;
-                string status = game.NativeInventoryMoveStatus;
-                if (rendered == state && renderedStatus == status) return;
-                rendered = state;
-                renderedStatus = status;
-                if (state == NativeInventoryMoveState.Succeeded)
-                {
-                    CloseDialog();
-                    engineViewKey = partsStateKey = null;
-                    cartPageKey = null;
-                    Refresh();
-                    return;
-                }
-                bool held = game.NativeInventoryMoveBlocksMutation;
-                cancel.SetEnabled(!held);
-                close.SetEnabled(!held);
-                previewPanel.SetEnabled(!held);
-                primary.SetEnabled(state != NativeInventoryMoveState.Pending);
-                string caption = state switch
-                {
-                    NativeInventoryMoveState.Pending => "Saving…",
-                    NativeInventoryMoveState.CheckSave => "Check save",
-                    NativeInventoryMoveState.Recover => "Recover save",
-                    NativeInventoryMoveState.Reload => "Reload garage",
-                    _ => "Confirm"
-                };
-                var label = primary.Q<Label>();
-                if (label != null) label.text = caption;
-                else primary.text = caption;
-                error.text = status;
-            };
         }
 
         void ConfirmEngineAction(string title,string id,Action<PlayerProfile> action,string message)
@@ -339,12 +440,66 @@ namespace DragLab.Runtime
         }
         void OpenEngineMembers(string engineId,string partId)
         {
-            var part=game.Profile.parts.Find(i=>i.instanceId==partId);OpenDialog("Individual components",null,new[]{new DialogAction("Close",CloseDialog)},populate:content=>{
-                foreach(var element in part.condition.elements){string member=element.id;var row=new VisualElement();row.AddToClassList("warning-item");content.Add(row);row.Add(new Label(InventoryUnits.PositionLabel(game.Profile,null,part.definitionId,member)+" · "+element.health.ToString("P0")+" · "+PartSemantics.Friendly(element.fault.ToString())+" · "+game.Profile.catalog.Find(part.definitionId).name){enableRichText=false});
-                    int price=PartsMarket.Quote(game.Profile,game.Profile.catalog.Find(part.definitionId),part.condition.elements.Length,true).cost;var buy=new Button(()=>ConfirmEngineAction("Replace individual component",engineId,q=>{var pack=q.parts.Find(i=>i.instanceId==partId);if(PartsMarket.Quote(q,q.catalog.Find(pack.definitionId),pack.condition.elements.Length,true).cost!=price)throw new InvalidOperationException("Price changed.");EngineElementService.ReplaceStored(q,engineId,partId,member);},InventoryUnits.PositionLabel(game.Profile,null,part.definitionId,member)+" · "+DisplayUnits.Money(price)+" · Retain removed component")){name="engineMemberBuy:"+member,text="Replace · "+DisplayUnits.Money(price),focusable=false,tabIndex=-1};buy.AddToClassList("action-button");row.Add(buy);AddSurface(buy,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(buy.Q<RacingSurface>());
-                    foreach(var spare in game.Profile.looseEngineElements.Where(u=>u.definitionId==part.definitionId&&u.element.role==element.role&&!u.element.Failed)){string spareId=spare.element.id;var reuse=new Button(()=>ConfirmEngineAction("Reuse individual component",engineId,q=>EngineElementService.ReplaceStored(q,engineId,partId,member,spareId),spare.element.health.ToString("P0")+" · Retain wear and removed component")){name="engineMemberReuse:"+member+":"+spareId,text="Reuse spare · "+spare.element.health.ToString("P0"),focusable=false,tabIndex=-1};reuse.AddToClassList("action-button");row.Add(reuse);AddSurface(reuse,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(reuse.Q<RacingSurface>());}
+            var owner=game.Profile;
+            var part=owner.parts.Find(i=>i.instanceId==partId);
+            var definition=owner.catalog.Find(part.definitionId);
+            int count=part.condition.elements.Length;
+            SupplyQuote quote;
+            if(game.UsesTypedNativeCheckout)
+            {
+                var stock=PartsMarket.Stock(owner,definition);
+                int available=Math.Max(0,(stock?.units??0)-CartReservations.Held(owner,definition,true,stock));
+                quote=PartsMarket.Calculate(available,stock?.deliveryPercent??10,1,InventoryPricing.NewUnit(definition,count),1);
+            }
+            else quote=PartsMarket.Quote(owner,definition,count,true);
+            OpenDialog("Individual components",null,new[]{new DialogAction("Close",CloseDialog)},populate:content=>{
+                foreach(var element in part.condition.elements){string member=element.id;var row=new VisualElement();row.AddToClassList("warning-item");content.Add(row);row.Add(new Label(InventoryUnits.PositionLabel(game.Profile,null,part.definitionId,member)+" · "+element.health.ToString("P0")+" · "+PartSemantics.Friendly(element.fault.ToString())+" · "+definition.name){enableRichText=false});
+                    var buy=new Button(()=>ConfirmStoredMemberPurchase(owner,engineId,part,member,quote)){name="engineMemberBuy:"+member,text="Replace · "+DisplayUnits.Money(quote.cost),focusable=false,tabIndex=-1};buy.AddToClassList("action-button");row.Add(buy);AddSurface(buy,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(buy.Q<RacingSurface>());
+                    foreach(var spare in game.Profile.looseEngineElements.Where(u=>u.definitionId==part.definitionId&&u.element.role==element.role&&!u.element.Failed)){string spareId=spare.element.id;var reuse=new Button(()=>ConfirmStoredMemberReuse(engineId,partId,member,spareId,spare.element.health)){name="engineMemberReuse:"+member+":"+spareId,text="Reuse spare · "+spare.element.health.ToString("P0"),focusable=false,tabIndex=-1};reuse.AddToClassList("action-button");row.Add(reuse);AddSurface(reuse,RacingSurface.Kind.SecondaryAction);dialogSurfaces.Add(reuse.Q<RacingSurface>());}
                 }
             });ExcludeTabTraversal();
+        }
+
+        void ConfirmStoredMemberPurchase(PlayerProfile owner, string engineId, PartInstance part, string member, SupplyQuote quote)
+        {
+            const string title = "Replace individual component";
+            string partId = part.instanceId;
+            string description = InventoryUnits.PositionLabel(owner, null, part.definitionId, member) + " · " +
+                DisplayUnits.Money(quote.cost) + " · " + quote.Summary + " · Retain removed component";
+            if (game.UsesTypedNativeCheckout)
+            {
+                ConfirmMemberInstallation(owner, title, description, "Replace unit",
+                    () => PreparePurchase(false), engineId, () => PreparePurchase(true));
+                return;
+            }
+            ConfirmEngineAction(title, engineId, profile =>
+            {
+                var pack = profile.parts.Find(item => item.instanceId == partId);
+                if (PartsMarket.Quote(profile, profile.catalog.Find(pack.definitionId), pack.condition.elements.Length, true).cost != quote.cost)
+                    throw new InvalidOperationException("Price changed.");
+                EngineElementService.ReplaceStored(profile, engineId, partId, member);
+            }, description);
+
+            IndividualMemberInstallation PreparePurchase(bool previewOnly)
+            {
+                var plan = IndividualMemberInstallation.PrepareStoredPurchase(owner, engineId, partId, member, quote.cost, previewOnly);
+                var current = plan.Purchase.Quote;
+                if (current.Fee != quote.fee || current.LocalUnits != quote.localUnits || current.ExpressUnits != quote.expressUnits)
+                    throw new InvalidOperationException("The replacement supply changed. Review the price again.");
+                return plan;
+            }
+        }
+
+        void ConfirmStoredMemberReuse(string engineId, string partId, string member, string spareId, float health)
+        {
+            string description = health.ToString("P0") + " · Retain wear and removed component";
+            var owner = game.Profile;
+            if (game.UsesTypedNativeCheckout)
+                ConfirmMemberInstallation(owner, "Reuse individual component", description, "Replace unit",
+                    () => IndividualMemberInstallation.PrepareStored(owner, engineId, partId, member, spareId), engineId);
+            else
+                ConfirmEngineAction("Reuse individual component", engineId,
+                    profile => EngineElementService.ReplaceStored(profile, engineId, partId, member, spareId), description);
         }
     }
 }

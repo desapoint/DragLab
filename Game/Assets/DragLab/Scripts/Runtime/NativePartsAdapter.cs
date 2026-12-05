@@ -80,7 +80,15 @@ namespace DragLab.Runtime
             return row.Price ?? throw new InvalidOperationException(row.Error?.Message ?? "Sale price unavailable.");
         }
         internal bool NativeBlockPreparationPending(PartDefinition definition)=>definition?.category==PartCategory.CylinderBlock&&(!MechanicsOwnership.Definitions(profile,Build).TryGetValue(PartCategory.CylinderBlock,out var installed)||installed!=definition.id);
-        internal bool InstallNativeUnit(string id,string position,long revision)=>CommitParts(revision,p=>InventoryUnits.Install(p,p.SelectedCar.instanceId,id,position));
+        internal bool InstallNativeUnit(string id,string position,long revision)
+        {
+            if (UsesTypedNativeCheckout)
+            {
+                notice = "Review the individual installation in the current confirmation dialog.";
+                return false;
+            }
+            return CommitParts(revision,p=>InventoryUnits.Install(p,p.SelectedCar.instanceId,id,position));
+        }
         internal PartCartQuote QuoteNativeCart()=>PartCart.Quote(profile,Build.instanceId,cart,DragLab.Domain.RuntimeEntropy.UtcNow.Ticks,Costs.quoteSeconds,PricingPolicy);
         internal bool CommitNativeCart(PartCartQuote quote)
         {

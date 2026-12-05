@@ -183,15 +183,27 @@ namespace DragLab.Runtime
             var selected=Enumerable.Repeat(-1,4).ToArray();int groupIndex=-1;
             var positionRows=new Button[4];var planned=new Label[4];Action materializeTargets=null;
             OpenDialog("Swap stored tires",null,new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Swap tires",()=>{
+                if(game.NativeInventoryMoveBlocksMutation){game.ResolveNativeInventoryMove();return;}
                 if(stock?.enabledSelf!=true||!Current())return;
-                if(profile.revision!=revision){feedback.text="Inventory changed. Reopen the tire swap.";return;}
+                if(!ReferenceEquals(game.Profile,profile)||profile.revision!=revision){feedback.text="Inventory changed. Reopen the tire swap.";return;}
                 var assignments=selected.Select((unit,corner)=>new{unit,corner}).Where(x=>x.unit>=0)
                     .Select(x=>new TireSwapAssignment(candidates[x.unit].element.id,x.corner)).ToArray();
                 try{
-                    if(game.CommitParts(revision,p=>InventoryUnits.SwapTires(p,carId,assignments))){CloseDialog();partsStateKey=null;cartPageKey=null;Refresh();}
+                    if(game.UsesTypedNativeCheckout)
+                    {
+                        var move=IndividualMemberInstallation.PrepareTires(profile,carId,assignments);
+                        if(game.BeginNativeMemberInstallation(move,profile,revision))
+                            WatchInventorySaveDialog(feedback,"dialogSwaptires","Swap tires",held=>
+                            {
+                                stock.SetEnabled(!held);
+                                targets.SetEnabled(!held);
+                            });
+                        else feedback.text=game.NativeNotice;
+                    }
+                    else if(game.CommitParts(revision,p=>InventoryUnits.SwapTires(p,carId,assignments))){CloseDialog();partsStateKey=null;cartPageKey=null;Refresh();}
                     else feedback.text=game.NativeNotice;
                 }catch(Exception e){feedback.text=e.Message;}
-            },true)},populate:content=>{
+            },true)},dismiss:()=>updateEngineInventoryMove=null,populate:content=>{
                 stock=new VisualElement{name="tireSwapStock"};stock.SetEnabled(origin==null);content.Add(stock);
                 for(int g=0;g<groups.Length;g++){
                     int index=g;var units=groups[g];var tire=candidates[units[0]];var definition=profile.catalog.Find(tire.definitionId);

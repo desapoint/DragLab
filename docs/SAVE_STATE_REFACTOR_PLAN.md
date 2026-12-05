@@ -166,6 +166,10 @@ Replace under 15% now uses the same scoped reservation writer. The shared slider
 
 The stored-engine Fit and Remove actions now have one scoped worker command with exact durable operation receipts. The existing cart move uses typed checkout. Native tests covered sparse inventory order, exact part condition, rollback, recovery, unrelated reservations, a conflicting reservation and operation with no car owned. Independent high review approved both save files and the frozen package. Proceed to S09b individual member install and swap. [S09a checkpoint evidence](save-refactor/EXECUTION.md#s09a-stored-engine-whole-part-move).
 
+### S09b Windows acceptance
+
+Direct individual member installation, stored tire swaps and paid or owned stored-engine replacements now save through one scoped SQLite command. Native tests verified rollback and recovery, exact piston and wheel positions, two tire corners, stocked and express payment, and a saved cart surviving when another car is selected at quit. Independent high review approved the frozen Windows build and both post-quit databases. Engine rebuild is the next command checkpoint under S09c. [S09b checkpoint evidence](save-refactor/EXECUTION.md#s09b-individual-member-installation-and-swap).
+
 ## Measurements and correctness gates
 
 S00 fixes disposable workloads at 1/5/20 owned cars and increasing loose-member/stock/history counts. Include fuel/oil/coolant service, stock+express checkout, cart edits, worn replacement, inventory move, rebuild/swap/sale, setup/tune, market-refresh race settlement, business claim, reset/load and recovery. Pin input hashes, content/physics revisions, seed/stream, epoch, reservation clock, settings, hardware and frame cap. Do not assume invented timings.

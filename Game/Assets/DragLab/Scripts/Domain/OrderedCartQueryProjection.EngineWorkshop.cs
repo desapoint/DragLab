@@ -49,7 +49,7 @@ namespace DragLab.Domain.Mechanics
     {
         internal static EngineWorkshopPreviewResult PreviewEngineWorkshop(PlayerProfile owner,
             string engineId, string targetCarId, CartQueryInput cart, ReservedBuildContext reservations,
-            CartQueryClockInput totalClock, EngineWorkshopPreviewView view)
+            CartQueryClockInput totalClock, EngineWorkshopPreviewView view, IndividualMemberInstallation memberInstallation = null)
         {
             if (targetCarId == null)
                 return EmptyEnginePreview(true, targetCarId, engineId, null, EngineWorkshopPreviewStage.None);
@@ -119,6 +119,15 @@ namespace DragLab.Domain.Mechanics
                     using (var state = scope.OpenState())
                     {
                         QueryBuildFacts proposedFacts = null;
+                        if (memberInstallation != null)
+                        {
+                            if (input.Count != 0 || memberInstallation.Engine?.instanceId != engineId ||
+                                !memberInstallation.MatchesTopology(actualOwner))
+                                throw new InvalidOperationException("The stored component changed. Reopen its preview.");
+                            var part = state.FindPart(CartApplyIdentityRef.Existing(memberInstallation.LivePart.instanceId));
+                            if (part == null) throw new InvalidOperationException("Stored fitted part no longer exists.");
+                            state.EditPart(part).condition = memberInstallation.AfterPart.condition;
+                        }
                         if (input.Count > 0)
                         {
                             stage = EngineWorkshopPreviewStage.CartApply;
