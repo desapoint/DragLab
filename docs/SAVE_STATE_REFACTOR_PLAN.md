@@ -170,6 +170,10 @@ The stored-engine Fit and Remove actions now have one scoped worker command with
 
 Direct individual member installation, stored tire swaps and paid or owned stored-engine replacements now save through one scoped SQLite command. Native tests verified rollback and recovery, exact piston and wheel positions, two tire corners, stocked and express payment, and a saved cart surviving when another car is selected at quit. Independent high review approved the frozen Windows build and both post-quit databases. Engine rebuild is the next command checkpoint under S09c. [S09b checkpoint evidence](save-refactor/EXECUTION.md#s09b-individual-member-installation-and-swap).
 
+### S09c rebuild storage prerequisite
+
+Start and Collect need durable typed storage for the active rebuild deadline and ordered work list. Independent high review approved the narrow migration 005 proposal before implementation. Retain the current save path and verify the exact schema-4 predecessor and schema-5 recovery copies before enabling writes. The next increment is the storage implementation for this record family. [Reviewed storage proposal](save-refactor/S09C_REBUILD_STORAGE.md).
+
 ## Measurements and correctness gates
 
 S00 fixes disposable workloads at 1/5/20 owned cars and increasing loose-member/stock/history counts. Include fuel/oil/coolant service, stock+express checkout, cart edits, worn replacement, inventory move, rebuild/swap/sale, setup/tune, market-refresh race settlement, business claim, reset/load and recovery. Pin input hashes, content/physics revisions, seed/stream, epoch, reservation clock, settings, hardware and frame cap. Do not assume invented timings.

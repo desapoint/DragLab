@@ -2351,3 +2351,9 @@ The same final Windows package passed 104 whole-part move checks and 68 checkout
 The separate Editor batch `reports/save-refactor/S09B/member-domain-20261204-184317941` exited successfully. It passed 1,175 ordered cart assertions, 393 whole-part assertions and 641 ordered inventory assertions.
 
 The final fixture included a 4.28-second wait to prepare the cold Build list of 6,302 offers. This was browser preparation before the tire action. The held-writer verification measures responsiveness during a save. Android device and human interface acceptance remain open for their planned gates.
+
+## S09c rebuild storage design review
+
+Baseline `bcab9be`. The domain, SQLite and test lanes independently traced Start and Collect. Schema 4 already represents physical parts, fluids, stock, cart holds and the paid receipt. Its residual car payload is the only durable source of the job deadline and ordered targets. The [reviewed storage proposal](S09C_REBUILD_STORAGE.md) adds those two row families through migration 005 so normal rebuild submission can stay typed and scoped.
+
+Independent `gpt-6.2-sol` high review granted Go after the proposal added an exact predecessor archive, a verified schema-5 recovery candidate and a fenced migration handoff. It also tightened checks for the exact ordered target list and identified the previously converted operations that must run on the new format. Implementation evidence must prove the owner-thread business-job guard, durable pending-race guard, sequential alias and filter coverage that keeps cart holds intact, and one ledger advance on Collect without changing the economy clock or paid receipt. This documentation checkpoint used static checks and source review. It did not run a Unity build or change the game.

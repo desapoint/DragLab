@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S09c rebuild storage design reviewed.** S09b individual installation and swap passed its Windows, Editor and independent review gates. S09c needs typed job and target records before the scoped rebuild buttons can save. The migration proposal has independent high approval. Implementation and play tests are pending. [S09b checkpoint evidence](save-refactor/EXECUTION.md#s09b-individual-member-installation-and-swap) · [S09c storage proposal](save-refactor/S09C_REBUILD_STORAGE.md).
+
 **S09a stored-engine inventory moves accepted on Windows (2026-12-04).** Direct Fit and Remove now use a scoped SQLite worker with exact command receipts. The Windows package passed 247 native checks and the editor passed 1,034 move assertions. Independent review verified the current save and backup. S09b individual member install and swap is next. [Checkpoint evidence](save-refactor/EXECUTION.md#s09a-stored-engine-whole-part-move).
 
 **S08b Replace under 15% reservation accepted on Windows (2026-12-04).** Both current-format maintenance actions now share the scoped reservation writer. The threshold preserves exact eligibility, stable dragging, recovery and mixed-stock checkout. The 2,900 domain checks and 269 native checks passed, and independent review verified the primary and backup. S09a inventory move is next. [Activation evidence](save-refactor/EXECUTION.md#s08b-replace-under-15-reservation-activation).
