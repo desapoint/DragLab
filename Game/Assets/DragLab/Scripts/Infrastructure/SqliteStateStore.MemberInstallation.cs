@@ -28,7 +28,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("member-install:after-begin");
-                        VerifySchema4Identity(db);
+                        int schema = VerifySelectedAuthorityIdentity(db);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -41,7 +41,7 @@ namespace DragLab.Infrastructure
                             var replay = ConfirmMemberReceipt(db, command, observed, null);
                             db.Exec("COMMIT");
                             InvalidateRowsAfterTypedCommit(path, observed.CommitId);
-                            ScheduleBackup(path, 4);
+                            ScheduleBackup(path, schema);
                             return replay;
                         }
                         if (!SameMemberOwner(observed, command.ExpectedOwner) || generation != command.ExpectedBinding.ResetGeneration || generation < ResetFloor(path))
@@ -91,7 +91,7 @@ namespace DragLab.Infrastructure
                         db.Exec("COMMIT");
                         committed = true;
                         InvalidateRowsAfterTypedCommit(path, nextCommit);
-                        ScheduleBackup(path, 4);
+                        ScheduleBackup(path, schema);
                         FailureInjection?.Invoke("member-install:after-commit");
                         return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Committed, command.ExpectedOwner, next, null, beforeDigest, afterDigest);
                     }
@@ -127,7 +127,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("member-install:reconcile");
-                        VerifySchema4Identity(db);
+                        int schema = VerifySelectedAuthorityIdentity(db);
                         long generation = VerifyMigrationClock(db, "reset_generation", true), commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true), content = VerifyMigrationClock(db, "content_revision", true);
                         var current = new SqliteStateOwnerReceipt(commit, generation, ledger, content, Meta(db, "physics_identity"));
@@ -137,7 +137,7 @@ namespace DragLab.Infrastructure
                         if (HasExactMemberReceipt(db, command))
                         {
                             var recovered = ConfirmMemberReceipt(db, command, current, prior);
-                            db.Exec("COMMIT"); InvalidateRowsAfterTypedCommit(path, current.CommitId); ScheduleBackup(path, 4); return recovered;
+                            db.Exec("COMMIT"); InvalidateRowsAfterTypedCommit(path, current.CommitId); ScheduleBackup(path, schema); return recovered;
                         }
                         if (IsMemberBeforeState(db, command, current, digest, prior.BeforeDigest))
                         {

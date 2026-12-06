@@ -45,7 +45,7 @@ namespace DragLab.Runtime
             var pistonUnits=seeded.looseEngineElements.Where(unit=>unit.definitionId==pistonDefinition&&unit.element.role==pistonRole).ToArray();
             Check(pistonUnits.Any(unit=>unit.element.id==selectedUnitId&&unit.element.health==.62f)&&pistonUnits.Any(unit=>unit.element.id==secondUnitId),
                 "Selected piston and untouched same-role spare have distinct real identities and retained wear.");
-            var durableSeed=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,seeded.catalog);
+            var durableSeed=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,seeded.catalog);
             Check(durableSeed.LoadedProfile.looseEngineElements.Any(unit=>unit.element.id==selectedUnitId)&&
                   durableSeed.LoadedProfile.looseEngineElements.Any(unit=>unit.element.id==secondUnitId),
                 "Member-command fixture setup is saved and reopens before the tested command.");
@@ -110,7 +110,7 @@ namespace DragLab.Runtime
                 SqliteStateStore.FailureInjection=stage=>{if(stage=="member-install:after-commit"&&++afterFaults==1)throw new IOException("S09b injected lost member-install acknowledgement.");};
                 yield return Click(input,"dialogInstall");
                 yield return InventoryMoveWaitForState("CheckSave",15f,"Committed member install with lost acknowledgement requires Check save");
-                var committed=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+                var committed=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
                 var durablePiston=committed.LoadedProfile.parts.Single(part=>part.instanceId==piston.instanceId);
                 Check(afterFaults==1&&shell.ModalOpen&&MemberInstallCaption("dialogInstall")=="Check save"&&
                       durablePiston.condition.elements.Single(element=>element.cylinder==0).id==selectedUnitId&&
@@ -141,7 +141,7 @@ namespace DragLab.Runtime
             var installed=game.Profile.parts.Single(part=>part.instanceId==piston.instanceId);
             var installedMembers=installed.condition.elements;
             var displaced=installedMembers.Single(element=>element.cylinder==0);
-            var reopened=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+            var reopened=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
             var reopenedPart=reopened.LoadedProfile.parts.Single(part=>part.instanceId==piston.instanceId);
             Check(displaced.id==selectedUnitId&&Math.Abs(displaced.health-.62f)<.0001f&&
                   displaced.fault==ElementFault.CompressionLeak&&Math.Abs(displaced.severity-.35f)<.0001f&&
@@ -202,7 +202,7 @@ namespace DragLab.Runtime
             }),"Fixture stores a second engine and a matching piston, with one stocked replacement available and another held.");
             var before=game.Profile;var beforePart=before.parts.Single(part=>part.instanceId==partId);var beforeMember=beforePart.condition.elements.Single(element=>element.id==memberId);
             var siblings=beforePart.condition.elements.Where(element=>element.id!=memberId).Select(TypedFixtureCondition).ToArray();
-            var order=before.looseEngineElements.Select(unit=>unit.element.id).ToArray();long commit=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,before.catalog).Commit;
+            var order=before.looseEngineElements.Select(unit=>unit.element.id).ToArray();long commit=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,before.catalog).Commit;
             yield return Click(input,"partsEngines");yield return Click(input,"engineCard:"+storedEngineId);
             yield return PartEngineClick(input,"engineGroup:Engine");yield return PartEngineClick(input,"engineMembers:"+partId);
             yield return PartDialogClick(input,"engineMemberReuse:"+memberId+":"+unitId);
@@ -211,7 +211,7 @@ namespace DragLab.Runtime
                 "Stored engine matching spare opens the real Replace unit confirmation.");
             yield return Click(input,"dialogReplaceunit");yield return InventoryMoveWaitForState("Succeeded",15f,"Stored engine member reuse commits");
             var after=game.Profile;var afterPart=after.parts.Single(part=>part.instanceId==partId);var afterMember=afterPart.condition.elements.Single(element=>element.id==unitId);
-            var reopened=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,after.catalog);
+            var reopened=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,after.catalog);
             Check(afterMember.health==.71f&&afterPart.condition.elements.All(element=>element.id!=memberId)&&
                   after.looseEngineElements.Any(unit=>unit.element.id==memberId&&TypedFixtureCondition(unit.element)==TypedFixtureCondition(beforeMember))&&
                   reopened.LoadedProfile.parts.Single(part=>part.instanceId==partId).condition.elements.Any(element=>element.id==unitId)&&reopened.Commit==commit+1,
@@ -237,7 +237,7 @@ namespace DragLab.Runtime
                 int position=Array.IndexOf(pack.condition.elements,beforeMember);
                 var definition=owner.catalog.Find(definitionId);
                 var quote=PartsMarket.Quote(owner,definition,pack.condition.elements.Length,true);
-                var before=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,owner.catalog);
+                var before=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,owner.catalog);
                 int cash=owner.cash;
                 string economy=InventoryMoveReceiptFacts(owner);
                 string hold=JsonUtility.ToJson(owner.inventory.cart);
@@ -265,7 +265,7 @@ namespace DragLab.Runtime
                         Check(game.NativeInventoryMoveState!=NativeInventoryMoveState.Succeeded,
                             "Paid confirmation starts a new save · "+shell.Root.Q<Label>("memberInstallationStatus")?.text);
                         yield return InventoryMoveWaitForState("Failed",15f,"Paid member replacement rolls back before commit");
-                        var unchanged=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,owner.catalog);
+                        var unchanged=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,owner.catalog);
                         Check(unchanged.Commit==before.Commit&&game.Profile.cash==cash&&
                               PartsMarket.Stock(game.Profile,definition).units==unitsBefore&&
                               JsonUtility.ToJson(game.Profile.inventory.cart)==hold&&
@@ -294,7 +294,7 @@ namespace DragLab.Runtime
                         yield return InventoryMoveWaitForState("CheckSave",15f,"Saved express replacement retains its uncertain receipt");
                     }
                     finally{SqliteStateStore.FailureInjection=prior;}
-                    var durable=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,owner.catalog);
+                    var durable=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,owner.catalog);
                     Check(durable.Commit==before.Commit+1&&durable.LoadedProfile.cash==cash-quote.cost&&game.Profile.cash==cash,
                         "The express purchase is charged once durably while the live owner awaits confirmation.");
                     game.Profile.cash++;
@@ -303,7 +303,7 @@ namespace DragLab.Runtime
                     yield return Click(input,"dialogReplaceunit");
                     yield return InventoryMoveWaitForState("Succeeded",15f,"Explicit recovery restores the purchased member and exact balance");
                 }
-                var reopened=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+                var reopened=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
                 var next=game.Profile.parts.Single(item=>item.instanceId==partId).condition.elements[position];
                 Check(next.id!=memberId&&next.cylinder==beforeMember.cylinder&&next.valve==beforeMember.valve&&next.health==1f&&
                       reopened.LoadedProfile.parts.Single(item=>item.instanceId==partId).condition.elements[position].id==next.id,
@@ -342,7 +342,7 @@ namespace DragLab.Runtime
             string[] incoming=groupForSeed.Select(index=>candidates[groups[index][0]].element.id).ToArray();
             var prior=pack.condition.tires.Select(tire=>tire.Copy()).ToArray();var selected=incoming.Select(id=>profile.looseEngineElements.Single(unit=>unit.element.id==id).tire.Copy()).ToArray();
             var otherIds=profile.looseEngineElements.Where(unit=>unit.tireUnit&&unit.element.id!=incoming[0]&&unit.element.id!=incoming[1]).Select(unit=>unit.element.id).ToArray();
-            long commit=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,profile.catalog).Commit;int cash=profile.cash;string receipts=InventoryMoveReceiptFacts(profile);
+            long commit=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,profile.catalog).Commit;int cash=profile.cash;string receipts=InventoryMoveReceiptFacts(profile);
             yield return Click(input,"partsTireSwap");
             Check(shell.ModalOpen&&shell.Root.Q<Button>("tireSwapStock:"+groupForSeed[0])?.enabledInHierarchy==true,
                 "The current Build view opens the actual stored-tire selector · "+shell.PartActionLastRejectedReasonForChecks);
@@ -353,7 +353,7 @@ namespace DragLab.Runtime
             yield return Capture("s09b-two-corner-review");
             yield return Click(input,"dialogSwaptires");yield return InventoryMoveWaitForState("Succeeded",15f,"Two-corner tire swap commits");
             var fitted=game.Profile.parts.Single(part=>part.instanceId==pack.instanceId).condition.tires;
-            var reopened=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+            var reopened=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
             var reopenedTires=reopened.LoadedProfile.parts.Single(part=>part.instanceId==pack.instanceId).condition.tires;
             Check(fitted[0].id==incoming[0]&&fitted[1].id==incoming[1]&&Math.Abs(fitted[0].health-selected[0].health)<.0001f&&
                   Math.Abs(fitted[1].health-selected[1].health)<.0001f&&reopenedTires[0].id==incoming[0]&&reopenedTires[1].id==incoming[1],
@@ -383,11 +383,11 @@ namespace DragLab.Runtime
                     new PartCartLine{action=CartAction.SellUnit,assetId=incomingId,definitionId=definitionId}
                 });
             }),"Wheel fixture saves a different car's cart with the exact wheel held for sale.");
-            var protectedSave=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+            var protectedSave=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
             string firstHold=InventoryMoveHoldFacts(protectedSave.LoadedProfile);
             yield return OpenWheel();
             yield return Click(input,"dialogInstall");
-            var conflictSave=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+            var conflictSave=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
             Check(shell.ModalOpen&&shell.Root.Q<Label>("memberInstallationStatus").text.Contains("cart")&&
                   conflictSave.Commit==protectedSave.Commit&&InventoryMoveHoldFacts(conflictSave.LoadedProfile)==firstHold&&
                   conflictSave.LoadedProfile.looseEngineElements.Any(unit=>unit.element.id==incomingId),
@@ -402,14 +402,14 @@ namespace DragLab.Runtime
                     new PartCartLine{action=CartAction.SellUnit,assetId=unrelated.element.id,definitionId=unrelated.definitionId}
                 });
             }),"Wheel fixture retains an unrelated persisted cart for the successful install.");
-            var before=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+            var before=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
             string retainedHold=InventoryMoveHoldFacts(before.LoadedProfile);
             yield return Click(input,"navGarage");
             yield return Click(input,"navBuild");
             yield return OpenWheel();
             yield return Click(input,"dialogInstall");
             yield return InventoryMoveWaitForState("Succeeded",15f,"Unrelated hold permits a scoped wheel installation");
-            var after=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+            var after=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
             var wheel=after.LoadedProfile.parts.Single(part=>part.instanceId==packId).condition.elements[2];
             Check(after.Commit==before.Commit+1&&wheel is WheelElement&&wheel.id==incomingId&&wheel.cylinder==2&&
                   wheel.health==.64f&&after.LoadedProfile.looseEngineElements.Any(unit=>unit.element.id==original.id&&

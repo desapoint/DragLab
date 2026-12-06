@@ -45,7 +45,6 @@ namespace DragLab.Infrastructure
             // Freeze the selected storage contract with the path before capturing
             // anything. The worker must use the same contract as the owner capture.
             bool schema4=SelectedUsesSchema4(path);
-            if(schema4)SqliteStateStore.PrepareSelectedSchema4();
             string build=Application.version;
             RaceCheckpointStore.Drain();string warning;
             RaceCheckpointStore.Merge(path,candidate,false,out warning);
@@ -54,7 +53,7 @@ namespace DragLab.Infrastructure
             var trace=profileSave?new SqliteStateStore.SaveTrace():null;
             long captureStart=profileSave?System.Diagnostics.Stopwatch.GetTimestamp():0;
             var snapshot=schema4
-                ?SqliteStateStore.CaptureSchema4Legacy(candidate,build,trace)
+                ?CaptureSelectedSave(candidate,build,trace)
                 :SqliteStateStore.LegacyCaptureManaged(candidate,build,trace);
             var reservedPublication=PrepareReservedBuildPublication(source,candidate,saveSlot,path,saveEpoch);
             if(trace!=null)trace.Elapsed("owner complete capture",captureStart);

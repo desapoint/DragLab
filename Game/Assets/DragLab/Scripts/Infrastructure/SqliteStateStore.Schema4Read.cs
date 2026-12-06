@@ -13,6 +13,12 @@ namespace DragLab.Infrastructure
         const string Schema4MigrationChecksum = "DSdWe7+wpTDGaQUkuoT2nk+dxT4Q7nVjLKL4u88kTwg=";
 
         internal static SqliteStateLoadResult ReadSchema4(string path, MechanicalCatalog catalog)
+            => ReadSelectedAuthorityFile(path, catalog, schema4Only: true);
+
+        internal static SqliteStateLoadResult ReadSelectedAuthority(string path, MechanicalCatalog catalog)
+            => ReadSelectedAuthorityFile(path, catalog, schema4Only: false);
+
+        static SqliteStateLoadResult ReadSelectedAuthorityFile(string path, MechanicalCatalog catalog, bool schema4Only)
         {
             if (string.IsNullOrEmpty(path)) throw new ArgumentException("A database path is required.", nameof(path));
             if (catalog == null) throw new ArgumentNullException(nameof(catalog));
@@ -24,7 +30,7 @@ namespace DragLab.Infrastructure
                     db.Exec("BEGIN");
                     try
                     {
-                        var result = ReadSchema4Snapshot(db, catalog);
+                        var result = ReadSelectedAuthoritySnapshot(db, catalog, schema4Only);
                         // This reader observes a pinned WAL view. Reset intent and floor
                         // reconciliation belongs to the write-fenced reopen path.
                         if (result.Generation < ResetFloor(path))
@@ -41,17 +47,29 @@ namespace DragLab.Infrastructure
             }
         }
 
-        static SqliteStateLoadResult ReadSchema4Snapshot(SqliteNative db, MechanicalCatalog catalog)
+        internal static SqliteStateLoadResult ReadSchema4Snapshot(SqliteNative db, MechanicalCatalog catalog)
+            => ReadSelectedAuthoritySnapshot(db, catalog, schema4Only: true);
+
+        static SqliteStateLoadResult ReadSupportedSelectedSnapshot(SqliteNative db, MechanicalCatalog catalog)
+            => ReadSelectedAuthoritySnapshot(db, catalog, schema4Only: false);
+
+        static SqliteStateLoadResult ReadSelectedAuthoritySnapshot(SqliteNative db, MechanicalCatalog catalog, bool schema4Only,
+            int? verifiedVersion = null)
         {
             if (db == null) throw new ArgumentNullException(nameof(db));
             if (catalog == null) throw new ArgumentNullException(nameof(catalog));
-            if (!db.IsInTransaction) throw new InvalidOperationException("Schema 4 reads require a caller-owned transaction.");
-            VerifySchema4Identity(db);
+            if (!db.IsInTransaction) throw new InvalidOperationException("Selected save reads require a caller-owned transaction.");
+            int version = verifiedVersion ?? VerifySelectedAuthorityIdentity(db);
+            if (schema4Only && version != CheckoutSchema)
+                throw new InvalidDataException("Expected the exact schema 4 predecessor.");
+            bool typedRebuilds = version == SelectedSchema5Version;
+            bool empty = db.Scalar("SELECT COUNT(*) FROM profile_economy") == "0";
+            if (!empty && !verifiedVersion.HasValue) ValidateSelectedLogicalContract(db);
 
             TypedStateRecord[] checkoutRows = Schema4CheckoutTables.Read(db);
             var coldRows = Rows(db);
             Schema4ColdProjection.VerifyCold(coldRows.Values);
-            bool empty = db.Scalar("SELECT COUNT(*) FROM profile_economy") == "0";
+            if (typedRebuilds) Schema4ColdProjection.VerifyNoRebuilds(coldRows.Values);
             long generation = VerifyMigrationClock(db, "reset_generation", !empty);
             long commit = VerifyMigrationClock(db, "commit_id", !empty);
             long revision = VerifyMigrationClock(db, "ledger_revision", !empty);
@@ -67,6 +85,7 @@ namespace DragLab.Infrastructure
                 cold.storageCommit = loaded.Commit;
                 // Restore placement/physical authority before v3 fluid/economy payloads.
                 Schema4CheckoutProfile.Restore(cold, checkoutRows);
+                if (typedRebuilds) TypedEngineRebuildRecords.Restore(cold, checkoutRows, catalog);
                 loaded.TypedData.ApplyTo(cold);
                 LegacyProfileDecoder.ValidateLoadedV12(cold, catalog);
                 return cold;
@@ -89,8 +108,8 @@ namespace DragLab.Infrastructure
                 try
                 {
                     SqliteStateLoadResult state;
-                    if (db.Scalar("PRAGMA user_version") == "4")
-                        state = ReadSchema4Snapshot(db, catalog);
+                    if (IsSelectedAuthorityVersion(db.Scalar("PRAGMA user_version")))
+                        state = ReadSupportedSelectedSnapshot(db, catalog);
                     else
                     {
                         VerifySchema3Identity(db);
@@ -126,19 +145,34 @@ namespace DragLab.Infrastructure
             return profile;
         }
 
+        static bool IsSelectedAuthorityVersion(string version) => version == "4" || version == "5";
+
         static void VerifySchema4Identity(SqliteNative db)
         {
-            if (db.Scalar("PRAGMA user_version") != "4" ||
+            if (VerifySelectedAuthorityIdentity(db) != CheckoutSchema)
+                throw new InvalidDataException("Expected the exact schema 4 predecessor.");
+        }
+
+        static int VerifySelectedAuthorityIdentity(SqliteNative db)
+        {
+            string storedVersion = db.Scalar("PRAGMA user_version");
+            if (!IsSelectedAuthorityVersion(storedVersion) ||
                 db.Scalar("PRAGMA application_id") != ApplicationId.ToString(CultureInfo.InvariantCulture))
-                throw new InvalidDataException("Schema 4 database identity is invalid.");
+                throw new InvalidDataException("Selected save database identity is invalid.");
+            int version = int.Parse(storedVersion, CultureInfo.InvariantCulture);
             var history = db.Query("SELECT version,name,checksum FROM schema_migrations ORDER BY version");
-            if (history.Count != 4) throw new InvalidDataException("Schema 4 migration history is incomplete.");
+            if (history.Count != version) throw new InvalidDataException("Selected save migration history is incomplete.");
             for (int i = 0; i < 3; i++)
                 if (history[i][0] != (i + 1).ToString(CultureInfo.InvariantCulture) || !HistoryMatches(migrations[i], history[i][2]))
-                    throw new NotSupportedException("Schema 4 predecessor migration history does not match this build.");
+                    throw new NotSupportedException("Selected save predecessor migration history does not match this build.");
             if (history[3][0] != "4" || history[3][1] != Schema4MigrationName || history[3][2] != Schema4MigrationChecksum)
                 throw new NotSupportedException("Schema 4 checkout-authority migration history does not match this build.");
+            if (version == SelectedSchema5Version &&
+                (history[4][0] != "5" || history[4][1] != TypedEngineRebuildRecords.Schema5MigrationName ||
+                    history[4][2] != TypedEngineRebuildRecords.Schema5MigrationChecksum))
+                throw new NotSupportedException("Schema 5 engine rebuild migration history does not match this build.");
             RequireTriggerFreeMigrationSchema(db);
+            return version;
         }
 
     }

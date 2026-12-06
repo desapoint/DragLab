@@ -32,7 +32,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("inventory-move:after-begin");
-                        VerifySchema4Identity(db);
+                        int schema = VerifySelectedAuthorityIdentity(db);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -46,7 +46,7 @@ namespace DragLab.Infrastructure
                             var replay = ConfirmInventoryMoveReceipt(db, command, observed, null);
                             db.Exec("COMMIT");
                             InvalidateRowsAfterTypedCommit(path, observed.CommitId);
-                            ScheduleBackup(path, 4);
+                            ScheduleBackup(path, schema);
                             return replay;
                         }
                         if (!SameInventoryMoveOwner(observed, command.ExpectedOwner) || generation != command.ExpectedBinding.ResetGeneration ||
@@ -99,7 +99,7 @@ namespace DragLab.Infrastructure
                         db.Exec("COMMIT");
                         committed = true;
                         InvalidateRowsAfterTypedCommit(path, nextCommit);
-                        ScheduleBackup(path, 4);
+                        ScheduleBackup(path, schema);
                         FailureInjection?.Invoke("inventory-move:after-commit");
                         return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Committed,
                             command.ExpectedOwner, nextOwner, null, beforeDigest, afterDigest);
@@ -157,7 +157,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("inventory-move:reconcile");
-                        VerifySchema4Identity(db);
+                        int schema = VerifySelectedAuthorityIdentity(db);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -174,7 +174,7 @@ namespace DragLab.Infrastructure
                             var recovered = ConfirmInventoryMoveReceipt(db, command, current, prior);
                             db.Exec("COMMIT");
                             InvalidateRowsAfterTypedCommit(path, current.CommitId);
-                            ScheduleBackup(path, 4);
+                            ScheduleBackup(path, schema);
                             return recovered;
                         }
                         if (IsInventoryMoveBeforeState(db, command, current, digest, prior.BeforeDigest))

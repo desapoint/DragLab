@@ -26,11 +26,7 @@ namespace DragLab.Infrastructure
                 VerifySchema3Identity(db);
                 return SchemaVersion;
             }
-            if (version == CheckoutSchema.ToString(CultureInfo.InvariantCulture))
-            {
-                VerifySchema4Identity(db);
-                return CheckoutSchema;
-            }
+            if (IsSelectedAuthorityVersion(version)) return VerifySelectedAuthorityIdentity(db);
             throw new NotSupportedException("This save schema cannot service an auxiliary transaction.");
         }
 

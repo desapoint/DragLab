@@ -28,7 +28,10 @@ namespace DragLab.Infrastructure
             bool schema4=SelectedUsesSchema4(FilePath);
             string[] roots = LegacyFixture || schema4 ? new[]{FilePath} :
                 slot=="slot-1" ? new[]{FilePath,LegacyFilePath} : new[]{FilePath};
-            string[] suffixes = {"",".bak",".run",".run.bak",".run.tmp",".tmp","-wal","-shm","-journal",".reset-generation",".reset-intent",".reset-generation.tmp",".reset-intent.tmp",".backup-next",".schema-3.bak",".schema-4.bak"};
+            string[] suffixes = {"",".bak",".run",".run.bak",".run.tmp",".tmp","-wal","-shm","-journal",".reset-generation",".reset-intent",".reset-generation.tmp",".reset-intent.tmp",".backup-next",".schema-3.bak",".schema-4.bak",
+                SqliteStateStore.SelectedSchema5HandoffSuffix, SqliteStateStore.SelectedSchema5HandoffSuffix + ".tmp",
+                SqliteStateStore.SelectedSchema5CandidateSuffix, SqliteStateStore.SelectedSchema5CandidateSuffix + ".next",
+                SqliteStateStore.SelectedSchema5AuthoritySuffix, SqliteStateStore.SelectedSchema5AuthoritySuffix + ".tmp"};
             string archiveMarker=FilePath+IncompatibleResetMarker;
             bool replacementCommitted=false;
             try
@@ -136,15 +139,16 @@ namespace DragLab.Infrastructure
             if(!TryAcquireSelectedStorage(out string storageError))throw new IOException(storageError);
             bool schema4=SelectedUsesSchema4(loadPath);
             RaceCheckpointStore.Drain();MarkSelectedCheckpointVerifiedClean();SqliteStateStore.DrainBackups();SqliteStateStore.Prepare();SqliteStateStore.Invalidate();writeBlocked=false;Status=null;long now=DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;var catalog=MechanicsTransactions.Catalog();
-            if(schema4)SqliteStateStore.PrepareSelectedSchema4();
+            if(schema4)SqliteStateStore.PrepareSelectedSchema5();
             if(schema4&&HasInterruptedIncompatibleReset(loadPath))
             {
                 writeBlocked=true;
                 Status="An interrupted save reset needs to be completed.";
             }
+            bool resumeMigration = schema4 && File.Exists(loadPath + SqliteStateStore.SelectedSchema5HandoffSuffix);
             foreach(string path in new[]{loadPath,loadPath+".bak"}){
                 if(schema4&&writeBlocked)break;
-                if(!File.Exists(path))continue;
+                if(!File.Exists(path) && !(resumeMigration && path == loadPath))continue;
                 if(!schema4&&path==loadPath&&SqliteStateStore.CanInitialize(path))continue;
                 try{
                 var state=schema4
@@ -228,8 +232,7 @@ namespace DragLab.Infrastructure
                 long start=System.Diagnostics.Stopwatch.GetTimestamp();if(!validated)MechanicsOwnership.Ensure(profile,profile.catalog??MechanicsTransactions.Catalog());
                 var preparedReservations=PrepareReservedBuildPublication(source,profile,saveSlot,savePath,saveEpoch);
                 string warning;RaceCheckpointStore.Merge(savePath,profile,false,out warning);DrivingPreferences.Ensure(profile);SqliteStateStore.Prepare();
-                if(schema4)SqliteStateStore.PrepareSelectedSchema4();
-                var snapshot=schema4?SqliteStateStore.CaptureSchema4Legacy(profile,Application.version):SqliteStateStore.LegacyCaptureManaged(profile,Application.version,null);
+                var snapshot=schema4?CaptureSelectedSave(profile,Application.version):SqliteStateStore.LegacyCaptureManaged(profile,Application.version,null);
                 try{SaveMeasurement?.Invoke("database capture + validation",Elapsed(start));}catch(Exception){}
                 start=System.Diagnostics.Stopwatch.GetTimestamp();Task.Run(()=>WriteSelected(savePath,snapshot,schema4)).GetAwaiter().GetResult();
                 try{SaveMeasurement?.Invoke("database transaction + durability",Elapsed(start));}catch(Exception){}
@@ -253,7 +256,7 @@ namespace DragLab.Infrastructure
             if(!TryAcquireSelectedStorage(out string storageError)){Status=storageError;committed=current;return false;}
             string resetSlot,resetPath;long resetEpoch;CaptureSelectedContext(out resetSlot,out resetPath,out resetEpoch);
             bool schema4=SelectedUsesSchema4(resetPath);
-            RaceCheckpointStore.Drain();SqliteStateStore.DrainBackups();committed=current;try{if(writeBlocked)throw new InvalidDataException("Save writes are blocked.");var fresh=current.RestartKeepingPreferences(DragLab.Domain.RuntimeEntropy.UtcNow.Ticks);fresh.storageCommit=current.storageCommit;MechanicsOwnership.Ensure(fresh,current.catalog??MechanicsTransactions.Catalog());SqliteStateStore.Prepare();var snapshot=schema4?SqliteStateStore.CaptureSchema4Legacy(fresh,Application.version):SqliteStateStore.LegacyCaptureManaged(fresh,Application.version,null);var reserved=PrepareReservedBuildPublication(current,fresh,resetSlot,resetPath,resetEpoch);Task.Run(()=>WriteSelected(resetPath,snapshot,schema4,true)).GetAwaiter().GetResult();fresh.storageCommit=snapshot.committed;committed=fresh;bool retired=true;string retireError=null;try{RaceCheckpointStore.Retire(resetPath,false);}catch(Exception error){retired=false;retireError=error.Message;}if(retired){MarkSelectedCheckpointVerifiedClean();Status="Game reset. Settings preserved.";if(snapshot.OwnerReceipt!=null)RegisterValidatedOwner(fresh,resetSlot,resetPath,resetEpoch,snapshot.OwnerReceipt);}else{MarkSelectedCheckpointDirty();InvalidateOwnerProof();Status="Reset committed; checkpoint retirement needs recovery: "+retireError;}PublishReservedBuildContext(reserved,fresh.storageCommit);return true;}catch(Exception error){InvalidateOwnerProof();Status="RESET FAILED: "+error.Message;return false;}
+            RaceCheckpointStore.Drain();SqliteStateStore.DrainBackups();committed=current;try{if(writeBlocked)throw new InvalidDataException("Save writes are blocked.");var fresh=current.RestartKeepingPreferences(DragLab.Domain.RuntimeEntropy.UtcNow.Ticks);fresh.storageCommit=current.storageCommit;MechanicsOwnership.Ensure(fresh,current.catalog??MechanicsTransactions.Catalog());SqliteStateStore.Prepare();var snapshot=schema4?CaptureSelectedSave(fresh,Application.version):SqliteStateStore.LegacyCaptureManaged(fresh,Application.version,null);var reserved=PrepareReservedBuildPublication(current,fresh,resetSlot,resetPath,resetEpoch);Task.Run(()=>WriteSelected(resetPath,snapshot,schema4,true)).GetAwaiter().GetResult();fresh.storageCommit=snapshot.committed;committed=fresh;bool retired=true;string retireError=null;try{RaceCheckpointStore.Retire(resetPath,false);}catch(Exception error){retired=false;retireError=error.Message;}if(retired){MarkSelectedCheckpointVerifiedClean();Status="Game reset. Settings preserved.";if(snapshot.OwnerReceipt!=null)RegisterValidatedOwner(fresh,resetSlot,resetPath,resetEpoch,snapshot.OwnerReceipt);}else{MarkSelectedCheckpointDirty();InvalidateOwnerProof();Status="Reset committed; checkpoint retirement needs recovery: "+retireError;}PublishReservedBuildContext(reserved,fresh.storageCommit);return true;}catch(Exception error){InvalidateOwnerProof();Status="RESET FAILED: "+error.Message;return false;}
         }
     }
 }

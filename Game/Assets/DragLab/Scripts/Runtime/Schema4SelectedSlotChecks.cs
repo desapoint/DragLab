@@ -12,7 +12,7 @@ using UnityEngine;
 
 namespace DragLab.Runtime
 {
-    /// <summary>Production selected-slot activation checks for schema 4.</summary>
+    /// <summary>Production selected-slot activation checks for current-format.</summary>
     public static class Schema4SelectedSlotChecks
     {
         static int count;
@@ -48,7 +48,7 @@ namespace DragLab.Runtime
             if (task == null) return false;
             try
             {
-                if (!task.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Pending schema 4 write exceeded its bounded wait.");
+                if (!task.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Pending current-format write exceeded its bounded wait.");
                 ProfileStore.CompleteValidatedSave(profile, task);
                 return true;
             }
@@ -80,7 +80,7 @@ namespace DragLab.Runtime
             string oldVerificationPath = ProfileStore.VerificationPath;
             string slot = "s07_selected_schema4";
             string legacyPath = Path.Combine(folder, "save-" + slot + ".sqlite3");
-            string schema4Path = Path.Combine(folder, "save-" + slot + ".v4.sqlite3");
+            string selectedPath = Path.Combine(folder, "save-" + slot + ".v4.sqlite3");
             string preferencePath = Path.Combine(folder, "driving-settings.json");
             count = 0;
             report = new StringBuilder("Unity " + Application.unityVersion + ", SQLite " + SqliteNative.Version + Environment.NewLine);
@@ -101,7 +101,7 @@ namespace DragLab.Runtime
                 DrivingPreferences.SaveIfChanged(legacy);
                 string preferenceBytes = File.ReadAllText(preferencePath, Encoding.UTF8);
 
-                ProfileStore.VerificationPath = schema4Path;
+                ProfileStore.VerificationPath = selectedPath;
                 SqliteStateStore.FailureInjection = phase =>
                 {
                     if (phase == "selected-schema4:before-publish") throw new IOException("S07 fresh publication failure injection");
@@ -110,21 +110,21 @@ namespace DragLab.Runtime
                 catch (IOException) { }
                 catch (InvalidOperationException) { }
                 SqliteStateStore.FailureInjection = null;
-                Check(!File.Exists(schema4Path) && !File.Exists(schema4Path + ".bak"),
-                    "fresh schema 4 creation failure before publish leaves no live database or recovery copy");
+                Check(!File.Exists(selectedPath) && !File.Exists(selectedPath + ".bak"),
+                    "fresh current-format creation failure before publish leaves no live database or recovery copy");
 
                 var current = ProfileStore.Load();
                 current.catalog = catalog;
-                Check(File.Exists(schema4Path) && Meta(schema4Path, "commit_id") != null,
-                    "selected v4 slot creates a real committed schema 4 database");
-                Check(JournalMode(schema4Path) == "wal" && JournalMode(schema4Path + ".bak") == "delete",
+                Check(File.Exists(selectedPath) && Meta(selectedPath, "commit_id") != null,
+                    "selected slot creates a real committed current-format database");
+                Check(JournalMode(selectedPath) == "wal" && JournalMode(selectedPath + ".bak") == "delete",
                     "current primary uses WAL and the initial recovery copy is self-contained");
                 Check(File.Exists(preferencePath) && File.ReadAllText(preferencePath, Encoding.UTF8) == preferenceBytes && current.difficulty == 2,
-                    "selected schema 4 slot shares its separate driving preferences");
-                Check(Sha256(legacyPath) == legacyHash, "schema 4 creation leaves the historical profile database byte-identical");
-                Check(SqliteStateStore.ReadSchema4(schema4Path, catalog).LoadedProfile.cash == current.cash,
-                    "strict schema 4 read returns the selected profile");
-                var exported = JsonUtility.FromJson<PlayerProfile>(ProfileSaveCodec.ReadJson(schema4Path));
+                    "selected current-format slot shares its separate driving preferences");
+                Check(Sha256(legacyPath) == legacyHash, "current-format creation leaves the historical profile database byte-identical");
+                Check(SqliteStateStore.ReadSelectedAuthority(selectedPath, catalog).LoadedProfile.cash == current.cash,
+                    "strict current-format read returns the selected profile");
+                var exported = JsonUtility.FromJson<PlayerProfile>(ProfileSaveCodec.ReadJson(selectedPath));
                 Check(exported.cash == current.cash && exported.difficulty == current.difficulty,
                     "explicit JSON export materializes current state and separate preferences");
 
@@ -151,9 +151,9 @@ namespace DragLab.Runtime
                     "failed immediate selected-slot save publishes no candidate state");
 
                 current.cash = checked(durableCash + 23);
-                Check(ProfileStore.TrySave(current), "immediate selected-slot schema 4 save succeeds");
+                Check(ProfileStore.TrySave(current), "immediate selected-slot current-format save succeeds");
                 var reopened = Reload(catalog);
-                Check(reopened.cash == durableCash + 23 && SqliteStateStore.ReadSchema4(schema4Path, catalog).LoadedProfile.cash == reopened.cash,
+                Check(reopened.cash == durableCash + 23 && SqliteStateStore.ReadSelectedAuthority(selectedPath, catalog).LoadedProfile.cash == reopened.cash,
                     "immediate save reopens with exact committed values");
 
                 var pendingFailure = Reload(catalog);
@@ -177,24 +177,24 @@ namespace DragLab.Runtime
                 bool pendingCommitted = CompletePending(pendingSuccess, pending);
                 var afterPendingSuccess = Reload(catalog);
                 Check(pendingCommitted && afterPendingSuccess.cash == pendingCash &&
-                    SqliteStateStore.ReadSchema4(schema4Path, catalog).LoadedProfile.cash == pendingCash,
+                    SqliteStateStore.ReadSelectedAuthority(selectedPath, catalog).LoadedProfile.cash == pendingCash,
                     "successful pending selected-slot save publishes and reopens its exact result");
 
-                string generationBeforeResetText = Meta(schema4Path, "reset_generation");
+                string generationBeforeResetText = Meta(selectedPath, "reset_generation");
                 long generationBeforeReset = long.Parse(generationBeforeResetText, CultureInfo.InvariantCulture);
                 string settingsBeforeReset = File.ReadAllText(preferencePath, Encoding.UTF8);
                 SqliteStateStore.DrainBackups();
-                byte[] primaryBeforeReset = File.ReadAllBytes(schema4Path);
-                string resetIntent = schema4Path + ".reset-intent";
+                byte[] primaryBeforeReset = File.ReadAllBytes(selectedPath);
+                string resetIntent = selectedPath + ".reset-intent";
                 string intentValue = (generationBeforeReset + 1).ToString(CultureInfo.InvariantCulture) + "|" +
-                    Meta(schema4Path, "commit_id");
+                    Meta(selectedPath, "commit_id");
                 File.WriteAllText(resetIntent, intentValue, new UTF8Encoding(false));
-                File.WriteAllText(schema4Path, "damaged primary during reset", new UTF8Encoding(false));
+                File.WriteAllText(selectedPath, "damaged primary during reset", new UTF8Encoding(false));
                 Reload(catalog);
                 Check(ProfileStore.ResetRequired && File.ReadAllText(resetIntent, Encoding.UTF8) == intentValue &&
-                    !SqliteStateStore.IsDatabase(schema4Path),
+                    !SqliteStateStore.IsDatabase(selectedPath),
                     "an older backup cannot settle a reset intent or replace the damaged primary");
-                File.WriteAllBytes(schema4Path, primaryBeforeReset);
+                File.WriteAllBytes(selectedPath, primaryBeforeReset);
                 afterPendingSuccess = Reload(catalog);
                 Check(!ProfileStore.ResetRequired && !File.Exists(resetIntent),
                     "the authentic pre-reset primary can settle its own uncommitted intent");
@@ -206,75 +206,75 @@ namespace DragLab.Runtime
                 SqliteStateStore.FailureInjection = null;
                 var afterResetFailure = Reload(catalog);
                 Check(resetRejected && ReferenceEquals(afterPendingSuccess, unreset) && afterResetFailure.cash == pendingCash &&
-                    Meta(schema4Path, "reset_generation") == generationBeforeResetText && !File.Exists(schema4Path + ".reset-intent"),
+                    Meta(selectedPath, "reset_generation") == generationBeforeResetText && !File.Exists(selectedPath + ".reset-intent"),
                     "startup reconciles a reset intent whose transaction did not commit");
                 afterPendingSuccess = afterResetFailure;
-                Check(ProfileStore.TryReset(afterPendingSuccess, out var reset), "ordinary schema 4 reset commits");
-                Check(long.Parse(Meta(schema4Path, "reset_generation"), CultureInfo.InvariantCulture) > generationBeforeReset &&
+                Check(ProfileStore.TryReset(afterPendingSuccess, out var reset), "ordinary current-format reset commits");
+                Check(long.Parse(Meta(selectedPath, "reset_generation"), CultureInfo.InvariantCulture) > generationBeforeReset &&
                     reset.cars.Count == 0 && reset.parts.Count == 0,
                     "ordinary reset advances generation and clears progression");
                 Check(File.ReadAllText(preferencePath, Encoding.UTF8) == settingsBeforeReset,
-                    "ordinary schema 4 reset preserves separate settings exactly");
+                    "ordinary current-format reset preserves separate settings exactly");
 
                 long committedReset = reset.storageCommit;
-                File.WriteAllBytes(schema4Path, primaryBeforeReset);
+                File.WriteAllBytes(selectedPath, primaryBeforeReset);
                 reset = Reload(catalog);
                 Check(!ProfileStore.ResetRequired && reset.storageCommit == committedReset &&
-                    Meta(schema4Path, "reset_generation") != generationBeforeResetText,
+                    Meta(selectedPath, "reset_generation") != generationBeforeResetText,
                     "a stale primary can recover only from a backup at the committed reset generation");
 
                 reset.cash = checked(reset.cash + 41);
-                Check(ProfileStore.TrySave(reset), "post-reset schema 4 save produces a recoverable current commit");
+                Check(ProfileStore.TrySave(reset), "post-reset current-format save produces a recoverable current commit");
                 SqliteStateStore.DrainBackups();
-                int expectedBackupCash = SqliteStateStore.ReadSchema4(schema4Path + ".bak", catalog).LoadedProfile.cash;
-                File.WriteAllText(schema4Path, "corrupt selected schema 4 primary", new UTF8Encoding(false));
+                int expectedBackupCash = SqliteStateStore.ReadSelectedAuthority(selectedPath + ".bak", catalog).LoadedProfile.cash;
+                File.WriteAllText(selectedPath, "corrupt selected current-format primary", new UTF8Encoding(false));
                 var recovered = Reload(catalog);
                 Check(recovered.cash == expectedBackupCash,
                     "corrupt selected primary is recovered from its authenticated backup");
-                Check(SqliteStateStore.ReadSchema4(schema4Path, catalog).LoadedProfile.cash == recovered.cash,
-                    "backup recovery republishes a strict schema 4 primary");
-                Check(JournalMode(schema4Path) == "wal", "backup recovery restores the selected primary in WAL mode");
+                Check(SqliteStateStore.ReadSelectedAuthority(selectedPath, catalog).LoadedProfile.cash == recovered.cash,
+                    "backup recovery republishes a strict current-format primary");
+                Check(JournalMode(selectedPath) == "wal", "backup recovery restores the selected primary in WAL mode");
 
-                using (var db = new SqliteNative(schema4Path))
+                using (var db = new SqliteNative(selectedPath))
                     db.Exec("DELETE FROM state_meta WHERE name='digest_algorithm'");
                 recovered = Reload(catalog);
                 Check(!ProfileStore.ResetRequired && recovered.cash == expectedBackupCash &&
-                    Meta(schema4Path, "digest_algorithm") == "xor-sha256-records-v2",
+                    Meta(selectedPath, "digest_algorithm") == "xor-sha256-records-v2",
                     "damaged current-format metadata is restored from the verified backup");
 
                 string futureSource = Path.Combine(folder, "future-source.sqlite3");
-                File.Copy(schema4Path + ".bak", futureSource);
+                File.Copy(selectedPath + ".bak", futureSource);
                 // Clone the files while the writer retains the future commit in WAL.
                 // The copied target has no open writer by the time the game opens it.
                 using (var futureWriter = new SqliteNative(futureSource))
                 {
                     futureWriter.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=999");
-                    File.Copy(futureSource, schema4Path, true);
-                    File.Copy(futureSource + "-wal", schema4Path + "-wal", true);
-                    if (File.Exists(schema4Path + "-shm")) File.Delete(schema4Path + "-shm");
+                    File.Copy(futureSource, selectedPath, true);
+                    File.Copy(futureSource + "-wal", selectedPath + "-wal", true);
+                    if (File.Exists(selectedPath + "-shm")) File.Delete(selectedPath + "-shm");
                 }
-                var futureHash = Sha256(schema4Path);
-                var futureWalHash = Sha256(schema4Path + "-wal");
-                var backupHash = Sha256(schema4Path + ".bak");
+                var futureHash = Sha256(selectedPath);
+                var futureWalHash = Sha256(selectedPath + "-wal");
+                var backupHash = Sha256(selectedPath + ".bak");
                 SqliteStateStore.Invalidate();
                 var unsupported = ProfileStore.Load();
                 Check(ProfileStore.ResetRequired && !ProfileStore.TrySave(unsupported) && !ProfileStore.TryReset(unsupported, out _),
                     "future schema blocks ordinary saves and reset until explicit incompatible reset");
-                Check(Sha256(schema4Path) == futureHash && Sha256(schema4Path + ".bak") == backupHash &&
-                    Sha256(schema4Path + "-wal") == futureWalHash,
+                Check(Sha256(selectedPath) == futureHash && Sha256(selectedPath + ".bak") == backupHash &&
+                    Sha256(selectedPath + "-wal") == futureWalHash,
                     "a future WAL is refused without checkpointing, rewriting or replacing the primary");
-                string archiveMarker = schema4Path + ProfileStore.IncompatibleResetMarker;
-                string interruptedArchive = schema4Path + ".interrupted-archive";
+                string archiveMarker = selectedPath + ProfileStore.IncompatibleResetMarker;
+                string interruptedArchive = selectedPath + ".interrupted-archive";
                 File.WriteAllText(archiveMarker, ".interrupted-archive", new UTF8Encoding(false));
-                File.Move(schema4Path, interruptedArchive);
+                File.Move(selectedPath, interruptedArchive);
                 ProfileStore.Load();
-                Check(ProfileStore.ResetRequired && !File.Exists(schema4Path) && Sha256(schema4Path + ".bak") == backupHash,
+                Check(ProfileStore.ResetRequired && !File.Exists(selectedPath) && Sha256(selectedPath + ".bak") == backupHash,
                     "an interrupted archive cannot recover from a backup while the primary is absent");
                 Check(ProfileStore.TryResetIncompatibleSave(out string resetError),
                     "explicit incompatible reset archives and replaces future schema: " + (resetError ?? "ok"));
                 string resetSchema;
-                using (var db = new SqliteNative(schema4Path, true)) resetSchema = db.Scalar("PRAGMA user_version");
-                Check(File.Exists(schema4Path) && resetSchema == "4", "explicit incompatible reset creates a fresh schema 4 selected database");
+                using (var db = new SqliteNative(selectedPath, true)) resetSchema = db.Scalar("PRAGMA user_version");
+                Check(File.Exists(selectedPath) && resetSchema == SqliteStateStore.SelectedSchema5Version.ToString(CultureInfo.InvariantCulture), "explicit incompatible reset creates a fresh current-format selected database");
                 Check(!File.Exists(archiveMarker) && Sha256(interruptedArchive) == futureHash &&
                     File.ReadAllText(preferencePath, Encoding.UTF8) == preferenceBytes,
                     "completed incompatible reset retires its fence and retains the archived future file and preferences");

@@ -32,7 +32,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("checkout:after-begin");
-                        VerifySchema4Identity(db);
+                        int schema = VerifySelectedAuthorityIdentity(db);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         ResolveResetIntent(path, generation, commit);
@@ -99,7 +99,7 @@ namespace DragLab.Infrastructure
                             throw new InvalidDataException("Checkout was fenced by a newer reset.");
                         db.Exec("COMMIT");
                         InvalidateRowsAfterTypedCommit(path, command.Result.CommitAfter);
-                        ScheduleBackup(path, CheckoutSchema);
+                        ScheduleBackup(path, schema);
                         FailureInjection?.Invoke("checkout:after-commit");
                         return new TypedCheckoutWriteOutcome(TypedCheckoutCommitStatus.Committed, command.Result, null, command.Result.CommitAfter);
                     }
@@ -219,7 +219,7 @@ namespace DragLab.Infrastructure
                     db.Exec("BEGIN DEFERRED");
                     try
                     {
-                        VerifySchema4Identity(db);
+                        VerifySelectedAuthorityIdentity(db);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         if (generation != binding.ResetGeneration || generation < initialFloor)

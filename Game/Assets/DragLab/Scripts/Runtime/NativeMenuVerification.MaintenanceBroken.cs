@@ -90,7 +90,7 @@ namespace DragLab.Runtime
             profile.revision++;
             Check(ProfileStore.TrySave(profile), wornOnly ? "Actual selected-car worn and faulted positions plus mixed supply are saved to the current schema-4 owner." : "Actual selected-car broken components and partial supply are saved to the current schema-4 owner.");
 
-            var setup = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+            var setup = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, profile.catalog);
             var durableSetup = setup.LoadedProfile;
             var savedBrake = durableSetup.parts.Single(part => part.instanceId == brakeId);
             var savedMember = durableSetup.parts.Single(part => part.instanceId == pistonId).condition.elements.Single(member => member.id == memberId);
@@ -315,7 +315,7 @@ namespace DragLab.Runtime
                 while (game.MaintenanceReservationState.ToString() != "Failed" && Time.realtimeSinceStartup < holdUntil)
                     yield return new WaitForSecondsRealtime(.1f);
                 SqliteStateStore.FailureInjection = oldFailure;
-                var failedHold = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+                var failedHold = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, profile.catalog);
                 Check(beforeHoldFaults == 1 && game.MaintenanceReservationState.ToString() == "Failed" &&
                       ExactUnchangedOwner(game.Profile) && noHoldRows.RawEquals(CartRowsSnapshot.Capture(game.CartLines)) &&
                       ExactUnchangedOwner(failedHold.LoadedProfile, durable:true) &&
@@ -331,7 +331,7 @@ namespace DragLab.Runtime
                 holdUntil = Time.realtimeSinceStartup + 15f;
                 while (game.MaintenanceReservationState.ToString() != "CheckSave" && Time.realtimeSinceStartup < holdUntil)
                     yield return new WaitForSecondsRealtime(.1f);
-                var committedHold = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+                var committedHold = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, profile.catalog);
                 Check(afterHoldFaults == 1 && game.MaintenanceReservationState.ToString() == "CheckSave" &&
                       game.Profile == profile && game.Profile.parts.Single(part => part.instanceId == brakeId) == brake &&
                       game.Profile.parts.Single(part => part.instanceId == pistonId) == pistons &&
@@ -371,7 +371,7 @@ namespace DragLab.Runtime
                 }
                 while (game.MaintenanceReservationState.ToString() != "Succeeded" && Time.realtimeSinceStartup < holdUntil)
                     yield return new WaitForSecondsRealtime(.1f);
-                staged = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+                staged = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, profile.catalog);
                 Check(game.MaintenanceReservationState == NativeMaintenanceReservationState.Succeeded &&
                       MatchesReviewedHold(game.Profile) && staged.Commit == commitBeforeStage + 1 && MatchesReviewedHold(staged.LoadedProfile),
                     "The verified save publishes the exact reviewed hold once.");
@@ -418,7 +418,7 @@ namespace DragLab.Runtime
             float repeatUntil = Time.realtimeSinceStartup + 15f;
             while (game.MaintenanceReservationState != NativeMaintenanceReservationState.Succeeded &&
                    Time.realtimeSinceStartup < repeatUntil) yield return null;
-            var repeated = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+            var repeated = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, profile.catalog);
             Check(game.MaintenanceReservationState == NativeMaintenanceReservationState.Succeeded && !shell.ModalOpen &&
                   game.Profile == ownerAfterStage && repeated.Commit == staged.Commit && repeated.LoadedProfile.revision == stagedOwner.revision &&
                   MatchesReviewedHold(repeated.LoadedProfile) && repeated.LoadedProfile.inventory.cart.expiresRun == expiresRun,
@@ -442,7 +442,7 @@ namespace DragLab.Runtime
                 "Typed checkout quote retains the exact captured express fee and delivered total.");
             yield return Click(input, "dialogCancel");
             Check(game.Profile.cash == cashBefore && game.CartCount > 0 &&
-                  SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog).LoadedProfile.cash == cashBefore,
+                  SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, profile.catalog).LoadedProfile.cash == cashBefore,
                 "Canceling checkout leaves the typed replacement basket and owner balance unchanged.");
 
             yield return Click(input, "cartCheckout");
@@ -452,12 +452,12 @@ namespace DragLab.Runtime
                 "Reopened typed checkout preserves the captured fee and total after cancel.");
             int cashAtPayment = game.Profile.cash;
             long revisionAtPayment = game.Profile.revision;
-            long commitAtPayment = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog).Commit;
+            long commitAtPayment = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, profile.catalog).Commit;
             yield return Click(input, "dialogConfirm");
             yield return WaitCheckout(() => game.NativeCheckoutState == NativeCartCheckoutState.Succeeded && game.CartCount == 0,
                 15, "Typed maintenance checkout completes once");
 
-            var finalState = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+            var finalState = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, profile.catalog);
             var final = finalState.LoadedProfile;
             var finalCar = final.cars.Single(item => item.instanceId == carId);
             var oldBrake = final.parts.Single(part => part.instanceId == brakeId);

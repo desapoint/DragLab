@@ -25,7 +25,7 @@ namespace DragLab.Infrastructure
             internal void Elapsed(string name,long start)
                 =>Value(name,(Stamp()-start)*1000.0/System.Diagnostics.Stopwatch.Frequency);
         }
-        internal sealed class Snapshot {public List<StateRows.Row> rows;public List<string[]> owners,components,slots;public SqliteTypedProfileData typedData;public long revision,expectedCommit,committed;public string build,content,physics,saveVersion;public SaveTrace trace;internal SqliteStateOwnerReceipt OwnerReceipt;internal TypedStateRecord[] Schema4Rows;}
+        internal sealed class Snapshot {public List<StateRows.Row> rows;public List<string[]> owners,components,slots;public SqliteTypedProfileData typedData;public long revision,expectedCommit,committed;public string build,content,physics,saveVersion;public SaveTrace trace;internal SqliteStateOwnerReceipt OwnerReceipt;internal TypedStateRecord[] Schema4Rows;internal int SelectedAuthorityVersion;}
         static readonly object gate=new object();
         static Migration[] migrations;
         static string cachedPath;static long cachedCommit=-1;static Dictionary<string,StateRows.Row> cachedRows;
@@ -806,7 +806,7 @@ namespace DragLab.Infrastructure
             string preferencePath=Path.Combine(Path.GetDirectoryName(path),"driving-settings.json");
             if(ProfileStore.SelectedUsesSchema4(Primary(path)))
             {
-                var current=ReadSchema4(path,MechanicsTransactions.Catalog()).LoadedProfile;
+                var current=ReadSelectedAuthority(path,MechanicsTransactions.Catalog()).LoadedProfile;
                 if(current==null)throw new InvalidDataException("Unable to materialize the current profile for external JSON export.");
                 DrivingPreferences.ApplyLoadedValues(current,preferencePath);
                 return JsonUtility.ToJson(current);
@@ -846,7 +846,10 @@ namespace DragLab.Infrastructure
                     db.Exec("BEGIN IMMEDIATE");
                     if(schema4)
                     {
-                        VerifySchema4Identity(db);
+                        if (VerifySelectedAuthorityIdentity(db) != snapshot.SelectedAuthorityVersion)
+                            throw new NotSupportedException("Selected save schema changed before acquiring the writer lock.");
+                        if (snapshot.SelectedAuthorityVersion == SelectedSchema5Version)
+                            Schema4ColdProjection.VerifyNoRebuilds(snapshot.rows);
                     }
                     else if(db.Scalar("PRAGMA user_version")!=SchemaVersion.ToString(CultureInfo.InvariantCulture))
                         throw new NotSupportedException("Save schema changed before acquiring the writer lock.");
@@ -994,10 +997,10 @@ namespace DragLab.Infrastructure
                     {
                         if(oldCommit==0||reset)
                         {
-                            if(schema4)CreateSchema4RecoveryCopy(path,db);
+                            if(schema4)CreateSelectedAuthorityRecoveryCopy(path,db,snapshot.SelectedAuthorityVersion);
                             else db.Backup(path+".bak");
                         }
-                        else ScheduleBackup(path,schema4?4:SchemaVersion);
+                        else ScheduleBackup(path,schema4?snapshot.SelectedAuthorityVersion:SchemaVersion);
                     }
                     catch(Exception e){backupWarning="Save is committed; recovery copy scheduling failed: "+e.Message;}
                     try{SaveMeasured(snapshot,"backup scheduling",ref timing);}
@@ -1030,9 +1033,9 @@ namespace DragLab.Infrastructure
                 }
                 try
                 {
-                    if(schema==4)
+                    if(schema==CheckoutSchema || schema==SelectedSchema5Version)
                     {
-                        using(var source=new SqliteNative(path,true))CreateSchema4RecoveryCopy(path,source);
+                        using(var source=new SqliteNative(path,true))CreateSelectedAuthorityRecoveryCopy(path,source,schema);
                         continue;
                     }
                     string version=schema.ToString(CultureInfo.InvariantCulture), temp=path+".backup-next";

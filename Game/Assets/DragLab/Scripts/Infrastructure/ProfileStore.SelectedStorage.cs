@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using DragLab.Domain;
 
 namespace DragLab.Infrastructure
 {
@@ -50,6 +51,12 @@ namespace DragLab.Infrastructure
         {
             if (schema4) SqliteStateStore.WriteSelectedSchema4(path, snapshot, reset);
             else SqliteStateStore.WriteLegacy(path, snapshot, reset);
+        }
+
+        static SqliteStateStore.Snapshot CaptureSelectedSave(PlayerProfile profile, string build, SqliteStateStore.SaveTrace trace = null)
+        {
+            SqliteStateStore.PrepareSelectedSchema5();
+            return SqliteStateStore.CaptureSchema4Legacy(profile, build, trace, SqliteStateStore.SelectedSchema5Version);
         }
 
 #if UNITY_EDITOR

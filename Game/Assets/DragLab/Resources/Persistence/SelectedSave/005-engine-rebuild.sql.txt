@@ -1,0 +1,19 @@
+CREATE TABLE engine_rebuild_jobs (
+  car_id TEXT PRIMARY KEY NOT NULL CHECK(length(car_id)>0) REFERENCES owners(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  job_id TEXT NOT NULL UNIQUE CHECK(length(job_id)>0),
+  engine_id TEXT NOT NULL UNIQUE CHECK(length(engine_id)>0) REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED,
+  started_utc_ticks INTEGER NOT NULL CHECK(started_utc_ticks BETWEEN 1 AND 3155378975999999999),
+  ready_utc_ticks INTEGER NOT NULL CHECK(ready_utc_ticks BETWEEN 2 AND 3155378975999999999 AND ready_utc_ticks>started_utc_ticks),
+  paid_price INTEGER NOT NULL CHECK(paid_price BETWEEN 0 AND 2147483647)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE engine_rebuild_targets (
+  car_id TEXT NOT NULL CHECK(length(car_id)>0),
+  target_order INTEGER NOT NULL CHECK(target_order>=0),
+  part_id TEXT NOT NULL CHECK(length(part_id)>0) REFERENCES part_hardware(part_id) DEFERRABLE INITIALLY DEFERRED,
+  definition_id TEXT NOT NULL CHECK(length(definition_id)>0),
+  replace_part INTEGER NOT NULL CHECK(replace_part IN (0,1)),
+  PRIMARY KEY(car_id,target_order),
+  UNIQUE(car_id,part_id),
+  FOREIGN KEY(car_id) REFERENCES engine_rebuild_jobs(car_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+) STRICT, WITHOUT ROWID;

@@ -11,6 +11,7 @@ namespace DragLab.Infrastructure
     {
         const int MaxDepth = 80;
         static readonly string[] CarFields = { "engineAssemblyId", "tune", "installed/slots" };
+        static readonly string[] RebuildFields = { "engineRebuild" };
         static readonly string[] EngineFields = { "parentVehicleId", "storageId", "tune", "slots" };
         static readonly string[] MarketFields = { "version", "seed", "generation", "guaranteeAtRefresh", "parts" };
         static readonly string[] ConvertedCollections = { "$/parts", "$/looseEngineElements", "$/inventory/dealer",
@@ -50,6 +51,37 @@ namespace DragLab.Infrastructure
             var liveIds = ValidateReferences(cold, registry);
             if (registry != null && registry.Entries.Count != liveIds.Count)
                 throw Invalid("Schema 4 registry contains an unreferenced positive entry.");
+        }
+
+        internal static List<StateRows.Row> StripRebuilds(IEnumerable<StateRows.Row> source)
+        {
+            var rows = new List<StateRows.Row>();
+            foreach (var row in source)
+            {
+                RejectSplitRebuild(row);
+                string payload = row.path == "$/cars" ? Rewrite(row.json, field => field == "engineRebuild") : row.json;
+                rows.Add(payload == row.json ? row : new StateRows.Row
+                {
+                    path = row.path, key = row.key, order = row.order, json = payload
+                });
+            }
+            return rows;
+        }
+
+        internal static void VerifyNoRebuilds(IEnumerable<StateRows.Row> source)
+        {
+            foreach (var row in source)
+            {
+                RejectSplitRebuild(row);
+                if (row.path == "$/cars" && Object(row.json).Any(field => field.Key == "engineRebuild"))
+                    throw Invalid("Typed rebuild state also exists in the cold car row.");
+            }
+        }
+
+        static void RejectSplitRebuild(StateRows.Row row)
+        {
+            if (ForbiddenOwnerPath(row.path, "$/cars/", RebuildFields))
+                throw Invalid("Unexpected split rebuild state in the cold profile.");
         }
 
         static bool ConvertedRow(StateRows.Row row)

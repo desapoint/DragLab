@@ -138,10 +138,11 @@ namespace DragLab.Infrastructure
                 if (delta.After == null) deletions.Add(key);
             }
 
-            var ordered = ScopedAuxiliaryTables.Take(1).Concat(Tables).Concat(ScopedAuxiliaryTables.Skip(1)).ToArray();
+            var applicableTables = TablesFor(db);
+            var ordered = ScopedAuxiliaryTables.Take(1).Concat(applicableTables).Concat(ScopedAuxiliaryTables.Skip(1)).ToArray();
             var affected = ordered.Where(table => physicalTables.Contains(table.Name));
             deletions.UnionWith(FindUniqueHoldersToStage(before, after, ReadUniqueIndexes(db, affected)));
-            if (deletions.Count != 0) ExpandCascadeClosure(before, deletions, ReadCascadeForeignKeys(db));
+            if (deletions.Count != 0) ExpandCascadeClosure(before, deletions, ReadCascadeForeignKeys(db, applicableTables));
 
             // Release old keys and declared cascade children before inserting new
             // claimants. A cascade into any omitted key aborts this transaction.

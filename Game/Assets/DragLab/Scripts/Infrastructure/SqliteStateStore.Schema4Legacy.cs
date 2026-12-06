@@ -11,13 +11,22 @@ namespace DragLab.Infrastructure
     {
         // Only unconverted commands use this bridge. Capture completes on the
         // owner thread. The database worker sees owned values and cold rows only.
-        internal static Snapshot CaptureSchema4Legacy(PlayerProfile profile, string build, SaveTrace trace = null)
+        internal static Snapshot CaptureSchema4Legacy(PlayerProfile profile, string build, SaveTrace trace = null,
+            int selectedAuthorityVersion = CheckoutSchema)
         {
             if (profile == null) throw new ArgumentNullException(nameof(profile));
+            if (selectedAuthorityVersion != CheckoutSchema && selectedAuthorityVersion != SelectedSchema5Version)
+                throw new ArgumentOutOfRangeException(nameof(selectedAuthorityVersion));
             Prepare();
             var snapshot = LegacyCaptureManaged(profile, build, trace);
+            snapshot.SelectedAuthorityVersion = selectedAuthorityVersion;
             snapshot.Schema4Rows = Schema4CheckoutProfile.Capture(profile);
             snapshot.rows = Schema4ColdProjection.Strip(snapshot.rows);
+            if (selectedAuthorityVersion == SelectedSchema5Version)
+            {
+                snapshot.Schema4Rows = snapshot.Schema4Rows.Concat(TypedEngineRebuildRecords.Capture(profile)).ToArray();
+                snapshot.rows = Schema4ColdProjection.StripRebuilds(snapshot.rows);
+            }
             return snapshot;
         }
 
@@ -31,9 +40,10 @@ namespace DragLab.Infrastructure
             return new SqliteNative(path, create: false);
         }
 
-        static void CreateSchema4RecoveryCopy(string path, SqliteNative source)
+        static void CreateSelectedAuthorityRecoveryCopy(string path, SqliteNative source, int expectedSchema)
         {
-            if (source.Scalar("PRAGMA user_version") != "4") return;
+            string version = expectedSchema.ToString(CultureInfo.InvariantCulture);
+            if (source.Scalar("PRAGMA user_version") != version) return;
             string temporary = path + ".backup-next-" + Guid.NewGuid().ToString("N");
             try
             {
@@ -42,16 +52,19 @@ namespace DragLab.Infrastructure
                 using (var copy = new SqliteNative(temporary))
                 {
                     if (copy.Scalar("PRAGMA journal_mode=DELETE") != "delete")
-                        throw new IOException("Schema 4 recovery copy is not self-contained.");
+                        throw new IOException("Selected save recovery copy is not self-contained.");
                     copy.Exec("BEGIN");
-                    VerifySchema4Identity(copy);
+                    if (VerifySelectedAuthorityIdentity(copy) != expectedSchema)
+                        throw new InvalidDataException("Selected save recovery copy changed schema.");
                     generation = VerifyMigrationClock(copy, "reset_generation", true);
                     commit = VerifyMigrationClock(copy, "commit_id", true);
                     long revision = VerifyMigrationClock(copy, "ledger_revision", true);
                     if (copy.Scalar("PRAGMA quick_check") != "ok" || copy.Query("PRAGMA foreign_key_check").Count != 0)
-                        throw new InvalidDataException("Schema 4 recovery copy has invalid structure or ownership references.");
+                        throw new InvalidDataException("Selected save recovery copy has invalid structure or ownership references.");
                     var history = TypedCheckoutReceiptStorage.ReadCanonicalHistory(copy, generation, commit, revision);
-                    VerifySchema4LegacyIntegrity(copy, Rows(copy), Schema4CheckoutTables.Read(copy), commit, generation, revision, history);
+                    var residual = Rows(copy);
+                    if (expectedSchema == SelectedSchema5Version) Schema4ColdProjection.VerifyNoRebuilds(residual.Values);
+                    VerifySchema4LegacyIntegrity(copy, residual, Schema4CheckoutTables.Read(copy), commit, generation, revision, history);
                     copy.Exec("COMMIT");
                 }
                 lock (gate)
@@ -61,14 +74,14 @@ namespace DragLab.Infrastructure
                     using (var current = new SqliteNative(path, create: false))
                     {
                         current.Exec("BEGIN IMMEDIATE");
-                        if (current.Scalar("PRAGMA user_version") != "4" ||
+                        if (current.Scalar("PRAGMA user_version") != version ||
                             generation != VerifyMigrationClock(current, "reset_generation", true) ||
                             generation < ResetFloor(path))
                             return;
                         string recovery = path + ".bak";
                         if (File.Exists(recovery) && IsSelfContainedBackup(recovery))
                         {
-                            if (RecoveryCopyIsNewer(recovery, generation, commit)) return;
+                            if (RecoveryCopyIsNewer(recovery, version, generation, commit)) return;
                             File.Replace(temporary, recovery, null);
                         }
                         else
@@ -84,12 +97,12 @@ namespace DragLab.Infrastructure
             }
         }
 
-        static bool RecoveryCopyIsNewer(string path, long generation, long commit)
+        static bool RecoveryCopyIsNewer(string path, string version, long generation, long commit)
         {
             try
             {
                 using (var db = new SqliteNative(path, true))
-                    return db.Scalar("PRAGMA user_version") == "4" &&
+                return db.Scalar("PRAGMA user_version") == version &&
                         VerifyMigrationClock(db, "reset_generation", true) == generation &&
                         VerifyMigrationClock(db, "commit_id", true) > commit;
             }
@@ -114,7 +127,7 @@ namespace DragLab.Infrastructure
             db.Exec("BEGIN IMMEDIATE");
             try
             {
-                if (db.Scalar("PRAGMA user_version") == "4" &&
+                if (IsSelectedAuthorityVersion(db.Scalar("PRAGMA user_version")) &&
                     VerifyMigrationClock(db, "reset_generation", true) == generation &&
                     VerifyMigrationClock(db, "commit_id", true) >= commit && ResetFloor(path) <= generation)
                 {

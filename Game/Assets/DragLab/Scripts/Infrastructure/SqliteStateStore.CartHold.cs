@@ -29,7 +29,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("cart-hold:after-begin");
-                        VerifySchema4Identity(db);
+                        int schema = VerifySelectedAuthorityIdentity(db);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -102,7 +102,7 @@ namespace DragLab.Infrastructure
                         db.Exec("COMMIT");
                         committed = true;
                         InvalidateRowsAfterTypedCommit(path, nextCommit);
-                        ScheduleBackup(path, 4);
+                        ScheduleBackup(path, schema);
                         FailureInjection?.Invoke("cart-hold:after-commit");
                         return new TypedCartHoldWriteOutcome(TypedCartHoldWriteStatus.Committed,
                             command.ExpectedOwner, nextOwner, null, beforeDigest, nextDigest, beforeHold, command.HoldRows);
@@ -150,7 +150,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("cart-hold:reconcile");
-                        VerifySchema4PrimaryRows(db);
+                        VerifySelectedPrimaryRows(db);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);

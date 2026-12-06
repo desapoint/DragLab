@@ -128,7 +128,7 @@ namespace DragLab.Runtime
             int cartCountBefore = game.CartCount;
             string baselineOwnerFacts = InventoryMoveOwnerFacts(profile, engineId, oldPart.instanceId, spareId);
             var engineBeforeInstall = engine;
-            var durableBaseline = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+            var durableBaseline = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, profile.catalog);
             Check(InventoryMoveOwnerFacts(durableBaseline.LoadedProfile, engineId, oldPart.instanceId, spareId) ==
                   InventoryMoveOwnerFacts(profile, engineId, oldPart.instanceId, spareId),
                 "Fixture setup is durably reopened before testing native moves.");
@@ -179,7 +179,7 @@ namespace DragLab.Runtime
                 releaseTransaction.Set();
                 yield return InventoryMoveWaitForState("Failed", 15f, "pre-commit direct move settles as a definite failure");
                 SqliteStateStore.FailureInjection = previousFailure;
-                var rolledBack = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, profile.catalog);
+                var rolledBack = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, profile.catalog);
                 Check(beforeCommitFaults == 1 && shell.ModalOpen && game.Profile == profile &&
                       InventoryMoveOwnerFacts(game.Profile, engineId, oldPart.instanceId, spareId) == baselineOwnerFacts &&
                       InventoryMoveOwnerFacts(rolledBack.LoadedProfile, engineId, oldPart.instanceId, spareId) == baselineOwnerFacts &&
@@ -200,7 +200,7 @@ namespace DragLab.Runtime
             oldPart = installedProfile.parts.Single(part => part.instanceId == originalPiston.instanceId);
             spare = installedProfile.parts.Single(part => part.instanceId == spareId);
             var installedBinding = engine.slots.Single(binding => binding.slot == PartCategory.Pistons.ToString());
-            var reopenedInstall = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, installedProfile.catalog);
+            var reopenedInstall = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, installedProfile.catalog);
             Check(ReferenceEquals(engineBeforeInstall, engine) && engine.instanceId == engineId && string.IsNullOrEmpty(engine.parentVehicleId) &&
                   installedBinding.partInstanceId == spareId && spare.location == PartLocation.Assembly && spare.ownerId == engineId &&
                   oldPart.location == PartLocation.Inventory && oldPart.condition.elements[0].health == .41f &&
@@ -237,7 +237,7 @@ namespace DragLab.Runtime
                 };
                 yield return Click(input, "dialogConfirm");
                 yield return InventoryMoveWaitForState("CheckSave", 15f, "lost direct-move acknowledgement requires Check save");
-                var durableRemoval = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, installedProfile.catalog);
+                var durableRemoval = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, installedProfile.catalog);
                 var durableEngine = durableRemoval.LoadedProfile.engines.Single(item => item.instanceId == engineId);
                 var durablePart = durableRemoval.LoadedProfile.parts.Single(part => part.instanceId == spareId);
                 Check(afterCommitFaults == 1 && shell.ModalOpen &&
@@ -280,7 +280,7 @@ namespace DragLab.Runtime
             engine = finalProfile.engines.Single(item => item.instanceId == engineId);
             oldPart = finalProfile.parts.Single(part => part.instanceId == originalPiston.instanceId);
             spare = finalProfile.parts.Single(part => part.instanceId == spareId);
-            var reopenedRemoval = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, finalProfile.catalog);
+            var reopenedRemoval = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, finalProfile.catalog);
             var reopenedEngine = reopenedRemoval.LoadedProfile.engines.Single(item => item.instanceId == engineId);
             var reopenedSpare = reopenedRemoval.LoadedProfile.parts.Single(part => part.instanceId == spareId);
             Check(engine.instanceId == engineId && string.IsNullOrEmpty(engine.parentVehicleId) &&
@@ -316,7 +316,7 @@ namespace DragLab.Runtime
             yield return InventoryMoveWaitForButton("dialogConfirm", true, 15f, "review still shows the selected spare before the durable hold check");
             yield return Click(input, "dialogConfirm");
             yield return InventoryMoveWaitForState("Failed", 15f, "authoritative hold on the exact spare rejects the move");
-            var reopenedConflict = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, contested.catalog);
+            var reopenedConflict = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, contested.catalog);
             Check(reopenedConflict.Commit == conflictCommit && InventoryMoveOperationCount() == 2 &&
                   InventoryMoveHoldFacts(reopenedConflict.LoadedProfile) == conflictingHold &&
                   reopenedConflict.LoadedProfile.parts.Single(item => item.instanceId == spareId).location == PartLocation.Inventory &&
@@ -351,7 +351,7 @@ namespace DragLab.Runtime
             yield return InventoryMoveWaitForButton("dialogConfirm", true, 15f, "install is available without a reference car");
             yield return Click(input, "dialogConfirm");
             yield return InventoryMoveWaitForState("Succeeded", 15f, "install into an empty stored-engine slot succeeds with no owned car");
-            var reopenedNoCar = SqliteStateStore.ReadSchema4(ProfileStore.FilePath, noCar.catalog);
+            var reopenedNoCar = SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath, noCar.catalog);
             Check(!shell.ModalOpen && ReferenceEquals(game.Profile, noCar) && reopenedNoCar.Commit == noCarCommit + 1 &&
                   reopenedNoCar.LoadedProfile.cars.Count == 0 && reopenedNoCar.LoadedProfile.cash == noCarCash &&
                   InventoryMoveReceiptFacts(reopenedNoCar.LoadedProfile) == noCarReceipts && InventoryMoveOperationCount() == 3 &&

@@ -132,7 +132,7 @@ namespace DragLab.Runtime
             profile.revision++;
             MechanicsOwnership.Ensure(profile,profile.catalog);
             Check(ProfileStore.TrySave(profile),"Named worn donor assembly is saved to the current schema-4 owner.");
-            var setup=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,profile.catalog).LoadedProfile;
+            var setup=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,profile.catalog).LoadedProfile;
             Check(setup!=null&&setup.selectedOwnedVehicleId==receiverId&&setup.cars.Find(car=>car.instanceId==receiverId).engineAssemblyId==oldEngineId&&
                 setup.engines.Find(engine=>engine.instanceId==donorEngineId).parentVehicleId==""&&
                 setup.engines.Find(engine=>engine.instanceId==donorEngineId).customName=="S07 interop donor"&&
@@ -156,7 +156,7 @@ namespace DragLab.Runtime
                 "first typed checkout succeeds before engine workshop swap");
             var firstResult=NativeCheckoutReceipt(firstOperationId);
             byte[] firstResultBytes=NativeCheckoutReceiptBytes(firstOperationId);
-            var firstDurable=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+            var firstDurable=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
             Check(firstResult.CashBefore==firstCashBefore&&firstResult.CashAfter==game.Profile.cash&&
                 firstResult.CashAfter==firstCashBefore-firstQuote.Terms.NetTotal&&
                 firstDurable.LoadedProfile.revision==firstRevision+1&&firstDurable.Commit==firstCommit+1&&
@@ -176,7 +176,7 @@ namespace DragLab.Runtime
                 game.Profile.inventory.cart.supply.Sum(entry=>entry.units)==1&&
                 game.Profile.inventory.cart.supply.Single().definitionId==secondDefinitionId,
                 "Distinct one-local/one-express stock is reserved for the combined engine-swap cart.");
-            var durableBefore=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+            var durableBefore=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
             var liveBefore=game.Profile;
             var proofBefore=NativeCheckoutDatabaseProof();
             Check(!string.IsNullOrEmpty(proofBefore.Digest)&&proofBefore.TypedReceipts==1&&
@@ -213,7 +213,7 @@ namespace DragLab.Runtime
             {
                 SqliteStateStore.FailureInjection=oldFailure;
             }
-            var failedDurable=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+            var failedDurable=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
             Check(injectedFailures==1&&shell.ModalOpen&&ReferenceEquals(game.Profile,liveBefore)&&game.Profile.SelectedCar.engineAssemblyId==oldEngineId&&
                 game.Profile.revision==revisionBeforeSwap&&game.Profile.cash==cashBeforeSwap&&game.CartCount==2&&
                 CartReservations.Matches(game.Profile,receiverId,game.CartLines)&&
@@ -231,7 +231,7 @@ namespace DragLab.Runtime
                 "Fresh engine-swap preview retains the unchanged reserved cart total.");
             yield return Click(input,"dialogConfirm");
 
-            var after=SqliteStateStore.ReadSchema4(ProfileStore.FilePath,game.Profile.catalog);
+            var after=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
             var saved=after.LoadedProfile;
             var installed=saved.engines.Find(engine=>engine.instanceId==donorEngineId);
             var displaced=saved.engines.Find(engine=>engine.instanceId==oldEngineId);

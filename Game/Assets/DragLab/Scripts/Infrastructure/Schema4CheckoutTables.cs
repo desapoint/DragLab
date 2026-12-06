@@ -51,6 +51,10 @@ namespace DragLab.Infrastructure
         // Kind codes: T=text, I=64-bit INTEGER, B=bounded BLOB; lowercase is nullable.
         static readonly Table[] Tables =
         {
+            // Keep the job before its ordered targets for parent-first insertion.
+            // Reverse deletion then removes targets before their job.
+            new Table("engine_rebuild_jobs", "car_id,job_id,engine_id,started_utc_ticks,ready_utc_ticks,paid_price", "TTTIII", 0),
+            new Table("engine_rebuild_targets", "car_id,target_order,part_id,definition_id,replace_part", "TITTI", 0, 1),
             new Table("part_hardware", "part_id,owned_order,definition_id,value_version,location,owner_id,slot,storage_id", "TiTIIttt", 0),
             new Table("part_conditions", "part_id,health_bits,failed,failure_reason,running_seconds_bits,distance_m_bits,stress_exposure_bits,temperature_c_bits,slip_energy_j_bits,deposits_bits,leak_severity_bits,adjustment_error_bits,service_wear_remainder_bits,service_count,recondition_count,last_service,members_present,clutch_version,clutch_oil_litres_bits,clutch_oil_condition_bits", "TIItIIIIIIIIIIItIiii", 0),
             new Table("part_members", "member_id,part_id,member_order,type_tag,element_definition_id,role,cylinder,valve,health_bits,severity_bits,wear_remainder_bits,fault,tire_failed,tire_failure_reason,tire_temperature_c_bits,tire_slip_energy_j_bits,tire_distance_m_bits,tire_last_contact_work_j_bits,tire_consumed_life_bits,tire_running_seconds_bits", "TtiItTIIIIIIitiiiiii", 0),
@@ -70,6 +74,9 @@ namespace DragLab.Infrastructure
         };
 
         static readonly Dictionary<string, Table> ByName = Tables.ToDictionary(table => table.Name, StringComparer.Ordinal);
+        static readonly Table[] PredecessorTables = Tables.Where(table => !TypedEngineRebuildRecords.IsEngineRebuildTable(table.Name)).ToArray();
+
+        static Table[] TablesFor(SqliteNative db) => db.Scalar("PRAGMA user_version") == "5" ? Tables : PredecessorTables;
 
         internal static bool Contains(string table) => table != null && ByName.ContainsKey(table);
 
@@ -78,7 +85,7 @@ namespace DragLab.Infrastructure
             if (db == null) throw new ArgumentNullException(nameof(db));
             if (!db.IsInTransaction) throw new InvalidOperationException("Schema 4 checkout reads require a caller-owned transaction.");
             var result = new List<TypedStateRecord>();
-            foreach (var table in Tables)
+            foreach (var table in TablesFor(db))
             {
                 var rows = db.QueryValues(table.SelectSql, table.Name == TypedActiveTuneRecord.Table ? TypedActiveTuneRecord.MaximumPayloadBytes : 0);
                 foreach (var values in rows)
@@ -128,23 +135,24 @@ namespace DragLab.Infrastructure
 
             var oldRows = IndexRows(prior, "prior");
             var newRows = IndexRows(desired, "desired");
-            var uniqueIndexes = ReadUniqueIndexes(db);
+            var applicableTables = TablesFor(db);
+            var uniqueIndexes = ReadUniqueIndexes(db, applicableTables);
             // Free unique tuples before moving rows or inserting their new claimants.
             var deleteSet = FindUniqueHoldersToStage(oldRows, newRows, uniqueIndexes);
             foreach (var key in oldRows.Keys)
                 if (!newRows.ContainsKey(key)) deleteSet.Add(key);
-            if (deleteSet.Count != 0) ExpandCascadeClosure(oldRows, deleteSet, ReadCascadeForeignKeys(db));
+            if (deleteSet.Count != 0) ExpandCascadeClosure(oldRows, deleteSet, ReadCascadeForeignKeys(db, applicableTables));
 
             // Delete the explicit affected closure child-first. Foreign keys stay ON;
             // deferred constraints permit owner/parent swaps within this transaction.
-            foreach (var table in Tables.Reverse())
+            foreach (var table in applicableTables.Reverse())
                 using (var statement = db.Prepare(DeleteSql(table)))
                     foreach (var key in deleteSet.Where(k => k.Table == table.Name))
                         if (oldRows.TryGetValue(key, out var row)) statement.Execute(KeyValues(table, row));
 
             // Apply non-staged changes by key, then reinsert only additions and rows
             // removed as part of the cascade closure. Table order is parent-first.
-            foreach (var table in Tables)
+            foreach (var table in applicableTables)
             {
                 string updateSql = UpdateSql(table);
                 using (var update = db.Prepare(updateSql))
@@ -265,10 +273,10 @@ namespace DragLab.Infrastructure
             return signature.ToString();
         }
 
-        static List<ForeignKey> ReadCascadeForeignKeys(SqliteNative db)
+        static List<ForeignKey> ReadCascadeForeignKeys(SqliteNative db, IEnumerable<Table> selected)
         {
             var result = new List<ForeignKey>();
-            foreach (var child in Tables)
+            foreach (var child in selected)
             {
                 var rows = db.Query("PRAGMA foreign_key_list('" + child.Name + "')");
                 foreach (var group in rows.Where(r => r.Length >= 7 && string.Equals(r[6], "CASCADE", StringComparison.OrdinalIgnoreCase)).GroupBy(r => r[0]))

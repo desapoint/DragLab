@@ -172,7 +172,7 @@ Direct individual member installation, stored tire swaps and paid or owned store
 
 ### S09c rebuild storage prerequisite
 
-Start and Collect need durable typed storage for the active rebuild deadline and ordered work list. Independent high review approved the narrow migration 005 proposal before implementation. Retain the current save path and verify the exact schema-4 predecessor and schema-5 recovery copies before enabling writes. The next increment is the storage implementation for this record family. [Reviewed storage proposal](save-refactor/S09C_REBUILD_STORAGE.md).
+Migration 005 makes the active rebuild deadline and ordered work list durable as typed rows. The selected save path stays the same. Fresh saves, both reset interruption cases, exact predecessor migration, and new-format recovery passed. Refill, both maintenance reservation routes, checkout, whole-part moves, individual installs, and the existing rebuild controls passed on the frozen Windows build. The next increment converts Start and Collect to scoped worker commands. [Reviewed storage proposal](save-refactor/S09C_REBUILD_STORAGE.md) · [Implementation evidence](save-refactor/EXECUTION.md#s09c-typed-rebuild-storage).
 
 ## Measurements and correctness gates
 

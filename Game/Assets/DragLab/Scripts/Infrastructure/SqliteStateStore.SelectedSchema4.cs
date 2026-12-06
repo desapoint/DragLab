@@ -13,7 +13,10 @@ namespace DragLab.Infrastructure
     {
         const string SelectedSchema4Resource = "Persistence/SelectedSave/004-checkout-authority.sql";
         static readonly string[] SelectedSaveFamilySuffixes = { "", ".bak", ".schema-3.bak", ".schema-4.bak", "-wal", "-shm", "-journal",
-            ".reset-generation", ".reset-intent", ".reset-generation.tmp", ".reset-intent.tmp", ".backup-next" };
+            ".reset-generation", ".reset-intent", ".reset-generation.tmp", ".reset-intent.tmp", ".backup-next",
+            SelectedSchema5HandoffSuffix, SelectedSchema5HandoffSuffix + ".tmp",
+            SelectedSchema5CandidateSuffix, SelectedSchema5CandidateSuffix + ".next",
+            SelectedSchema5AuthoritySuffix, SelectedSchema5AuthoritySuffix + ".tmp" };
         static string selectedSchema4Sql;
 
         // Call on the owner thread before a selected-save worker is scheduled.
@@ -36,13 +39,22 @@ namespace DragLab.Infrastructure
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
             if (snapshot.Schema4Rows == null || snapshot.rows == null || snapshot.typedData == null)
                 throw new InvalidOperationException("A selected schema 4 save requires an owner-thread schema 4 snapshot.");
-            string migrationSql = selectedSchema4Sql;
+            bool schema5 = snapshot.SelectedAuthorityVersion == SelectedSchema5Version;
+            if (schema5) RequirePreparedSelectedSchema5();
+            else if (snapshot.SelectedAuthorityVersion != 4)
+                throw new InvalidOperationException("Selected writer requires schema 4 or schema 5 owner capture.");
+            string migrationSql = schema5 ? selectedSchema5Sql : selectedSchema4Sql;
             if (migrationSql == null)
-                throw new InvalidOperationException("Prepare selected schema 4 storage on the owner thread before dispatch.");
+                throw new InvalidOperationException("Prepare selected save storage on the owner thread before dispatch.");
 
             path = Path.GetFullPath(path);
             if (File.Exists(path))
             {
+                if (schema5 && File.Exists(path + SelectedSchema5HandoffSuffix))
+                    throw new IOException("Finish the selected migration before writing to the save.");
+                if (SelectedVersion(path) != snapshot.SelectedAuthorityVersion)
+                    throw new InvalidDataException("Selected save schema changed before the scoped write.");
+                if (schema5) RecordSelectedSchema5Authority(path);
                 WriteSchema4Legacy(path, snapshot, reset);
                 return;
             }
@@ -54,13 +66,15 @@ namespace DragLab.Infrastructure
             string stage = path + ".selected-stage-" + Guid.NewGuid().ToString("N");
             try
             {
-                CreateEmptySchema4Stage(stage, migrationSql);
+                if (schema5) CreateEmptySchema5Stage(stage);
+                else CreateEmptySchema4Stage(stage, migrationSql);
                 WriteSchema4Legacy(stage, snapshot, false);
                 FreezeAndVerifySelectedSchema4(stage);
                 string stagedBackup = stage + ".bak";
                 bool hasBackup = File.Exists(stagedBackup) && IsSelfContainedBackup(stagedBackup) &&
                     VerifySelectedSchema4Copy(stagedBackup, allowMissingCatalog: true);
                 FailureInjection?.Invoke("selected-schema4:before-publish");
+                if (schema5) FailureInjection?.Invoke("selected-schema5:before-publish");
 
                 // Move never overwrites an existing destination. The caller's slot
                 // lease serializes this publish check with all selected-save writers.
@@ -89,6 +103,7 @@ namespace DragLab.Infrastructure
                     }
                 }
                 else backupWarning = "Save committed; initial recovery copy is unavailable.";
+                if (schema5) RecordSelectedSchema5Authority(path);
             }
             catch
             {
@@ -106,7 +121,39 @@ namespace DragLab.Infrastructure
             if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("A selected save path is required.", nameof(path));
             if (catalog == null) throw new ArgumentNullException(nameof(catalog));
             path = Path.GetFullPath(path);
-            Prepare();
+            RequirePreparedSelectedSchema5();
+            if (File.Exists(path + SelectedSchema5HandoffSuffix) || !File.Exists(path) || SelectedVersion(path) != SelectedSchema5Version)
+                InstallSelectedSchema5(path, catalog);
+            return ReadSelectedSchema4Current(path, catalog);
+        }
+
+        static SqliteStateLoadResult ReadSelectedSchema4Exact(string path, MechanicalCatalog catalog)
+        {
+            if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("A selected save path is required.", nameof(path));
+            if (catalog == null) throw new ArgumentNullException(nameof(catalog));
+            path = Path.GetFullPath(path);
+            RequirePreparedSelectedSchema5();
+            if (!File.Exists(path)) throw new FileNotFoundException("Selected schema 4 primary is missing.", path);
+            using (var db = new SqliteNative(path, true, create: false))
+            {
+                db.Exec("BEGIN");
+                try
+                {
+                    var result = ReadValidatedSelectedSnapshot(db, catalog, CheckoutSchema);
+                    db.Exec("COMMIT");
+                    return result;
+                }
+                catch
+                {
+                    if (db.IsInTransaction) db.Exec("ROLLBACK");
+                    throw;
+                }
+            }
+        }
+
+        static SqliteStateLoadResult ReadSelectedSchema4Current(string path, MechanicalCatalog catalog)
+        {
+            RequirePreparedSelectedSchema5();
             if (!File.Exists(path)) throw new FileNotFoundException("Selected schema 4 primary is missing.", path);
             long initialMarkerFloor = ReadSelectedResetMarker(path);
             lock (gate)
@@ -120,12 +167,13 @@ namespace DragLab.Infrastructure
                     db.Exec("BEGIN IMMEDIATE");
                     try
                     {
-                        var state = ReadValidatedSelectedSchema4(db, catalog);
+                        var state = ReadValidatedSelectedSnapshot(db, catalog, SelectedSchema5Version);
                         ResolveResetIntent(path, state.Generation, state.Commit);
                         long finalFloor = ResetFloor(path);
                         if (state.Generation < Math.Max(initialMarkerFloor, finalFloor))
                             throw new InvalidDataException("Selected primary predates the committed reset floor.");
                         db.Exec("COMMIT");
+                        RecordSelectedSchema5Authority(path);
                         try { EnableSelectedSchema4Wal(db); }
                         catch (Exception error) { backupWarning = "Selected save loaded; WAL setup failed: " + error.Message; }
                         result = state;
@@ -150,14 +198,21 @@ namespace DragLab.Infrastructure
             backup = string.IsNullOrWhiteSpace(backup) ? primary + ".bak" : Path.GetFullPath(backup);
             if (!string.Equals(backup, primary + ".bak", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Selected recovery must use the canonical .bak path.");
-            Prepare();
+            RequirePreparedSelectedSchema5();
             long initialMarkerFloor = ReadSelectedResetMarker(primary);
             lock (gate)
             {
+                ResumeSelectedSchema5Handoff(primary, catalog);
+                bool requireSchema5 = File.Exists(primary + SelectedSchema5AuthoritySuffix);
                 if (File.Exists(primary))
                 {
                     try
                     {
+                        if (IsDatabase(primary))
+                        {
+                            using var header = new SqliteNative(primary, true, create: false);
+                            requireSchema5 |= header.Scalar("PRAGMA user_version") == "5";
+                        }
                         ClassifySelectedPrimary(primary);
                         try { return ReadSelectedSchema4(primary, catalog); }
                         catch (Exception error) when (error is IOException || error is InvalidDataException)
@@ -180,21 +235,25 @@ namespace DragLab.Infrastructure
                 if (!IsSelfContainedBackup(backup)) throw new InvalidDataException("Selected recovery copy is not self-contained.");
 
                 string temporary = primary + ".selected-recover-" + Guid.NewGuid().ToString("N");
+                string backupStage = temporary + ".bak-stage";
                 string corrupt = primary + ".corrupt-" + RuntimeEntropy.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
                 var moved = new List<KeyValuePair<string, string>>();
+                bool primaryPublished = false;
                 try
                 {
-                    using (var source = new SqliteNative(backup, true, create: false)) source.Backup(temporary);
-                    if (!IsSelfContainedBackup(temporary))
-                        throw new InvalidDataException("Selected recovery copy is not self-contained after staging.");
+                    CopySelfContained(backup, temporary);
                     SqliteStateLoadResult recovered;
+                    int version;
                     using (var staged = new SqliteNative(temporary, true, create: false))
                     {
                         ClassifySelectedSchema4Pragmas(staged);
                         staged.Exec("BEGIN");
                         try
                         {
-                            recovered = ReadValidatedSelectedSchema4(staged, catalog);
+                            version = VerifySelectedAuthorityIdentity(staged);
+                            if (version == 4 && requireSchema5)
+                                throw new NotSupportedException("An older backup cannot replace this established schema 5 save.");
+                            recovered = ReadValidatedSelectedSnapshot(staged, catalog, version);
                             if (recovered.Generation < Math.Max(initialMarkerFloor, ResetFloor(primary)))
                                 throw new NotSupportedException("Selected recovery copy predates the committed reset floor.");
                             staged.Exec("COMMIT");
@@ -204,6 +263,21 @@ namespace DragLab.Infrastructure
                             if (staged.IsInTransaction) staged.Exec("ROLLBACK");
                             throw;
                         }
+                    }
+                    if (version == 4)
+                    {
+                        // Complete and verify the upgrade before replacing any live database.
+                        // Publish a verified v5 backup first so an interrupted recovery can resume.
+                        MigrateSchema4Copy(temporary, catalog, "selected-schema5:staged-recovery");
+                        recovered = ReadSelectedSchema5(temporary, catalog);
+                        var expected = Identity(recovered, temporary);
+                        CopySelfContained(temporary, backupStage);
+                        RequireSameIdentity(expected, VerifyV5Copy(backupStage, catalog),
+                            "Migrated predecessor recovery copy changed before publication.");
+                        string predecessorArchive = primary + ".schema-4.bak";
+                        if (File.Exists(predecessorArchive))
+                            predecessorArchive = primary + ".schema-4-recovery-" + Guid.NewGuid().ToString("N") + ".bak";
+                        File.Replace(backupStage, backup, predecessorArchive);
                     }
                     foreach (string suffix in new[] { "-wal", "-shm", "-journal" })
                     {
@@ -217,19 +291,23 @@ namespace DragLab.Infrastructure
                         throw new NotSupportedException("Selected recovery copy predates the committed reset floor.");
                     if (File.Exists(primary)) File.Replace(temporary, primary, corrupt);
                     else File.Move(temporary, primary);
+                    primaryPublished = true;
                     Invalidate();
+                    RecordSelectedSchema5Authority(primary);
                     try { SetSelectedSchema4Wal(primary); }
                     catch (Exception error) { backupWarning = "Recovery committed; WAL setup failed: " + error.Message; }
                     return recovered;
                 }
                 catch
                 {
-                    foreach (var item in moved.AsEnumerable().Reverse())
-                        if (File.Exists(item.Value) && !File.Exists(item.Key))
-                            try { File.Move(item.Value, item.Key); } catch { }
+                    if (!primaryPublished) RestoreArchivedSidecars(moved);
                     throw;
                 }
-                finally { if (File.Exists(temporary)) File.Delete(temporary); }
+                finally
+                {
+                    DeleteFamily(temporary);
+                    DeleteFamily(backupStage);
+                }
             }
         }
 
@@ -257,15 +335,15 @@ namespace DragLab.Infrastructure
             string version = db.Scalar("PRAGMA user_version");
             if (app != ApplicationId.ToString(CultureInfo.InvariantCulture))
                 throw new NotSupportedException("Selected save belongs to an unknown application format.");
-            if (!int.TryParse(version, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) || parsed != 4)
-                throw new NotSupportedException(parsed > 4 ? "Selected save uses a future schema." : "Selected save is not schema 4.");
+            if (!int.TryParse(version, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) || (parsed != 4 && parsed != SelectedSchema5Version))
+                throw new NotSupportedException(parsed > SelectedSchema5Version ? "Selected save uses a future schema." : "Selected save is not a supported selected schema.");
         }
 
         static void ValidateSelectedSchema4Identity(SqliteNative db)
         {
             ClassifySelectedSchema4Pragmas(db);
             ValidateSelectedLogicalContract(db);
-            VerifySchema4Identity(db);
+            VerifySelectedAuthorityIdentity(db);
         }
 
         static void ValidateSelectedLogicalContract(SqliteNative db)
@@ -277,10 +355,14 @@ namespace DragLab.Infrastructure
                 throw new NotSupportedException("Selected save uses an incompatible logical profile contract.");
         }
 
-        static SqliteStateLoadResult ReadValidatedSelectedSchema4(SqliteNative db, MechanicalCatalog catalog)
+        static SqliteStateLoadResult ReadValidatedSelectedSnapshot(SqliteNative db, MechanicalCatalog catalog, int expectedVersion)
         {
-            ValidateSelectedSchema4Identity(db);
-            try { return ReadSchema4Snapshot(db, catalog); }
+            ClassifySelectedSchema4Pragmas(db);
+            ValidateSelectedLogicalContract(db);
+            int version = VerifySelectedAuthorityIdentity(db);
+            if (version != expectedVersion)
+                throw new InvalidDataException("Selected save format changed before its snapshot was read.");
+            try { return ReadSelectedAuthoritySnapshot(db, catalog, schema4Only: false, verifiedVersion: version); }
             catch (NotSupportedException error)
             {
                 throw new InvalidDataException("Current save state does not match its authenticated format.", error);
@@ -378,7 +460,7 @@ namespace DragLab.Infrastructure
                 try
                 {
                     ValidateSelectedSchema4Identity(db);
-                    VerifySchema4PrimaryRows(db);
+                    VerifySelectedPrimaryRows(db);
                     db.Exec("COMMIT");
                 }
                 catch
@@ -399,8 +481,8 @@ namespace DragLab.Infrastructure
                 try
                 {
                     ValidateSelectedSchema4Identity(db);
-                    if (catalog != null) ReadSchema4Snapshot(db, catalog);
-                    else VerifySchema4PrimaryRows(db);
+                    if (catalog != null) ReadSupportedSelectedSnapshot(db, catalog);
+                    else VerifySelectedPrimaryRows(db);
                     db.Exec("COMMIT");
                     return true;
                 }
@@ -413,23 +495,29 @@ namespace DragLab.Infrastructure
             }
         }
 
-        static void VerifySchema4PrimaryRows(SqliteNative db)
+        static void VerifySelectedPrimaryRows(SqliteNative db, int? expectedVersion = null)
         {
-            VerifySchema4Identity(db);
+            int version = VerifySelectedAuthorityIdentity(db);
+            if (expectedVersion.HasValue && version != expectedVersion.Value)
+                throw new InvalidDataException("Selected save version changed while verifying its rows.");
             if (db.Scalar("PRAGMA quick_check") != "ok" || db.Query("PRAGMA foreign_key_check").Count != 0)
-                throw new InvalidDataException("Selected schema 4 database failed SQLite integrity checks.");
+                throw new InvalidDataException("Selected database failed SQLite integrity checks.");
             bool populated = db.Scalar("SELECT COUNT(*) FROM profile_economy") != "0";
             long generation = VerifyMigrationClock(db, "reset_generation", populated);
             long commit = VerifyMigrationClock(db, "commit_id", populated);
             long revision = VerifyMigrationClock(db, "ledger_revision", populated);
             var history = TypedCheckoutReceiptStorage.ReadCanonicalHistory(db, generation, commit, revision);
-            VerifySchema4LegacyIntegrity(db, Rows(db), Schema4CheckoutTables.Read(db), commit, generation, revision, history);
+            var residual = Rows(db);
+            if (version == SelectedSchema5Version) Schema4ColdProjection.VerifyNoRebuilds(residual.Values);
+            VerifySchema4LegacyIntegrity(db, residual, Schema4CheckoutTables.Read(db), commit, generation, revision, history);
         }
 
         static void DeleteSelectedStageFamily(string path)
         {
             foreach (string suffix in new[] { "", ".bak", ".schema-3.bak", ".schema-4.bak", "-wal", "-shm", "-journal",
-                ".reset-generation", ".reset-intent", ".reset-generation.tmp", ".reset-intent.tmp", ".backup-next" })
+                ".reset-generation", ".reset-intent", ".reset-generation.tmp", ".reset-intent.tmp", ".backup-next",
+                SelectedSchema5HandoffSuffix, SelectedSchema5HandoffSuffix + ".tmp",
+                SelectedSchema5CandidateSuffix, SelectedSchema5CandidateSuffix + ".next" })
                 try { if (File.Exists(path + suffix)) File.Delete(path + suffix); } catch { }
         }
     }
