@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -18,9 +19,64 @@ namespace DragLab.Domain
         public static readonly bool Capture = false;
 #endif
         static readonly Dictionary<string,int> sequences = new Dictionary<string,int>();
+#if DEVELOPMENT_BUILD && UNITY_STANDALONE_WIN && !UNITY_EDITOR
+        static volatile ScopedUtcClock scopedUtcClock;
+
+        internal sealed class ScopedUtcClock : IDisposable
+        {
+            readonly ScopedUtcClock previous;
+            readonly object gate = new object();
+            bool disposed;
+            DateTime current;
+
+            internal ScopedUtcClock(DateTime start, ScopedUtcClock previous)
+            { current = DateTime.SpecifyKind(start, DateTimeKind.Utc); this.previous = previous; }
+
+            internal DateTime Current { get { lock (gate) return current; } }
+            internal void Advance(TimeSpan amount)
+            {
+                if (disposed) throw new ObjectDisposedException(nameof(ScopedUtcClock));
+                lock (gate) current = current.Add(amount);
+            }
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                if (!ReferenceEquals(scopedUtcClock, this))
+                    throw new InvalidOperationException("Scoped rebuild clock must be disposed in stack order.");
+                scopedUtcClock = previous;
+                disposed = true;
+            }
+        }
+
+        internal static ScopedUtcClock BeginScopedRebuildClock()
+        {
+            var args = Environment.GetCommandLineArgs();
+            int verifyAt = Array.IndexOf(args, "--draglab-verify");
+            string normalized = verifyAt >= 0 && verifyAt + 1 < args.Length
+                ? Path.GetFullPath(args[verifyAt + 1]).Replace('\\', '/') : "";
+            if (!Capture || Array.IndexOf(args, "--draglab-rebuild-scoped-only-verify") < 0 ||
+                verifyAt < 0 || verifyAt + 1 >= args.Length ||
+                normalized.IndexOf("/reports/player-fixtures/", StringComparison.OrdinalIgnoreCase) < 0)
+                throw new InvalidOperationException("The controllable clock is limited to the isolated deterministic native rebuild fixture.");
+            var clock = new ScopedUtcClock(UtcNow, scopedUtcClock);
+            scopedUtcClock = clock;
+            return clock;
+        }
+#endif
         // Optional diagnostic implementation is absent from release players.
         static partial void ObserveGeneratedIdentity(string scope,Guid value);
-        public static DateTime UtcNow => Capture ? new DateTime(2026,10,16,12,0,0,DateTimeKind.Utc) : DateTime.UtcNow;
+        public static DateTime UtcNow
+        {
+            get
+            {
+#if DEVELOPMENT_BUILD && UNITY_STANDALONE_WIN && !UNITY_EDITOR
+                var clock = scopedUtcClock;
+                if (clock != null) return clock.Current;
+#endif
+                return Capture ? new DateTime(2026,10,16,12,0,0,DateTimeKind.Utc) : DateTime.UtcNow;
+            }
+        }
         public static Guid NewGuid(string scope = "identity")
         {
             Guid value;

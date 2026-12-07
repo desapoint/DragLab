@@ -116,6 +116,8 @@ namespace DragLab.Infrastructure
 
         internal string[] DisposedIds() => (string[])disposed.Clone();
         internal string[] RetainedIds() => (string[])retained.Clone();
+        internal SqliteEconomyReceipt WithOrder(long order) => new SqliteEconomyReceipt(Id, order, Operation, Target,
+            Revision, UtcTicks, CashBefore, CashAfter, FuelAddedBits, OilAddedBits, CoolantAddedBits, disposed, retained);
 
         internal static void ReadItems(TypedStateRecord[] records, string receiptId, out string[] disposedIds, out string[] retainedIds)
         {

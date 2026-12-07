@@ -255,14 +255,19 @@ namespace DragLab.Domain.Mechanics
         }
         internal static bool SamePartValues(PartInstance a, PartInstance b) => PartSame(a, b, true);
 
-        static bool PartSame(PartInstance a, PartInstance b, bool x)
+        // Typed storage records ordered member identities and member types. The array
+        // wrapper may be EngineElement[] or a covariant array such as TireCondition[].
+        internal static bool SameStoredPartValues(PartInstance a, PartInstance b)
+            => PartSame(a, b, true, compareMemberArrayType: false);
+
+        static bool PartSame(PartInstance a, PartInstance b, bool x, bool compareMemberArrayType = true)
         {
             if(a==null||b==null)return a==b;if(x&&ReferenceEquals(a,b))return true;
             return a.version==b.version&&StringSame(a.instanceId,b.instanceId)&&StringSame(a.definitionId,b.definitionId)
                 &&StringSame(a.storageId,b.storageId)&&a.location==b.location&&StringSame(a.ownerId,b.ownerId)
-                &&StringSame(a.slot,b.slot)&&ConditionSame(a.condition,b.condition,x);
+                &&StringSame(a.slot,b.slot)&&ConditionSame(a.condition,b.condition,x,compareMemberArrayType);
         }
-        static bool ConditionSame(ComponentCondition a, ComponentCondition b, bool x)
+        static bool ConditionSame(ComponentCondition a, ComponentCondition b, bool x, bool compareMemberArrayType)
         {
             if(a==null||b==null)return a==b;if(x&&ReferenceEquals(a,b))return true;
             return FloatSame(a.health,b.health,x)&&a.failed==b.failed&&StringSame(a.failureReason,b.failureReason)
@@ -272,13 +277,13 @@ namespace DragLab.Domain.Mechanics
                 &&DoubleSame(a.leakSeverity,b.leakSeverity,x)&&DoubleSame(a.adjustmentError,b.adjustmentError,x)
                 &&DoubleSame(a.serviceWearRemainder,b.serviceWearRemainder,x)&&a.serviceCount==b.serviceCount
                 &&a.reconditionCount==b.reconditionCount&&StringSame(a.lastService,b.lastService)
-                &&ElementsSame(a.elements,b.elements,x)&&ClutchSame(a.clutch,b.clutch,x);
+                &&ElementsSame(a.elements,b.elements,x,compareMemberArrayType)&&ClutchSame(a.clutch,b.clutch,x);
         }
         static bool ClutchSame(ClutchConditionState a, ClutchConditionState b, bool x)
         { if(a==null||b==null)return a==b;if(x&&ReferenceEquals(a,b))return true;return a.version==b.version&&DoubleSame(a.oilLitres,b.oilLitres,x)&&DoubleSame(a.oilCondition,b.oilCondition,x); }
-        static bool ElementsSame(EngineElement[] a, EngineElement[] b, bool x)
+        static bool ElementsSame(EngineElement[] a, EngineElement[] b, bool x, bool compareArrayType)
         {
-            if(a==null||b==null)return a==b;if(a.GetType()!=b.GetType()||a.Length!=b.Length)return false;if(x&&ReferenceEquals(a,b))return true;
+            if(a==null||b==null)return a==b;if(a.Length!=b.Length||compareArrayType&&a.GetType()!=b.GetType())return false;if(x&&ReferenceEquals(a,b))return true;
             for(int i=0;i<a.Length;i++)if(!ElementSame(a[i],b[i],x))return false;return true;
         }
         static bool ElementSame(EngineElement a, EngineElement b, bool x)

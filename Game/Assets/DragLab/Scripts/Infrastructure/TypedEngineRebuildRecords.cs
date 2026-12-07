@@ -123,7 +123,7 @@ namespace DragLab.Infrastructure
             foreach (var pair in restored) pair.Key.engineRebuild = pair.Value;
         }
 
-        static TypedStateRecord JobRow(string carId, EngineRebuildJob job)
+        internal static TypedStateRecord JobRow(string carId, EngineRebuildJob job)
         {
             ValidateText(carId, "car ID");
             return new TypedStateRecord(JobTable, TypedStateEncoding.SingleTextKey(carId), new[]
@@ -137,7 +137,7 @@ namespace DragLab.Infrastructure
             });
         }
 
-        static TypedStateRecord TargetRow(string carId, int order, EngineRebuildTarget target)
+        internal static TypedStateRecord TargetRow(string carId, int order, EngineRebuildTarget target)
         {
             if (target == null) throw new InvalidDataException("Null rebuild target.");
             var car = TypedStateField.Text("car_id", carId);

@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S09c scoped timed rebuild validated on Windows.** Garage Start and Collect use the scoped SQLite worker. The final build passed 98 scoped native checks and 487 Editor checks. Independent review verified rollback, recovery, one charge, exact fitted members and the other car’s reservation on both save copies. Three additional Windows regression routes passed 312 checks before the source cleanup. S09d prepared-engine swap is next. [S09c activation evidence](save-refactor/EXECUTION.md#s09c-scoped-timed-engine-rebuilds).
+
 **S09c rebuild storage validated on Windows.** Migration 005 stores the active rebuild and its ordered work list in typed rows. The final build passed 114 Editor checks and 630 native checks. A migrated player fixture kept all six earlier operation receipts. The next increment converts Garage Start and Collect to scoped worker commands. [S09c storage evidence](save-refactor/EXECUTION.md#s09c-typed-rebuild-storage).
 
 **S09a stored-engine inventory moves accepted on Windows (2026-12-04).** Direct Fit and Remove now use a scoped SQLite worker with exact command receipts. The Windows package passed 247 native checks and the editor passed 1,034 move assertions. Independent review verified the current save and backup. S09b individual member install and swap is next. [Checkpoint evidence](save-refactor/EXECUTION.md#s09a-stored-engine-whole-part-move).

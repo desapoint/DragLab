@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using UnityEngine;
 using DragLab.Data;
+using DragLab.Domain;
 
 namespace DragLab.Domain.Mechanics
 {
@@ -449,6 +450,46 @@ namespace DragLab.Domain.Mechanics
                 if(stock!=null){remaining[stock]=available-q.localUnits;if(consume)stock.units=remaining[stock];}return q;
             }
             public SupplyQuote Quote(PartDefinition d,int units,int basePrice,int quantity=1){var stock=Find(d);return Calculate(stock==null?0:Remaining(stock),stock?.deliveryPercent??10,units,basePrice,quantity);}
+            // The rebuild writer needs a narrow proof of the exact shelf row selected
+            // by this same ordered alias lookup, including express-only purchases.
+            internal (int Position,int Units,int InitialUnits,int DeliveryPercent,bool Discovered,string[] Definitions)
+                SourceWitness(PartDefinition definition)
+            {
+                var stock=Find(definition);
+                if(stock==null)return(-1,0,0,10,false,Array.Empty<string>());
+                int position=owner.inventory.market.parts.FindIndex(row=>ReferenceEquals(row,stock));
+                return(position,stock.units,stock.initialUnits,stock.deliveryPercent,stock.discovered,
+                    stock.definitions==null?null:stock.definitions.ToArray());
+            }
+            // Capture the candidate aliases that can select this exact source row.
+            // The direct-id path in the sparse rebuild ledger takes precedence and
+            // intentionally resolves to the last direct row. Without a direct alias,
+            // Find uses the first shelf containing any ProductKey-equivalent alias.
+            internal string[] SourceCandidateDefinitionIds(PartDefinition definition, string[] selectedAliases)
+            {
+                if(selectedAliases?.Contains(definition.id,StringComparer.Ordinal)==true)
+                    return new[]{definition.id};
+
+                if(MarketCatalogLayout.TryReadyShopProductGroups(owner.catalog,out _,out var groupById)&&
+                    groupById.TryGetValue(definition.id,out var readyGroup))
+                    return readyGroup.DefinitionIds.OrderBy(id=>id,StringComparer.Ordinal).ToArray();
+
+                var target=PartProductValue.Capture(definition);
+                string legacyKey=null;
+                var candidates=new List<string>();
+                foreach(var candidate in owner.catalog.parts)
+                {
+                    if(candidate.category!=definition.category||candidate.price!=definition.price)continue;
+                    if(!target.TryProductEquivalent(PartProductValue.Capture(candidate),out bool equivalent))
+                    {
+                        legacyKey??=ProductKey(definition);
+                        equivalent=ProductKey(candidate)==legacyKey;
+                    }
+                    if(equivalent)candidates.Add(candidate.id);
+                }
+                candidates.Sort(StringComparer.Ordinal);
+                return candidates.ToArray();
+            }
             NewPartStock Find(PartDefinition d)
             {
                 if(stocks.TryGetValue(d.id,out var stock))return stock;

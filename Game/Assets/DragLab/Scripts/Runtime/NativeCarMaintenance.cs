@@ -132,7 +132,7 @@ namespace DragLab.Runtime
                         EngineRebuildJob quote;
                         using(FramePacingProbe.MeasureOwnedPhase(FramePacingProbe.OwnedPhase.MaintenanceRebuildPreview))
                             quote=EngineRebuilds.Preview(profile,car,now,costs);
-                        string description="Recondition the engine core/valvetrain; replace unsalvageable sets, renew oil/filter. Other systems and saved tuning stay.\nShop time: "+TimeSpan.FromTicks(quote.readyUtcTicks-now).TotalMinutes.ToString("F0")+" minutes; engine reserved until collection. Offline time counts.";
+                        string description=RebuildDescription(quote.readyUtcTicks-now);
                         MaintenanceAction(engine,"maintenanceRebuild","Rebuild engine",
                             new PaymentRequest {kind=PaymentKind.Rebuild,carId=car.instanceId},description,available,PreviewPrice,
                             displayPrice:()=>PaidEconomy.RebuildCost(quote.paidPrice,build.spec.fluids.oilCapacityLitres,costs));
@@ -142,6 +142,12 @@ namespace DragLab.Runtime
             }
             section.name="carMaintenance";
         }
+
+        static string RebuildDescription(long durationTicks) =>
+            "Recondition the engine core and valvetrain, replace unsalvageable sets, and renew the oil and filter.\n" +
+            "Shop time · " + TimeSpan.FromTicks(durationTicks).TotalMinutes.ToString("F0") +
+            " minutes. The engine stays reserved until collection. Offline time counts.";
+
         static bool NeedsPartService(PartInstance part)
         {
             var condition=part.condition;
@@ -151,6 +157,10 @@ namespace DragLab.Runtime
         void OpenFreeMaintenance(string carId,string title,string description,string rebuildId=null)
         {
             if(ModalOpen||!OwnedDetailsOpen||carId!=ownedDetailId)return;
+            if(rebuildId!=null&&game.UsesTypedNativeCheckout) {
+                OpenTypedRebuild(carId,title,description,rebuildId);
+                return;
+            }
             long revision=game.Profile.revision;string snapshot=JsonUtility.ToJson(game.Profile);var error=new Label {name="maintenanceError"};error.AddToClassList("car-critical");
             OpenDialog(title,null,new[] {new DialogAction("Cancel",CloseDialog),new DialogAction("Confirm",()=> {
                 if(!game.CommitNativeService(carId,revision,snapshot,rebuildId)){error.text=game.NativeNotice;return;}
@@ -204,6 +214,10 @@ namespace DragLab.Runtime
         void OpenMaintenance(string title,PaymentRequest request,string description,double free=-1,bool coolant=false,string replacedId=null)
         {
             if(ModalOpen||!OwnedDetailsOpen||request.carId!=ownedDetailId)return;
+            if(request.kind==PaymentKind.Rebuild&&game.UsesTypedNativeCheckout) {
+                OpenTypedRebuild(request.carId,title,description);
+                return;
+            }
             // The manual engine-fluid pilot is typed end-to-end. Return before the legacy
             // request clone and profile snapshot below; fuel and other services remain legacy.
             if(request.kind==PaymentKind.Fluids) {
@@ -246,6 +260,80 @@ namespace DragLab.Runtime
             }
             if(quantity!=null){quantity.RegisterValueChangedCallback(_=>UpdateQuote());slider.RegisterValueChangedCallback(_=>{quantity.SetValueWithoutNotify(slider.value);UpdateQuote();});}
             UpdateQuote();ExcludeTabTraversal();
+        }
+
+        void OpenTypedRebuild(string carId, string title, string description, string jobId = null)
+        {
+            var owner = game.Profile;
+            long revision = owner.revision;
+            string selectedCarId = owner.selectedOwnedVehicleId;
+            bool collecting = jobId != null;
+            EngineRebuildQuote quote = null;
+            string problem = null;
+            try
+            {
+                DateTime now = RuntimeEntropy.UtcNow;
+                if (collecting)
+                {
+                    var collection = EngineRebuildCommand.PreviewCollect(owner, carId, now);
+                    if (collection.JobSnapshot.id != jobId) throw new InvalidOperationException("The rebuild order changed. Open maintenance again.");
+                    if (now.Ticks < collection.ReadyUtcTicks) throw new InvalidOperationException("The rebuild is still in progress.");
+                    quote = collection;
+                }
+                else
+                    quote = EngineRebuildCommand.PreviewStart(owner, owner.cars.Find(car => car.instanceId == carId), now, game.Costs);
+            }
+            catch (InvalidOperationException error) { problem = error.Message; }
+
+            var feedback = new Label { name = "maintenanceError", enableRichText = false };
+            feedback.AddToClassList("car-critical");
+            if (quote != null && !collecting && owner.cash < quote.Price)
+                problem = "Need " + DisplayUnits.Money(quote.Price - owner.cash) + " more";
+            if (quote != null && !collecting) description = RebuildDescription(quote.ReadyUtcTicks - quote.IssuedUtcTicks);
+            feedback.text = problem;
+
+            OpenDialog(title, null, new[]
+            {
+                new DialogAction("Cancel", CloseDialog),
+                new DialogAction("Confirm", () =>
+                {
+                    if (!IsPartDialogOwner(feedback)) return;
+                    if (game.NativeInventoryMoveBlocksMutation)
+                    {
+                        game.ResolveNativeInventoryMove();
+                        return;
+                    }
+                    if (!OwnedDetailsOpen || ownedDetailId != carId || quote == null) return;
+                    if (game.Profile.selectedOwnedVehicleId != selectedCarId)
+                    {
+                        feedback.text = "The selected car changed. Open maintenance again.";
+                        return;
+                    }
+                    if (!game.BeginNativeEngineRebuild(owner, revision, collecting, () =>
+                    {
+                        DateTime accepted = RuntimeEntropy.UtcNow;
+                        return collecting ? EngineRebuildCommand.PrepareCollect(owner, quote, accepted) :
+                            EngineRebuildCommand.PrepareStart(owner, quote, accepted, game.Costs);
+                    }))
+                    {
+                        feedback.text = game.NativeNotice;
+                        return;
+                    }
+                    WatchInventorySaveDialog(feedback, "dialogConfirm", "Confirm",
+                        onSaved: collecting ? () => game.RefreshRebuiltGarageCar(carId) : null);
+                }, true)
+            }, populate: content =>
+            {
+                content.Add(new Label(description) { enableRichText = false });
+                if (!collecting && quote != null)
+                {
+                    string delivery = quote.ExpressFee > 0 ? "\nExpress delivery included · " + DisplayUnits.Money(quote.ExpressFee) : "";
+                    content.Add(new Label("Total " + DisplayUnits.Money(quote.Price) + " · Cash " +
+                        DisplayUnits.Money(owner.cash) + delivery) { name = "maintenanceCost", enableRichText = false });
+                }
+                content.Add(feedback);
+            });
+            root.Q<Button>("dialogConfirm").SetEnabled(problem == null);
         }
     }
 }

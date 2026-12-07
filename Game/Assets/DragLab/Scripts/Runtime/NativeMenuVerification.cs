@@ -170,6 +170,7 @@ namespace DragLab.Runtime
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-awd-hardware-only-verify")>=0){yield return AwdHardwareInterfaceChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-responsiveness-only-verify")>=0){yield return ResponsivenessChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-pricing-only-verify")>=0){yield return SupplyPricingChecks(input);yield break;}
+                if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-rebuild-scoped-only-verify")>=0){yield return ScopedRebuildChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-rebuild-only-verify")>=0){yield return RebuildFlowChecks(input);yield break;}
                 if(Array.IndexOf(args,"--draglab-maintenance-broken-only-verify")>=0){yield return MaintenanceBrokenSchema4Checks(input);yield break;}
                 if(Array.IndexOf(args,"--draglab-maintenance-worn-only-verify")>=0){yield return MaintenanceWornSchema4Checks(input);yield break;}

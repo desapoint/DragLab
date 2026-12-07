@@ -53,6 +53,7 @@ namespace DragLab.Runtime
             try {
                 if(BlockForPendingSave())return false;
                 if(request!=null&&request.kind==PaymentKind.Fluids)throw new InvalidOperationException("Confirm a current typed refill quote instead.");
+                if(request?.kind==PaymentKind.Rebuild&&UsesTypedNativeCheckout)throw new InvalidOperationException("Confirm the rebuild order from the Garage.");
                 if (screen != "Garage" || pendingAction != null) throw new InvalidOperationException("Garage is no longer available.");
                 if (profile.revision != revision || !SnapshotEquality.Profile(snapshot,profile,profile.catalog)) throw new InvalidOperationException("Car details changed. Close and reopen maintenance.");
                 if (request == null || !new[] {PaymentKind.Fuel,PaymentKind.Fluids,PaymentKind.OilChange,PaymentKind.CoolantFlush,PaymentKind.ClutchOil,PaymentKind.Repair,PaymentKind.Part,PaymentKind.Rebuild}.Contains(request.kind)) throw new InvalidOperationException("Unsupported maintenance action.");
@@ -72,6 +73,7 @@ namespace DragLab.Runtime
         {
             try {
                 if(BlockForPendingSave())return false;
+                if(rebuildId!=null&&UsesTypedNativeCheckout)throw new InvalidOperationException("Confirm collection from the Garage.");
                 if(screen!="Garage"||pendingAction!=null||profile.revision!=revision||!SnapshotEquality.Profile(snapshot,profile,profile.catalog))throw new InvalidOperationException("Car details changed. Close and reopen maintenance.");
                 if(!CommitParts(revision,p=> {
                     if(rebuildId!=null)EngineRebuilds.Collect(p,carId,rebuildId,DragLab.Domain.RuntimeEntropy.UtcNow.Ticks);

@@ -143,8 +143,10 @@ namespace DragLab.Runtime
                 return true;
             }
 
-            internal override bool MatchesRecovered(PlayerProfile owner)
+            internal override bool MatchesRecovered(PlayerProfile owner, TypedInventoryMoveOperation operation,
+                SqliteStateOwnerReceipt receipt)
             {
+                if (receipt.CommitId != operation.Outcome.NextOwner.CommitId) return true;
                 if (!TryCaptureTarget(owner, out var placement, out var binding) || !Same(Placement, placement) || !Same(Binding, binding) ||
                     partOrder >= owner.parts.Count || owner.parts[partOrder].instanceId != partId ||
                     !move.MatchesRecoveredPurchase(owner))

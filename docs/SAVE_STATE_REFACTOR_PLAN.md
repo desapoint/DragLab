@@ -174,6 +174,10 @@ Direct individual member installation, stored tire swaps and paid or owned store
 
 Migration 005 makes the active rebuild deadline and ordered work list durable as typed rows. The selected save path stays the same. Fresh saves, both reset interruption cases, exact predecessor migration, and new-format recovery passed. Refill, both maintenance reservation routes, checkout, whole-part moves, individual installs, and the existing rebuild controls passed on the frozen Windows build. The next increment converts Start and Collect to scoped worker commands. [Reviewed storage proposal](save-refactor/S09C_REBUILD_STORAGE.md) · [Implementation evidence](save-refactor/EXECUTION.md#s09c-typed-rebuild-storage).
 
+### S09c Windows acceptance
+
+Garage Start commits payment, stock and the timed order together. Collect commits the repaired engine, retains the removed parts and preserves the original payment. The final Windows build passed the scoped GUI replay and 487 Editor checks. Independent high review verified both post-quit databases, including receipt hashes, the held shelf and the exact installed and removed members. Proceed to S09d prepared-engine swap. [Checkpoint evidence](save-refactor/EXECUTION.md#s09c-scoped-timed-engine-rebuilds).
+
 ## Measurements and correctness gates
 
 S00 fixes disposable workloads at 1/5/20 owned cars and increasing loose-member/stock/history counts. Include fuel/oil/coolant service, stock+express checkout, cart edits, worn replacement, inventory move, rebuild/swap/sale, setup/tune, market-refresh race settlement, business claim, reset/load and recovery. Pin input hashes, content/physics revisions, seed/stream, epoch, reservation clock, settings, hardware and frame cap. Do not assume invented timings.

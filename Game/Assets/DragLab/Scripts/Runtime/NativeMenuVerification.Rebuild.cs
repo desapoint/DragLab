@@ -35,7 +35,7 @@ namespace DragLab.Runtime
             string caption=rebuildButton.Q<Label>()?.text;
             Check(caption=="Rebuild engine · "+DisplayUnits.Money(price),
                 "Native rebuild button matches the authoritative broken-engine price including oil / "+caption);
-            Check(rebuildButton.tooltip.Contains("Shop time: "+duration+" minutes"),
+            Check(rebuildButton.tooltip.Contains("Shop time · "+duration+" minutes"),
                 "Native rebuild button matches the authoritative shop duration / "+duration+" minutes");
             yield return MaintenanceClick(input,"maintenanceRebuild");DialogScrollBounds("rebuild confirmation");
             Check(shell.Root.Q("dialogConfirm").enabledInHierarchy&&shell.Root.Q<Label>("maintenanceCost").text=="Total "+DisplayUnits.Money(price)+" · Cash "+DisplayUnits.Money(cash),"Rebuild dialog shows the actual payable price and enabled confirmation");

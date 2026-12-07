@@ -67,14 +67,37 @@ namespace DragLab.Runtime
             return FinishInventoryMoveSubmission(began, error, "Saving component installation…");
         }
 
-        bool CanBeginInventoryMove(PlayerProfile reviewed, long revision, bool requireEmptyCart)
+        internal bool BeginNativeEngineRebuild(PlayerProfile reviewed, long revision, bool collecting,
+            Func<EngineRebuildPlan> prepare)
+        {
+            if (!CanBeginInventoryMove(reviewed, revision, requireEmptyCart: false, route: "Garage")) return false;
+            inventoryMoveOperation ??= new TypedInventoryMoveOperation();
+            bool began = inventoryMoveOperation.TryBeginEngineRebuild(profile, (binding, receipt) =>
+            {
+                var publication = new EngineRebuildPublication(prepare(), profile, Build?.instanceId, collecting);
+                string change = publication.Plan.LiveChange(profile);
+                if (change != null) throw new InvalidOperationException(change);
+                var command = new TypedEngineRebuildWrite(binding, receipt, publication.Plan);
+                inventoryMovePublication = publication;
+                return command;
+            }, out var error);
+            return FinishInventoryMoveSubmission(began, error, collecting ? "Saving rebuilt engine…" : "Saving rebuild order…");
+        }
+
+        internal void RefreshRebuiltGarageCar(string carId)
+        {
+            if (screen == "Garage" && Build?.instanceId == carId) ShowGarageCar();
+        }
+
+        bool CanBeginInventoryMove(PlayerProfile reviewed, long revision, bool requireEmptyCart, string route = "Parts")
         {
             if (BlockForPendingSave()) return false;
-            if (ReferenceEquals(profile, reviewed) && profile.revision == revision && screen == "Parts" &&
+            if (ReferenceEquals(profile, reviewed) && profile.revision == revision && screen == route &&
                 (!requireEmptyCart || cart.Count == 0) && pendingAction == null && !PreferenceWriteLease.IsHeld &&
                 !ResultSettlementPending && (race == null || liveRunClosed))
                 return true;
-            notice = "The workshop or cart changed. Review the move again.";
+            notice = route == "Garage" ? "The garage changed. Review the rebuild again." :
+                "The workshop or cart changed. Review the move again.";
             return false;
         }
 
@@ -103,17 +126,18 @@ namespace DragLab.Runtime
                 {
                     case TypedInventoryMoveStatus.Committed:
                         if (ProfileStore.TryPublishInventoryMove(inventoryMoveOperation,
-                            () => screen == "Parts" && cartOwner == inventoryMoveCartOwner && inventoryMoveCart.MatchesRows(cart) &&
+                            () => screen == inventoryMovePublication.Route && cartOwner == inventoryMoveCartOwner && inventoryMoveCart.MatchesRows(cart) &&
                                 Build?.instanceId == inventoryMovePublication.CarId &&
+                                (screen != "Garage" || !ResultSettlementPending && (race == null || liveRunClosed)) &&
                                 inventoryMovePublication.MatchesLive(profile),
                             inventoryMovePublication.Apply, out var publishError))
-                            CompleteInventoryMove("Part move saved.");
+                            CompleteInventoryMove(inventoryMovePublication.SuccessMessage(false));
                         else
                             SetInventoryMoveState(NativeInventoryMoveState.Recover, publishError);
                         break;
                     case TypedInventoryMoveStatus.Unknown:
                         SetInventoryMoveState(NativeInventoryMoveState.CheckSave,
-                            "The move could not be confirmed. Check the save before trying again.");
+                            "The " + inventoryMovePublication.OperationLabel + " could not be confirmed. Check the save before trying again.");
                         break;
                     default:
                         var lease = inventoryMoveOperation.Lease;
@@ -122,6 +146,7 @@ namespace DragLab.Runtime
                             NativeInventoryMoveStatus = dismissError;
                             break;
                         }
+                        string operationLabel = inventoryMovePublication.OperationLabel;
                         inventoryMovePublication = null;
                         inventoryMoveCart = null;
                         inventoryMoveCartOwner = null;
@@ -129,10 +154,10 @@ namespace DragLab.Runtime
                         {
                             inventoryMoveReloadBinding = new TypedSaveSlotBinding(lease.Path, lease.Slot, outcome.ExpectedOwner.Generation);
                             inventoryMoveReloadEpoch = lease.Epoch;
-                            SetInventoryMoveState(NativeInventoryMoveState.Reload, "The save changed. Reload the garage to review the move again.");
+                            SetInventoryMoveState(NativeInventoryMoveState.Reload, "The save changed. Reload the garage to review the " + operationLabel + " again.");
                         }
                         else
-                            SetInventoryMoveState(NativeInventoryMoveState.Failed, outcome.Error ?? "The move was rolled back. Try again.");
+                            SetInventoryMoveState(NativeInventoryMoveState.Failed, outcome.Error ?? "The " + operationLabel + " was rolled back. Try again.");
                         break;
                 }
             }
@@ -144,7 +169,7 @@ namespace DragLab.Runtime
             if (NativeInventoryMoveState == NativeInventoryMoveState.CheckSave)
             {
                 if (inventoryMoveOperation.TryCheckSave(out var error))
-                    SetInventoryMoveState(NativeInventoryMoveState.Pending, "Checking the saved move…");
+                    SetInventoryMoveState(NativeInventoryMoveState.Pending, "Checking the saved " + inventoryMovePublication.OperationLabel + "…");
                 else
                     NativeInventoryMoveStatus = error;
             }
@@ -164,7 +189,10 @@ namespace DragLab.Runtime
             }
             var committed = inventoryMoveOperation.Outcome.NextOwner;
             bool matches;
-            try { matches = receipt.CommitId != committed.CommitId || inventoryMovePublication.MatchesRecovered(recovered); }
+            try
+            {
+                matches = inventoryMovePublication.MatchesRecovered(recovered, inventoryMoveOperation, receipt);
+            }
             catch (Exception problem)
             {
                 ProfileStore.AbandonControlledRecoveryLoad(lease);
@@ -174,7 +202,7 @@ namespace DragLab.Runtime
             if (!matches)
             {
                 ProfileStore.AbandonControlledRecoveryLoad(lease);
-                NativeInventoryMoveStatus = "The recovered engine or parts differ from the saved move.";
+                NativeInventoryMoveStatus = "The recovered engine or parts differ from the saved " + inventoryMovePublication.OperationLabel + ".";
                 return;
             }
             if (!ProfileStore.TryCompleteControlledRecovery(lease, recovered, receipt, committed.Generation,
@@ -186,7 +214,7 @@ namespace DragLab.Runtime
             bool retainDraft = receipt.CommitId == committed.CommitId && inventoryMoveCartOwner == cartOwner &&
                 inventoryMoveCart.MatchesRows(cart) && recovered.SelectedCar?.instanceId == inventoryMovePublication.CarId;
             UseRecoveredInventoryMoveOwner(recovered, retainDraft);
-            CompleteInventoryMove("Part move recovered.");
+            CompleteInventoryMove(inventoryMovePublication.SuccessMessage(true));
         }
 
         void ReloadInventoryMoveOwner()
@@ -243,13 +271,41 @@ namespace DragLab.Runtime
         abstract class InventoryPublication
         {
             internal string CarId { get; }
+            internal virtual string Route => "Parts";
+            internal virtual string OperationLabel => "move";
             protected InventoryPublication(string carId) => CarId = carId;
             internal abstract bool MatchesLive(PlayerProfile owner);
-            internal abstract bool MatchesRecovered(PlayerProfile owner);
+            internal abstract bool MatchesRecovered(PlayerProfile owner, TypedInventoryMoveOperation operation,
+                SqliteStateOwnerReceipt receipt);
             internal abstract void Apply();
+            internal virtual string SuccessMessage(bool recovered) => recovered ? "Part move recovered." : "Part move saved.";
 
             protected static bool Same(TypedStateRecord expected, TypedStateRecord actual) => ReferenceEquals(expected, actual) ||
                 expected != null && actual != null && expected.CanonicalBytes().AsSpan().SequenceEqual(actual.CanonicalBytes());
+        }
+
+        sealed class EngineRebuildPublication : InventoryPublication
+        {
+            readonly PlayerProfile owner;
+            readonly bool collecting;
+            internal EngineRebuildPlan Plan { get; }
+            internal override string Route => "Garage";
+            internal override string OperationLabel => collecting ? "rebuild collection" : "rebuild order";
+
+            internal EngineRebuildPublication(EngineRebuildPlan plan, PlayerProfile owner, string selectedCarId, bool collecting)
+                : base(selectedCarId)
+            {
+                Plan = plan;
+                this.owner = owner;
+                this.collecting = collecting;
+            }
+
+            internal override bool MatchesLive(PlayerProfile profile) => Plan.MatchesLive(profile);
+            internal override bool MatchesRecovered(PlayerProfile profile, TypedInventoryMoveOperation operation,
+                SqliteStateOwnerReceipt receipt) => operation.VerifyRecoveredEngineRebuild(receipt);
+            internal override void Apply() => Plan.Apply(owner);
+            internal override string SuccessMessage(bool recovered) => recovered ? "Rebuild save recovered." :
+                collecting ? "Rebuilt engine collected." : "Engine rebuild ordered.";
         }
 
         sealed class InventoryMovePublication : InventoryPublication
@@ -285,7 +341,8 @@ namespace DragLab.Runtime
             internal override bool MatchesLive(PlayerProfile owner)
                 => move.MatchesTopology(owner) && Matches(owner, after: false);
 
-            internal override bool MatchesRecovered(PlayerProfile owner) => Matches(owner, after: true);
+            internal override bool MatchesRecovered(PlayerProfile owner, TypedInventoryMoveOperation operation,
+                SqliteStateOwnerReceipt receipt) => receipt.CommitId != operation.Outcome.NextOwner.CommitId || Matches(owner, after: true);
 
             internal override void Apply() => move.Apply();
 

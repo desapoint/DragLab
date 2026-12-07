@@ -9,11 +9,12 @@ namespace DragLab.Infrastructure
     {
         TypedInventoryMoveWrite command;
         TypedMemberInstallationWrite memberCommand;
+        TypedEngineRebuildWrite rebuildCommand;
         Task<TypedInventoryMoveOutcome> pending;
         internal TypedOwnerLease Lease { get; private set; }
         internal TypedInventoryMoveOutcome Outcome { get; private set; }
         internal bool IsRunning => pending != null;
-        public bool HasPending => command != null || memberCommand != null;
+        public bool HasPending => command != null || memberCommand != null || rebuildCommand != null;
         public bool HasCommittedOutcome => !IsRunning && Outcome?.Status == TypedInventoryMoveStatus.Committed;
 
         internal bool TryBegin(PlayerProfile profile,
@@ -81,6 +82,39 @@ namespace DragLab.Infrastructure
             return began;
         }
 
+        internal bool TryBeginEngineRebuild(PlayerProfile profile,
+            Func<TypedSaveSlotBinding, SqliteStateOwnerReceipt, TypedEngineRebuildWrite> prepare, out string error)
+        {
+            if (HasPending)
+            {
+                error = "An engine rebuild is already awaiting its save result.";
+                return false;
+            }
+            if (prepare == null) { error = "Engine rebuild preparation is required."; return false; }
+            bool began = ProfileStore.TryBeginTypedOperation(profile, this,
+                (TypedOwnerLease lease, TypedSaveSlotBinding binding, out string reason) =>
+                {
+                    reason = null;
+                    if (!ProfileStore.TryGetPreparingCommandOwner(profile, lease, out var exact, out var receipt) ||
+                        !binding.Matches(exact))
+                    {
+                        reason = "The selected save changed. Review the engine rebuild again.";
+                        return false;
+                    }
+                    var request = prepare(exact, receipt);
+                    if (request == null || !request.ExpectedBinding.Matches(exact) || !ReferenceEquals(request.ExpectedOwner, receipt))
+                    {
+                        reason = "The engine rebuild could not retain the selected save proof.";
+                        return false;
+                    }
+                    pending = StartRebuildCommit(request);
+                    rebuildCommand = request;
+                    return true;
+                }, out var acquired, out error);
+            Lease = acquired;
+            return began;
+        }
+
         internal void Poll()
         {
             if (pending == null || !pending.IsCompleted) return;
@@ -101,11 +135,20 @@ namespace DragLab.Infrastructure
             }
             var request = command;
             var prior = Outcome;
-            try { pending = memberCommand != null
-                    ? Task.Run(() => SqliteStateStore.ReconcileMemberInstallation(memberCommand, prior))
-                    : Task.Run(() => SqliteStateStore.ReconcileInventoryMove(request, prior)); }
+            try { pending = rebuildCommand != null
+                    ? Task.Run(() => SqliteStateStore.ReconcileEngineRebuild(rebuildCommand, prior))
+                    : memberCommand != null
+                        ? Task.Run(() => SqliteStateStore.ReconcileMemberInstallation(memberCommand, prior))
+                        : Task.Run(() => SqliteStateStore.ReconcileInventoryMove(request, prior)); }
             catch (Exception problem) { error = problem.Message; return false; }
             return true;
+        }
+
+        internal bool VerifyRecoveredEngineRebuild(SqliteStateOwnerReceipt recovered)
+        {
+            return rebuildCommand != null && HasCommittedOutcome &&
+                Outcome.NextOwner != null && recovered != null &&
+                SqliteStateStore.VerifyRecoveredEngineRebuild(rebuildCommand, Outcome, recovered);
         }
 
         internal bool TryDismiss(out string error)
@@ -132,13 +175,14 @@ namespace DragLab.Infrastructure
             }
             command = null;
             memberCommand = null;
+            rebuildCommand = null;
             Outcome = null;
             Lease = null;
             return true;
         }
 
         TypedInventoryMoveOutcome Unknown(string error, TypedInventoryMoveOutcome prior)
-            => new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, memberCommand?.ExpectedOwner ?? command.ExpectedOwner,
+            => new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, rebuildCommand?.ExpectedOwner ?? memberCommand?.ExpectedOwner ?? command.ExpectedOwner,
                 prior?.NextOwner, error, prior?.BeforeDigest, prior?.AfterDigest);
 
         static Task<TypedInventoryMoveOutcome> StartCommit(TypedInventoryMoveWrite command)
@@ -146,5 +190,8 @@ namespace DragLab.Infrastructure
 
         static Task<TypedInventoryMoveOutcome> StartMemberCommit(TypedMemberInstallationWrite command)
             => Task.Run(() => SqliteStateStore.CommitMemberInstallation(command));
+
+        static Task<TypedInventoryMoveOutcome> StartRebuildCommit(TypedEngineRebuildWrite command)
+            => Task.Run(() => SqliteStateStore.CommitEngineRebuild(command));
     }
 }

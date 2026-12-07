@@ -12,7 +12,7 @@ using UnityEngine;
 namespace DragLab.Runtime
 {
 #if UNITY_EDITOR
-    /// <summary>Focused schema-4 to schema-5 engine rebuild migration verification.</summary>
+    /// <summary>Verification for the selected-save rebuild migration and scoped transactions.</summary>
     public static class EngineRebuildStorageChecks
     {
         const string Slot = "s09c_rebuild";
@@ -35,7 +35,7 @@ namespace DragLab.Runtime
 
         static void Check(bool condition, string label)
         {
-            if (!condition) throw new InvalidDataException("S09c rebuild migration check failed: " + label);
+            if (!condition) throw new InvalidDataException("S09c rebuild storage check failed: " + label);
             checks++;
             report.AppendLine("PASS " + label);
         }
@@ -434,6 +434,131 @@ namespace DragLab.Runtime
                 "known v5 with damaged integrity metadata can recover from its verified v5 backup");
         }
 
+        static void VerifyScopedQuoteParity(MechanicalCatalog catalog)
+        {
+            var issued = new DateTime(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc);
+            var policy = new OperatingPolicy();
+            var accepted = issued.AddSeconds(5);
+            foreach (var vehicle in Resources.LoadAll<VehicleDefinition>("Data/Vehicles").OrderBy(row => row.spec.id, StringComparer.Ordinal))
+            {
+                var profile = PlayerProfile.New(issued.Ticks);
+                profile.catalog = catalog;
+                MechanicsOwnership.Ensure(profile, catalog);
+                profile.cash = 1000000;
+                profile.reputation = 1000;
+                VehicleCollection.Buy(profile, catalog, new VehicleOffer
+                {
+                    model = vehicle.spec.id, price = 1, stock = vehicle.CreateStockTune(), paint = "#FFFFFF"
+                });
+                var car = profile.SelectedCar;
+                var pistonsId = car.installed.slots.Single(row => row.slot == nameof(PartCategory.Pistons)).partInstanceId;
+                var pistons = profile.parts.Single(part => part.instanceId == pistonsId);
+                var tiresId = car.installed.slots.Single(row => row.slot == nameof(PartCategory.Tires)).partInstanceId;
+                var tireCondition = profile.parts.Single(part => part.instanceId == tiresId).condition;
+                tireCondition.tires = tireCondition.tires;
+                pistons.condition.health = .2f;
+                pistons.condition.elements[0].fault = ElementFault.Seized;
+                var legacy = EngineRebuilds.Preview(profile, car, issued.Ticks, policy);
+                var preview = EngineRebuildCommand.PreviewStart(profile, car, issued, policy);
+                string label = vehicle.spec.id + " scoped rebuild ";
+                var oilCapacity = MechanicsOwnership.Resolve(profile, car, catalog).spec.fluids.oilCapacityLitres;
+                Check(preview.Price == PaidEconomy.RebuildCost(legacy.paidPrice, oilCapacity, policy) &&
+                    preview.ReadyUtcTicks == legacy.readyUtcTicks && preview.Targets.Select(target =>
+                        (target.PartId, target.DefinitionId, target.Replace)).SequenceEqual(legacy.targets.Select(target =>
+                        (target.partId, target.definitionId, target.replace))), label + "price, duration and target order match the mechanics reference");
+
+                var start = EngineRebuildCommand.PrepareStart(profile, preview, accepted, policy);
+                Check(tireCondition.elements is TireCondition[] && start.MatchesLive(profile),
+                    label + "preserves exact tire member values across the snapshot array representation");
+                Check(start.AfterJob.startedUtcTicks == accepted.Ticks &&
+                    start.AfterJob.readyUtcTicks - accepted.Ticks == legacy.readyUtcTicks - issued.Ticks &&
+                    start.AfterJob.paidPrice == preview.Price && profile.cash == preview.Cash && car.engineRebuild == null,
+                    label + "full quoted shop time starts on confirmation with no live mutation");
+
+                bool expired = false;
+                try { EngineRebuildCommand.PrepareStart(profile, preview, issued.AddSeconds(policy.quoteSeconds), policy); }
+                catch (InvalidOperationException) { expired = true; }
+                Check(expired, label + "expired quote is rejected");
+
+                var mountedEngine = profile.engines.Single(engine => engine.instanceId == car.engineAssemblyId);
+                string mountedParent = mountedEngine.parentVehicleId;
+                mountedEngine.parentVehicleId = "different-car";
+                Check(!start.MatchesLive(profile), label + "same-revision reciprocal mount change blocks publication");
+                mountedEngine.parentVehicleId = mountedParent;
+
+                int pistonOrder = profile.parts.IndexOf(pistons);
+                int adjacent = pistonOrder == 0 ? 1 : pistonOrder - 1;
+                (profile.parts[pistonOrder], profile.parts[adjacent]) = (profile.parts[adjacent], profile.parts[pistonOrder]);
+                Check(!start.MatchesLive(profile), label + "same-revision fitted part reorder blocks publication");
+                (profile.parts[pistonOrder], profile.parts[adjacent]) = (profile.parts[adjacent], profile.parts[pistonOrder]);
+
+                pistons.condition.runningSeconds += 1;
+                bool changed = false;
+                try { EngineRebuildCommand.PrepareStart(profile, preview, accepted, policy); }
+                catch (InvalidOperationException) { changed = true; }
+                Check(changed && profile.revision == preview.OwnerRevision && !start.MatchesLive(profile),
+                    label + "same-revision component history invalidates preview and retained publication");
+            }
+        }
+
+        static void VerifyScopedRebuildWithoutHold(MechanicalCatalog catalog)
+        {
+            string path = Path.Combine(output, "scoped-no-hold", "save-" + Slot + ".v4.sqlite3");
+            CreateV4(path, catalog, false);
+            Select(path);
+            Reload(catalog);
+            var before = SqliteStateStore.ReadSelectedAuthority(path, catalog);
+            var owner = before.LoadedProfile;
+            var car = owner.SelectedCar;
+            var binding = new TypedSaveSlotBinding(path, Slot, before.OwnerReceipt.Generation);
+            Check(UserVersion(path) == 5 && car.engineRebuild == null && !CartReservations.Active(owner),
+                "scoped command fixture has a schema-5 owner with no active reservation");
+
+            var now = DateTime.UtcNow;
+            var policy = new OperatingPolicy();
+            var quote = EngineRebuildCommand.PreviewStart(owner, car, now, policy);
+            var startPlan = EngineRebuildCommand.PrepareStart(owner, quote, now, policy);
+            var start = new TypedEngineRebuildWrite(binding, before.OwnerReceipt, startPlan);
+            var started = SqliteStateStore.CommitEngineRebuild(start);
+            Check(started.Status == TypedInventoryMoveStatus.Committed,
+                "scoped Start commits without a cart reservation" + (started.Error == null ? "" : " · " + started.Error));
+            var afterStart = SqliteStateStore.ReadSelectedAuthority(path, catalog);
+            var reserved = afterStart.LoadedProfile.SelectedCar;
+            Check(afterStart.Commit == before.Commit + 1 && reserved.engineRebuild != null &&
+                afterStart.LoadedProfile.cash == owner.cash - quote.Price && !CartReservations.Active(afterStart.LoadedProfile),
+                "unreserved Start persists one payment and the exact active job");
+
+            var uncertain = new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, started.ExpectedOwner,
+                started.NextOwner, "Fixture lost Start acknowledgement.", started.BeforeDigest, started.AfterDigest);
+            Check(SqliteStateStore.ReconcileEngineRebuild(start, uncertain).Status == TypedInventoryMoveStatus.Committed,
+                "Start receipt and affected rows authenticate an unacknowledged commit");
+            string modified = Path.Combine(output, "scoped-modified-job", Path.GetFileName(path));
+            Directory.CreateDirectory(Path.GetDirectoryName(modified));
+            using (var db = new SqliteNative(path, true)) db.Backup(modified);
+            using (var db = new SqliteNative(modified))
+            using (var alterDeadline = db.Prepare("UPDATE engine_rebuild_jobs SET ready_utc_ticks=ready_utc_ticks+1 WHERE job_id=?"))
+                alterDeadline.Execute(reserved.engineRebuild.id);
+            var modifiedCommand = new TypedEngineRebuildWrite(new TypedSaveSlotBinding(modified, Slot, before.OwnerReceipt.Generation),
+                before.OwnerReceipt, startPlan);
+            Check(SqliteStateStore.ReconcileEngineRebuild(modifiedCommand, uncertain).Status != TypedInventoryMoveStatus.Committed,
+                "a valid retained receipt cannot authenticate a changed saved deadline");
+
+            var ready = new DateTime(reserved.engineRebuild.readyUtcTicks, DateTimeKind.Utc);
+            var review = EngineRebuildCommand.PreviewCollect(afterStart.LoadedProfile, reserved.instanceId, ready);
+            var collect = new TypedEngineRebuildWrite(binding, afterStart.OwnerReceipt,
+                EngineRebuildCommand.PrepareCollect(afterStart.LoadedProfile, review, ready));
+            var collected = SqliteStateStore.CommitEngineRebuild(collect);
+            Check(collected.Status == TypedInventoryMoveStatus.Committed,
+                "scoped Collect commits without a cart reservation" + (collected.Error == null ? "" : " · " + collected.Error));
+            var final = SqliteStateStore.ReadSelectedAuthority(path, catalog);
+            Check(final.Commit == before.Commit + 2 && final.LoadedProfile.SelectedCar.engineRebuild == null &&
+                final.LoadedProfile.cash == afterStart.LoadedProfile.cash &&
+                final.LoadedProfile.economyReceipts.Count == owner.economyReceipts.Count + 1 &&
+                final.LoadedProfile.lastEconomyUtcTicks == afterStart.LoadedProfile.lastEconomyUtcTicks,
+                "unreserved Collect clears the job and retains the single payment and its clock");
+            CheckIntegrity(path, "unreserved scoped command primary");
+        }
+
         public static void Run()
         {
             if (!Application.isBatchMode || UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode)
@@ -455,6 +580,7 @@ namespace DragLab.Runtime
             {
                 SqliteStateStore.PrepareSelectedSchema5();
                 VerifyFreshSelectedSave(catalog);
+                VerifyScopedRebuildWithoutHold(catalog);
                 string activePath = Path.Combine(output, "active", "save-" + Slot + ".v4.sqlite3");
                 string emptyPath = Path.Combine(output, "empty", "save-" + Slot + ".v4.sqlite3");
                 CreateV4(activePath, catalog, true);
@@ -574,6 +700,8 @@ namespace DragLab.Runtime
                 Check(File.ReadAllBytes(futurePath).SequenceEqual(futureBytes),
                     "future-schema refusal preserves the source bytes without fallback or rewrite");
                 Check(!File.Exists(futurePath + HandoffSuffix), "future schema cannot acquire a migration handoff marker");
+
+                VerifyScopedQuoteParity(catalog);
             }
             catch (Exception error)
             {
@@ -591,7 +719,7 @@ namespace DragLab.Runtime
             }
             report.Insert(0, "Checks: " + checks.ToString(CultureInfo.InvariantCulture) + Environment.NewLine);
             File.WriteAllText(resultPath, report.ToString(), new UTF8Encoding(false));
-            Debug.Log("S09c rebuild storage migration PASS: " + checks + " checks / " + output);
+            Debug.Log("S09c rebuild storage PASS: " + checks + " checks / " + output);
         }
     }
 #endif

@@ -152,7 +152,8 @@ namespace DragLab.Runtime
 
         internal void UpdateEngineInventoryMoveDialog() => updateEngineInventoryMove?.Invoke();
 
-        void WatchInventorySaveDialog(Label feedback, string buttonId, string idleCaption, Action<bool> holdChoices = null)
+        void WatchInventorySaveDialog(Label feedback, string buttonId, string idleCaption,
+            Action<bool> holdChoices = null, Action onSaved = null)
         {
             var primary = root.Q<Button>(buttonId);
             var cancel = root.Q<Button>("dialogCancel");
@@ -176,6 +177,7 @@ namespace DragLab.Runtime
                     CloseDialog();
                     engineViewKey = partsStateKey = null;
                     cartPageKey = null;
+                    onSaved?.Invoke();
                     Refresh();
                     return;
                 }
