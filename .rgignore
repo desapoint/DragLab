@@ -108,6 +108,8 @@ __pycache__/
 /reports/**/reports/
 /reports/**/docs/
 /reports/**/tools/
+/reports/**/art/
+/reports/**/.codex-remote-attachments/
 !/reports/condition-afterfire-20261021/reports/
 !/reports/runtime-audio-20261020/reports/
 /reports/condition-afterfire-20261021/reports/*
@@ -142,11 +144,38 @@ __pycache__/
 !/reports/audio-signal-diagnostics-20261021/ui-contract-verification.txt
 !/reports/audio-signal-diagnostics-20261021/unmodified-mode-verification.txt
 !/reports/audio-signal-diagnostics-20261021/verification.txt
+/reports/race-audio-audition/*
+!/reports/race-audio-audition/CHANGES.md
+!/reports/race-audio-audition/coverage-matrix.csv
+!/reports/race-audio-audition/live-verification.txt
+!/reports/race-audio-audition/pause-verification.txt
+!/reports/race-audio-audition/settings-verification.txt
+!/reports/race-audio-audition/verification.txt
+!/reports/race-audio-audition/wav-manifest.csv
+/reports/shared-backfire-audition-20261020/*
+!/reports/shared-backfire-audition-20261020/CHANGES.md
+!/reports/shared-backfire-audition-20261020/coverage-matrix.csv
+!/reports/shared-backfire-audition-20261020/verification.txt
+/reports/afterfire-envelope-preview-20261021/*
+!/reports/afterfire-envelope-preview-20261021/CHANGES.md
+!/reports/afterfire-envelope-preview-20261021/independent-verification.txt
+!/reports/afterfire-envelope-preview-20261021/selected-reactions-matrix.csv
+!/reports/afterfire-envelope-preview-20261021/verification.txt
+/reports/tempest-envelope-sequence-20261021/*
+!/reports/tempest-envelope-sequence-20261021/CHANGES.md
+!/reports/tempest-envelope-sequence-20261021/flames-matrix.csv
+!/reports/tempest-envelope-sequence-20261021/independent-verification.txt
+!/reports/tempest-envelope-sequence-20261021/verification.txt
 # The HTML reference test writes raw Float32 samples and its input manifest
 # beside versioned test receipts. The test reads these by their exact paths.
-/reports/afterfire-lab-v3-20261021/pressure-*.f32
-/reports/afterfire-lab-v3-20261021/reference-*.f32
 /reports/afterfire-lab-v3-20261021/reference-manifest.json
+
+# Roster verification and preview packaging keep these flat receipts.
+/reports/roster-cel-v1/*
+!/reports/roster-cel-v1/CHANGES.md
+!/reports/roster-cel-v1/build-manifest.txt
+!/reports/roster-cel-v1/packaging-verification.txt
+!/reports/roster-cel-v1/verification.txt
 
 # Captured audio, isolated player packages and copied projects under reports.
 /reports/audio-integration-20261015/parity-harness/
@@ -224,6 +253,9 @@ __pycache__/
 /reports/**/*.traceevents
 /reports/**/*.png
 /reports/**/*.wav
+/reports/**/*.f32
+/reports/**/*.flac
+/reports/**/*.cue
 /reports/**/*.zip
 /reports/**/*.apk
 /reports/**/*.aab

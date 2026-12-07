@@ -33,6 +33,11 @@ GENERATED_DIRS = (
     "reports/unity-audio-reference-20261021/copied-capture",
     "reports/audio-replay-modes-20261021/copied-capture",
     "reports/audio-signal-diagnostics-20261021/copied-capture",
+    "reports/race-audio-audition/copied-player",
+    "reports/shared-backfire-audition-20261020/copied-audition",
+    "reports/afterfire-envelope-preview-20261021/copied-capture",
+    "reports/tempest-envelope-sequence-20261021/copied-capture",
+    "reports/roster-cel-v1/copied-verification",
     "reports/player-fixtures",
     "reports/scene-fixtures",
     "reports/interface-screenshots",
@@ -54,6 +59,8 @@ GENERATED_DIRS = (
     "reports/copied-run/reports/phases/3h",
     "reports/copied-run/docs",
     "reports/copied-run/tools",
+    "reports/copied-run/art",
+    "reports/copied-run/.codex-remote-attachments",
     "reports/condition-afterfire-20261021/reports/audio-previews",
     "reports/runtime-audio-20261020/reports/save-refactor/S07ReceiptProbe",
     "reports/copied-run/Game/Assets",
@@ -104,6 +111,14 @@ GENERATED_FILES = (
     "reports/afterfire-lab-v3-20261021/reference-48000-0.f32",
     "reports/afterfire-lab-v3-20261021/pressure-48000-0.f32",
     "reports/afterfire-lab-v3-20261021/reference-manifest.json",
+    "reports/race-audio-audition/01-i3-na.race.json",
+    "reports/shared-backfire-audition-20261020/index.html",
+    "reports/afterfire-envelope-preview-20261021/receipt.json",
+    "reports/tempest-envelope-sequence-20261021/after-context.f32",
+    "reports/roster-cel-v1/checks.tsv.results.tsv",
+    "reports/copied-run/after-context.f32",
+    "reports/copied-run/preview.flac",
+    "reports/copied-run/chapters.cue",
 )
 ROSTER = Path("Game/Assets/DragLab/Resources/Sprites/Vehicles/roster")
 ROSTER_ASSET = ROSTER / "model/body-paint.png"
@@ -128,6 +143,11 @@ REQUIRED_PATHS = (
     "reports/unity-audio-reference-20261021/comparison-matrix.csv",
     "reports/audio-replay-modes-20261021/verification.txt",
     "reports/audio-signal-diagnostics-20261021/measurement-matrix.csv",
+    "reports/race-audio-audition/wav-manifest.csv",
+    "reports/shared-backfire-audition-20261020/coverage-matrix.csv",
+    "reports/afterfire-envelope-preview-20261021/selected-reactions-matrix.csv",
+    "reports/tempest-envelope-sequence-20261021/independent-verification.txt",
+    "reports/roster-cel-v1/build-manifest.txt",
     "reports/afterfire-lab-v3-20261021/javascript-reference.txt",
     "reports/shop-responsive-20261019/CHANGES.md",
     "reports/shop-responsive-20261019/before-timings.txt",
@@ -180,6 +200,16 @@ def main():
     # Exercise the rules on a clean checkout even if it has no local run outputs.
     with TemporaryDirectory(prefix="draglab-discovery-") as temp:
         fixture = Path(temp)
+        with patch("repository_discovery.subprocess.run") as scan:
+            try:
+                checkpoint_files(fixture)
+            except FileNotFoundError as error:
+                if str(fixture / ".rgignore") not in str(error):
+                    raise
+            else:
+                raise SystemExit("Source discovery accepted a checkout without .rgignore.")
+            scan.assert_not_called()
+
         shutil.copyfile(ROOT / ".rgignore", fixture / ".rgignore")
         subprocess.run(["git", "init", "-q"], cwd=fixture, check=True)
         for path in REQUIRED_PATHS:
@@ -204,6 +234,10 @@ def main():
                 raise SystemExit(f"rg did not prune generated directory: {directory}")
             if f"ignoring ./{directory}/run/" in trace:
                 raise SystemExit(f"rg visited files inside generated directory: {directory}")
+        expected = {".rgignore", *REQUIRED_PATHS}
+        missing = sorted(expected - visible)
+        if missing:
+            raise SystemExit("Required paths hidden by .rgignore:\n" + "\n".join(missing))
         leaked = set(GENERATED_FILES) & visible
         if leaked:
             raise SystemExit("Generated files exposed by .rgignore:\n" + "\n".join(sorted(leaked)))
@@ -211,7 +245,7 @@ def main():
         # Then cover the combined rules as they run in the real repository.
         shutil.copyfile(ROOT / ".gitignore", fixture / ".gitignore")
         visible, _ = discover(fixture)
-        expected = {".gitignore", ".rgignore", *REQUIRED_PATHS}
+        expected.add(".gitignore")
         if visible != expected:
             raise SystemExit(
                 "Missing fixture paths:\n" + "\n".join(sorted(expected - visible))

@@ -12,6 +12,9 @@ SMALL_CHECKPOINT_ROOTS = {"Game", "docs", "tools"}
 
 def _repository_files(root, *, prune_artifacts=False):
     # Start at the repository root so top-level exclusions apply too.
+    rules = root / ".rgignore"
+    if not rules.is_file():
+        raise FileNotFoundError(f"Repository discovery requires {rules}")
     command = ["rg", "--no-config", "--files", "--hidden", "--null"]
     if prune_artifacts:
         command += ["--glob", "!/art/", "--glob", "!/reports/"]
