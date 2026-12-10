@@ -44,6 +44,17 @@ namespace DragLab.Domain
         internal ReadOnlyCollection<string> RetainedIds => terms.RetainedIds;
         internal ReadOnlyCollection<string> Warnings => terms.Warnings;
         internal ReadOnlyCollection<ValuationLine> Lines => terms.Lines;
+        internal EngineRebuildEngineFacts EngineBefore => engine;
+        internal EngineRebuildCarState MountedCarBefore => attachedCar;
+
+        internal CartApplyPartSnapshot[] CapturePartsBefore()
+        {
+            var capture = new CartApplyCaptureContext();
+            return parts.Select(part => new CartApplyPartSnapshot(CartApplyIdentityRef.Existing(part.instanceId),
+                false, -1, -1, part, CartApplyIdentityRef.Existing, capture)).ToArray();
+        }
+
+        internal CartApplyUnitSnapshot CaptureLooseUnitBefore() => looseElement?.CaptureBefore();
 
         InventorySaleQuote(PlayerProfile owner, MechanicalCatalog catalog, ICartCatalogRead reads,
             ValuationPolicy valuationPolicy, ValuationQuote captured, ReservedBuildContext reservations)
@@ -193,6 +204,9 @@ namespace DragLab.Domain
         {
             readonly LooseEngineElement value;
             internal string DefinitionId => value.definitionId;
+            internal CartApplyUnitSnapshot CaptureBefore() => new CartApplyUnitSnapshot(
+                CartApplyIdentityRef.Existing(value.element.id), false, -1, -1, value,
+                CartApplyIdentityRef.Existing, new CartApplyCaptureContext());
             internal LooseElementWitness(LooseEngineElement source)
             {
                 value = new LooseEngineElement { definitionId = source.definitionId, storageId = source.storageId,

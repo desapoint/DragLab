@@ -1,0 +1,375 @@
+#if UNITY_EDITOR
+using System;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using DragLab.Domain;
+using DragLab.Domain.Mechanics;
+using DragLab.Infrastructure;
+using UnityEditor;
+using UnityEngine;
+
+namespace DragLab.Runtime
+{
+    /// <summary>Isolated native SQLite durability and recovery checks for S09e inventory sales.</summary>
+    public static class InventorySaleStorageChecks
+    {
+        static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+        const string RunFlag = "--draglab-s09e-sale-storage-run";
+
+        sealed class Case
+        {
+            internal string Save, Slot, Asset, Car, Engine;
+            internal SqliteStateLoadResult Loaded;
+            internal PlayerProfile Owner;
+            internal TypedSaveSlotBinding Binding;
+            internal InventorySaleTransition Transition;
+            internal TypedInventorySaleReceipt Command;
+            internal CheckoutDurableBaseline Baseline;
+            internal string BeforeDigest;
+            internal long Accepted;
+        }
+
+        public static void RunStandalone()
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            if (!Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode || !args.Contains("-batchmode"))
+                throw new InvalidOperationException("Run S09e storage checks in a batch Editor outside play mode.");
+            string run = Arg(args, RunFlag);
+            if (run != Path.GetFileName(run) || run.Contains("..") || run.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                !run.StartsWith("inventory-sale-", StringComparison.Ordinal))
+                throw new ArgumentException("Provide a unique inventory-sale-<run> name.");
+            string root = Path.GetFullPath(Path.Combine(Application.dataPath, "../../reports/save-refactor/S09E", run));
+            if (!root.Replace('\\', '/').Contains("/reports/save-refactor/S09E/") || Directory.Exists(root))
+                throw new IOException("S09e storage output must be a new reports/save-refactor/S09E/<run> folder.");
+            Directory.CreateDirectory(root);
+            var log = new StringBuilder("S09E_INVENTORY_SALE_SQLITE_STORAGE\nUnity=" + Application.unityVersion + ";SQLite=" + SqliteNative.Version + "\n");
+            int checks = 0;
+            void Check(bool pass, string label)
+            {
+                if (!pass) throw new InvalidDataException(label);
+                checks++;
+                log.AppendLine("PASS|" + label);
+            }
+
+            try
+            {
+                var catalog = MechanicsTransactions.Catalog();
+                var pack = PrepareCase(root, "loose-pack", catalog, ValuationKind.LoosePart);
+                VerifyCommitAndCopies(pack, catalog, Check, "loose pack");
+                var tire = PrepareCase(root, "tire-unit", catalog, ValuationKind.LooseElement);
+                VerifyCommitAndCopies(tire, catalog, Check, "individual tire unit");
+                var engine = PrepareCase(root, "mounted-engine", catalog, ValuationKind.Engine);
+                VerifyCommitAndCopies(engine, catalog, Check, "mounted engine with retained parts");
+                var stored = PrepareCase(root, "stored-engine", catalog, ValuationKind.Engine, noCar: true);
+                VerifyCommitAndCopies(stored, catalog, Check, "stored engine without car owner");
+                VerifyRollbackAndRecovery(root, catalog, Check);
+                VerifyDuplicateAndFence(root, catalog, Check);
+                VerifySavedReservation(root, catalog, Check);
+                VerifyShellAuthentication(root, catalog, Check);
+                VerifyPreparedAgainstDurableWear(root, catalog, Check);
+                log.AppendLine("RESULT|PASS|assertions=" + checks.ToString(CultureInfo.InvariantCulture));
+            }
+            catch (Exception error)
+            {
+                log.AppendLine("RESULT|FAIL|assertions=" + checks.ToString(CultureInfo.InvariantCulture));
+                log.AppendLine(error.ToString());
+                throw;
+            }
+            finally
+            {
+                SqliteStateStore.FailureInjection = null;
+                SqliteStateStore.DrainBackups();
+                SqliteStateStore.Invalidate();
+                File.WriteAllText(Path.Combine(root, "S09E_INVENTORY_SALE_SQLITE_CHECKS.txt"), log.ToString(), Utf8);
+                File.WriteAllText(Path.Combine(root, "status.txt"), log.ToString().Contains("RESULT|PASS") ? "PASS\n" : "FAIL\n", Utf8);
+            }
+        }
+
+        static Case PrepareCase(string root, string name, MechanicalCatalog catalog, ValuationKind kind,
+            bool noCar = false, bool conflictingHold = false, bool unrelatedHold = false)
+        {
+            string save = Path.Combine(root, name + ".sqlite3");
+            CartPreviewCharacterizationFixtures.CreateNormalized(out var owner, out string carId, 20261215u);
+            owner.catalog = catalog;
+            string asset;
+            if (kind == ValuationKind.LoosePart)
+            {
+                var car = owner.cars.Single(item => item.instanceId == carId);
+                asset = car.installed.slots.Single(item => AssemblyOperations.Parse(item.slot) == PartCategory.Tires).partInstanceId;
+                PartOperations.Remove(owner, carId, PartCategory.Tires);
+                var sold = owner.parts.Single(item => item.instanceId == asset);
+                sold.condition.tires[0].health = .63f;
+                sold.condition.tires[0].distanceM = 18765;
+                sold.condition.tires[0].runningSeconds = 123;
+            }
+            else if (kind == ValuationKind.LooseElement)
+            {
+                var car = owner.cars.Single(item => item.instanceId == carId);
+                var definition = catalog.parts.First(item => item.category == PartCategory.Tires && catalog.Fits(catalog.Spec(car.vehicleId), item));
+                string role = InventoryUnits.Roles(owner, car, definition).First(item => item.IndexOf("tire", StringComparison.OrdinalIgnoreCase) >= 0);
+                var unit = InventoryUnits.Buy(owner, carId, definition.id, role);
+                var tire = (TireCondition)unit.element;
+                tire.health = unrelatedHold ? .81f : .47f;
+                tire.failed = !unrelatedHold;
+                tire.failureReason = tire.failed ? "Fixture puncture" : "";
+                tire.consumedLife = unrelatedHold ? .06 : .41;
+                asset = unit.element.id;
+            }
+            else
+            {
+                var car = owner.cars.Single(item => item.instanceId == carId);
+                asset = car.engineAssemblyId;
+                if (noCar)
+                {
+                    SharedInventory.Move(owner, asset, InventoryKind.Storage, SharedInventory.Storage);
+                    var chassisPolicy = ValuationPolicy.Defaults();
+                    var chassis = Valuations.Capture(owner, catalog, chassisPolicy, ValuationKind.Chassis, car.chassisId,
+                        "recycler", CartPreviewCharacterizationFixtures.FixedNowTicks);
+                    PaidEconomy.Sell(owner, catalog, chassisPolicy, chassis, CartPreviewCharacterizationFixtures.FixedNowTicks);
+                    owner.revision++;
+                }
+            }
+            if (conflictingHold)
+                CartReservations.Capture(owner, carId, new[] { new PartCartLine { action = CartAction.SellPart, assetId = asset, quantity = 1 } });
+            if (unrelatedHold)
+            {
+                var car = owner.SelectedCar;
+                var offer = owner.inventory.market.parts.SelectMany(stock => stock.definitions
+                    .Select(id => (Stock: stock, Definition: catalog.Find(id))))
+                    .First(entry => entry.Definition != null && entry.Stock.units > 0 &&
+                        catalog.Fits(catalog.Spec(car.vehicleId), entry.Definition) &&
+                        PartsMarket.Count(owner, car, entry.Definition) == 1);
+                CartReservations.Capture(owner, carId, new[] { new PartCartLine
+                    { action = CartAction.NewSet, definitionId = offer.Definition.id, quantity = 1 } });
+            }
+            SqliteStateStore.PrepareSelectedSchema5();
+            SqliteStateStore.WriteSelectedSchema4(save, SqliteStateStore.CaptureSchema4Legacy(owner, Application.version,
+                selectedAuthorityVersion: SqliteStateStore.SelectedSchema5Version));
+            SqliteStateStore.DrainBackups();
+            var migrated = SqliteStateStore.ReadSelectedAuthority(save, catalog);
+            owner = migrated.LoadedProfile;
+            var engine = kind == ValuationKind.Engine ? owner.engines.Single(item => item.instanceId == asset) : null;
+            string mountedCar = engine != null && !string.IsNullOrEmpty(engine.parentVehicleId) ? engine.parentVehicleId : null;
+            var bindings = mountedCar == null ? engine?.slots : owner.cars.Single(item => item.instanceId == mountedCar).installed.slots;
+            string[] retain = bindings?.Where(item => AssemblyOperations.Parse(item.slot) == PartCategory.Pistons)
+                .Select(item => item.partInstanceId).ToArray();
+            long issued = Math.Max(DateTime.UtcNow.Ticks, checked(owner.lastEconomyUtcTicks + 2048));
+            var policy = ValuationPolicy.Defaults();
+            var quote = InventorySaleQuote.Capture(owner, catalog, policy, kind, asset,
+                kind == ValuationKind.LooseElement ? "recycler" : kind == ValuationKind.Engine ? "builder" : "wholesale", issued,
+                retain, reservations: ReservedBuildContext.FromCreatedJobs(owner, owner.business?.jobs));
+            var transition = InventorySaleTransition.Prepare(owner, catalog, policy, quote, issued + 1);
+            const string slot = "s09e-storage";
+            var binding = new TypedSaveSlotBinding(save, slot, migrated.Generation);
+            var request = CheckoutBaselineRequest.FromInventorySale(transition);
+            var baseline = SqliteStateStore.ReadCheckoutBaseline(binding, migrated.OwnerReceipt, request);
+            string digest;
+            using (var db = new SqliteNative(save, true)) digest = db.Scalar("SELECT value FROM state_meta WHERE name='records_digest'");
+            var command = TypedInventorySaleReceipt.Prepare(transition, baseline, "s09e-" + name);
+            return new Case { Save = save, Slot = slot, Asset = asset, Car = mountedCar, Engine = kind == ValuationKind.Engine ? asset : null,
+                Loaded = migrated, Owner = owner, Binding = binding, Transition = transition, Command = command,
+                Baseline = baseline, BeforeDigest = digest, Accepted = issued + 1 };
+        }
+
+        static void VerifyCommitAndCopies(Case item, MechanicalCatalog catalog, Action<bool,string> check, string label)
+        {
+            var outcome = SqliteStateStore.CommitInventorySale(item.Command, () => item.Accepted);
+            check(outcome.Status == TypedCheckoutCommitStatus.Committed && outcome.DurableCommit == item.Loaded.Commit + 1,
+                label + " commits exactly one durable owner revision / " + outcome.Error);
+            SqliteStateStore.DrainBackups();
+            string backup = item.Save + ".bak";
+            foreach (string path in new[] { item.Save, backup })
+            {
+                var reopened = SqliteStateStore.ReadSelectedAuthority(path, catalog).LoadedProfile;
+                check(reopened.economyReceipts.Any(row => row.id == item.Transition.ReceiptId && row.operation == "Sell " + item.Transition.Kind &&
+                    row.target == item.Asset && row.cashAfter == row.cashBefore + item.Transition.Changes.CashDelta),
+                    label + " exact typed economy receipt reopens from " + Path.GetFileName(path));
+                if (item.Transition.Kind == ValuationKind.Engine)
+                {
+                    check(!reopened.engines.Any(engine => engine.instanceId == item.Asset), label + " sold engine root is retired");
+                    var retained = reopened.parts.Where(part => part.location == PartLocation.Inventory)
+                        .SelectMany(part => part.ItemIds).ToHashSet(StringComparer.Ordinal);
+                    check(item.Transition.RetainedIds.Count > 0 && item.Transition.RetainedIds.All(retained.Contains),
+                        label + " retains the exact part and every member identity");
+                    var remaining = reopened.parts.SelectMany(part => part.ItemIds).ToHashSet(StringComparer.Ordinal);
+                    check(!item.Transition.DisposedIds.Any(remaining.Contains), label + " removes all sold hardware");
+                    if (item.Owner.cars.Count == 0) check(reopened.cars.Count == 0, "engine sale works without any owned chassis");
+                    if (item.Car != null)
+                    {
+                        var car = reopened.cars.Single(value => value.instanceId == item.Car);
+                        check(string.IsNullOrEmpty(car.engineAssemblyId) && item.Transition.MountedCarId == item.Car,
+                            label + " detaches only the sold engine from its original chassis");
+                    }
+                }
+                else
+                {
+                    check(reopened.inventory.dealer.Any(value => value.Id == item.Asset), label + " exact sold physical identity enters dealer inventory");
+                    if (item.Transition.Kind == ValuationKind.LoosePart)
+                    {
+                        var expected = item.Owner.parts.Single(value => value.instanceId == item.Asset);
+                        var actual = reopened.inventory.dealer.Single(value => value.Id == item.Asset).part;
+                        check(actual != null && actual.definitionId == expected.definitionId && actual.condition.tires.Length == 4 &&
+                            actual.ItemIds.SequenceEqual(expected.ItemIds) &&
+                            actual.condition.tires[0].health == expected.condition.tires[0].health &&
+                            actual.condition.tires[0].distanceM == expected.condition.tires[0].distanceM &&
+                            actual.condition.tires[0].runningSeconds == expected.condition.tires[0].runningSeconds,
+                            "loose pack dealer entry keeps exact identity and condition");
+                    }
+                    else
+                    {
+                        var unit = reopened.inventory.dealer.Single(value => value.Id == item.Asset).unit;
+                        check(unit?.element is TireCondition tire && tire.id == item.Asset && tire.health == .47f &&
+                            tire.failed && tire.failureReason == "Fixture puncture" && tire.consumedLife == .41,
+                            "individual tire dealer entry keeps concrete type, identity, fault and condition");
+                    }
+                }
+            }
+            using (var db = new SqliteNative(item.Save, true))
+                check(db.Scalar("PRAGMA integrity_check") == "ok" && db.Query("PRAGMA foreign_key_check").Count == 0,
+                    label + " primary passes SQLite structural and ownership checks");
+        }
+
+        static void VerifyRollbackAndRecovery(string root, MechanicalCatalog catalog, Action<bool,string> check)
+        {
+            var item = PrepareCase(root, "rollback-recovery", catalog, ValuationKind.Engine);
+            SqliteStateStore.FailureInjection = stage => { if (stage == "inventory-sale:after-state-rows") throw new IOException("injected rollback"); };
+            TypedCheckoutWriteOutcome failed;
+            try { failed = SqliteStateStore.CommitInventorySale(item.Command, () => item.Accepted); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            check(failed.Status == TypedCheckoutCommitStatus.Rejected && failed.OwnerUnchanged,
+                "failure after sale rows rolls transaction back with owner unchanged");
+            using (var db = new SqliteNative(item.Save, true))
+                check(db.Scalar("SELECT value FROM state_meta WHERE name='records_digest'") == item.BeforeDigest &&
+                    db.Scalar("SELECT COUNT(*) FROM economy_receipts WHERE id=?", item.Transition.ReceiptId) == "0" &&
+                    db.Scalar("SELECT 1 FROM state_records WHERE collection='$/engines' AND record_key=?", "id:" + item.Engine) == "1",
+                    "rollback leaves the exact baseline digest and engine header without a sale receipt");
+            SqliteStateStore.FailureInjection = stage => { if (stage == "inventory-sale:after-commit") throw new IOException("lost sale acknowledgement"); };
+            TypedCheckoutWriteOutcome unknown;
+            try { unknown = SqliteStateStore.CommitInventorySale(item.Command, () => item.Accepted); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            check(unknown.Status == TypedCheckoutCommitStatus.OutcomeUnknown, "lost acknowledgement after COMMIT is reported unknown");
+            var recovered = SqliteStateStore.ReconcileInventorySale(item.Command);
+            check(recovered.Status == TypedCheckoutCommitStatus.Replayed && recovered.DurableCommit == item.Loaded.Commit + 1,
+                "recovery authenticates the exact sale receipt without applying a second credit");
+            SqliteStateStore.DrainBackups();
+            foreach (string path in new[] { item.Save, item.Save + ".bak" })
+            {
+                var profile = SqliteStateStore.ReadSelectedAuthority(path, catalog).LoadedProfile;
+                check(profile.economyReceipts.Count(row => row.id == item.Transition.ReceiptId) == 1 &&
+                    profile.cash == item.Transition.Changes.CashAfter &&
+                    profile.engines.All(engine => engine.instanceId != item.Engine),
+                    "recovered engine sale is present exactly once after reopen: " + Path.GetFileName(path));
+            }
+        }
+
+        static void VerifySavedReservation(string root, MechanicalCatalog catalog, Action<bool, string> check)
+        {
+            var conflict = PrepareCase(root, "reserved-sale-asset", catalog, ValuationKind.LoosePart, conflictingHold: true);
+            var rejected = SqliteStateStore.CommitInventorySale(conflict.Command, () => conflict.Accepted);
+            check(rejected.Status == TypedCheckoutCommitStatus.Rejected && rejected.OwnerUnchanged &&
+                rejected.Error.Contains("reserved in a cart"), "a competing exact saved cart asset rejects the direct sale");
+            var unchanged = SqliteStateStore.ReadSelectedAuthority(conflict.Save, catalog).LoadedProfile;
+            check(unchanged.cash == conflict.Owner.cash && unchanged.parts.Any(part => part.instanceId == conflict.Asset) &&
+                CartReservations.Matches(unchanged, conflict.Owner.inventory.cart.carId, conflict.Owner.inventory.cart.lines),
+                "a conflicting cart leaves the part, cash and exact reserved row unchanged");
+
+            var independent = PrepareCase(root, "unrelated-stock-hold", catalog, ValuationKind.LooseElement, unrelatedHold: true);
+            var outcome = SqliteStateStore.CommitInventorySale(independent.Command, () => independent.Accepted);
+            check(outcome.Status == TypedCheckoutCommitStatus.Committed && independent.Command.EconomyReceipt.CashAfter >
+                independent.Command.EconomyReceipt.CashBefore, "an unrelated stock reservation permits a positive-price direct unit sale / " + outcome.Error);
+            SqliteStateStore.DrainBackups();
+            var hold = independent.Owner.inventory.cart;
+            foreach (string path in new[] { independent.Save, independent.Save + ".bak" })
+            {
+                var profile = SqliteStateStore.ReadSelectedAuthority(path, catalog).LoadedProfile;
+                check(CartReservations.Matches(profile, hold.carId, hold.lines) &&
+                    profile.inventory.cart.supply.Select(row => (row.definitionId, row.units))
+                        .SequenceEqual(hold.supply.Select(row => (row.definitionId, row.units))) &&
+                    profile.inventory.market.parts.Select(row => row.units)
+                        .SequenceEqual(independent.Owner.inventory.market.parts.Select(row => row.units)),
+                    "unrelated hold and stock quantities survive the sale in " + Path.GetFileName(path));
+            }
+        }
+
+        static void VerifyDuplicateAndFence(string root, MechanicalCatalog catalog, Action<bool,string> check)
+        {
+            var item = PrepareCase(root, "duplicate-sale", catalog, ValuationKind.LoosePart);
+            var policy = ValuationPolicy.Defaults();
+            var alternative = InventorySaleQuote.Capture(item.Owner, catalog, policy, item.Transition.Kind,
+                item.Asset, "recycler", item.Accepted - 1);
+            var alternateTransition = InventorySaleTransition.Prepare(item.Owner, catalog, policy, alternative, item.Accepted);
+            var mismatch = TypedInventorySaleReceipt.Prepare(alternateTransition, item.Baseline, item.Command.OperationId);
+            var first = SqliteStateStore.CommitInventorySale(item.Command, () => item.Accepted);
+            var duplicate = SqliteStateStore.CommitInventorySale(item.Command, () => item.Accepted);
+            check(first.Status == TypedCheckoutCommitStatus.Committed && duplicate.Status == TypedCheckoutCommitStatus.Replayed &&
+                duplicate.DurableCommit == first.DurableCommit, "duplicate operation ID replays the original sale receipt");
+            var conflict = SqliteStateStore.CommitInventorySale(mismatch, () => item.Accepted);
+            check(conflict.Status == TypedCheckoutCommitStatus.IntentMismatch, "same operation ID for a different buyer and quote is rejected");
+
+            var current = SqliteStateStore.ReadSelectedAuthority(item.Save, catalog).LoadedProfile;
+            SqliteStateStore.WriteSchema4Legacy(item.Save, SqliteStateStore.CaptureSchema4Legacy(current, Application.version,
+                selectedAuthorityVersion: SqliteStateStore.SelectedSchema5Version));
+            SqliteStateStore.DrainBackups();
+            var replay = SqliteStateStore.ReconcileInventorySale(item.Command);
+            check(replay.Status == TypedCheckoutCommitStatus.Replayed && replay.DurableCommit > duplicate.DurableCommit,
+                "the original sale still replays after an ordinary save advances the owner");
+
+            var before = PrepareCase(root, "baseline-reconcile", catalog, ValuationKind.LoosePart);
+            var expired = SqliteStateStore.CommitInventorySale(before.Command, () => before.Transition.ExpiresUtcTicks);
+            check(expired.Status == TypedCheckoutCommitStatus.Rejected && expired.OwnerUnchanged &&
+                expired.Error.Contains("execution window"), "a delayed worker cannot execute an expired quote");
+            SqliteStateStore.FailureInjection = stage => { if (stage == "inventory-sale:after-state-rows") throw new IOException("rollback"); };
+            try { SqliteStateStore.CommitInventorySale(before.Command, () => before.Accepted); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            var absent = SqliteStateStore.ReconcileInventorySale(before.Command);
+            check(absent.Status == TypedCheckoutCommitStatus.Rejected && absent.OwnerUnchanged,
+                "absent exact receipt at exact baseline is proven not committed");
+            SqliteStateStore.WriteSchema4Legacy(before.Save, SqliteStateStore.CaptureSchema4Legacy(before.Owner, Application.version,
+                selectedAuthorityVersion: SqliteStateStore.SelectedSchema5Version));
+            SqliteStateStore.DrainBackups();
+            var advanced = SqliteStateStore.ReconcileInventorySale(before.Command);
+            check(advanced.Status == TypedCheckoutCommitStatus.OutcomeUnknown || advanced.Status == TypedCheckoutCommitStatus.Rejected && !advanced.OwnerUnchanged,
+                "advanced owner without exact receipt is never reported as a clean baseline rollback");
+        }
+
+        static void VerifyShellAuthentication(string root, MechanicalCatalog catalog, Action<bool, string> check)
+        {
+            var item = PrepareCase(root, "retired-shell-fence", catalog, ValuationKind.Engine);
+            using (var db = new SqliteNative(item.Save, create: false))
+            using (var change = db.Prepare("UPDATE state_records SET payload=payload || ' ' WHERE collection='$/engines' AND record_key=?"))
+                change.Execute("id:" + item.Engine);
+            var outcome = SqliteStateStore.CommitInventorySale(item.Command, () => item.Accepted);
+            using (var db = new SqliteNative(item.Save, true))
+                check(outcome.Status == TypedCheckoutCommitStatus.OutcomeUnknown &&
+                    outcome.Error.Contains("failed authentication") &&
+                    db.Scalar("SELECT cash FROM profile_economy WHERE singleton=1") == item.Owner.cash.ToString(CultureInfo.InvariantCulture) &&
+                    db.Scalar("SELECT COUNT(*) FROM operation_receipts WHERE operation_id=?", item.Command.OperationId) == "0",
+                    "altered engine header blocks the sale before cash or receipt can change");
+        }
+
+        static void VerifyPreparedAgainstDurableWear(string root, MechanicalCatalog catalog, Action<bool, string> check)
+        {
+            var item = PrepareCase(root, "same-revision-wear", catalog, ValuationKind.LoosePart);
+            var tire = item.Owner.parts.Single(part => part.instanceId == item.Asset).condition.tires[0];
+            tire.health -= .1f;
+            var policy = ValuationPolicy.Defaults();
+            var quote = InventorySaleQuote.Capture(item.Owner, catalog, policy, ValuationKind.LoosePart, item.Asset,
+                "wholesale", item.Accepted - 1);
+            var sale = InventorySaleTransition.Prepare(item.Owner, catalog, policy, quote, item.Accepted);
+            bool blocked = false;
+            try { TypedInventorySaleReceipt.Prepare(sale, item.Baseline, item.Command.OperationId); }
+            catch (InvalidDataException error) { blocked = error.Message.Contains("part_members"); }
+            check(blocked, "a quote for same-revision live wear cannot pay against different durable tire condition");
+        }
+
+        static string Arg(string[] args, string name)
+        {
+            int i = Array.IndexOf(args, name);
+            if (i < 0 || i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1])) throw new ArgumentException("Missing " + name + " value.");
+            return args[i + 1];
+        }
+    }
+}
+#endif

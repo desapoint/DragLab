@@ -10,21 +10,38 @@ namespace DragLab.Infrastructure
     /// <summary>Detached keys for reading the saved records a payable cart may change.</summary>
     internal sealed class CheckoutBaselineRequest
     {
-        internal readonly string CarId;
+        internal readonly string CarId, RetiredEngineId;
+        internal readonly bool AllowNoCar;
         internal readonly IReadOnlyList<string> AssetIds, OwnerIds;
         internal readonly IReadOnlyList<int> StockOrders;
 
         internal CheckoutBaselineRequest(string carId, IEnumerable<string> assetIds, IEnumerable<string> ownerIds,
-            IEnumerable<int> stockOrders)
+            IEnumerable<int> stockOrders) : this(carId, assetIds, ownerIds, stockOrders, false, null) { }
+
+        CheckoutBaselineRequest(string carId, IEnumerable<string> assetIds, IEnumerable<string> ownerIds,
+            IEnumerable<int> stockOrders, bool allowNoCar, string retiredEngineId)
         {
-            if (string.IsNullOrWhiteSpace(carId)) throw new ArgumentException("A selected car is required.", nameof(carId));
+            if (string.IsNullOrWhiteSpace(carId) && !(allowNoCar && carId == null))
+                throw new ArgumentException("A selected car is required.", nameof(carId));
             CarId = carId;
+            AllowNoCar = allowNoCar;
+            RetiredEngineId = retiredEngineId;
             AssetIds = CopyIds(assetIds, nameof(assetIds));
-            OwnerIds = CopyIds(ownerIds?.Append(carId), nameof(ownerIds));
+            OwnerIds = CopyIds(carId == null ? ownerIds : ownerIds?.Append(carId), nameof(ownerIds));
             if (stockOrders == null) throw new ArgumentNullException(nameof(stockOrders));
             var orders = stockOrders.Distinct().ToArray();
             if (orders.Any(order => order < 0)) throw new ArgumentOutOfRangeException(nameof(stockOrders));
             StockOrders = Array.AsReadOnly(orders);
+        }
+
+        internal static CheckoutBaselineRequest FromInventorySale(InventorySaleTransition sale)
+        {
+            if (sale == null) throw new ArgumentNullException(nameof(sale));
+            var changes = sale.Changes;
+            var assets = changes.Parts.Cast<CartApplyRecordSnapshot>().Concat(changes.Units).Concat(changes.Dealer)
+                .Select(row => row.Identity.ExistingId);
+            var owners = sale.RetiredEngineId == null ? Array.Empty<string>() : new[] { sale.RetiredEngineId };
+            return new CheckoutBaselineRequest(sale.MountedCarId, assets, owners, Array.Empty<int>(), true, sale.RetiredEngineId);
         }
 
         internal static CheckoutBaselineRequest FromPayment(string carId, ScopedCartPayment payment)
@@ -61,12 +78,13 @@ namespace DragLab.Infrastructure
         internal readonly SqliteStateOwnerReceipt OwnerReceipt;
         internal readonly int ReceiptCount;
         internal readonly string OldestReceiptId;
+        internal readonly string RetiredEngineShellHash;
         internal readonly long LatestReceiptOrder, PartOrderTail, UnitOrderTail, DealerOrderTail;
 
         internal CheckoutDurableBaseline(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt ownerReceipt,
             CheckoutBaselineRequest request, Dictionary<(string Table, string Key), TypedStateRecord> rows,
             TypedStateRecord economy, int receiptCount, string oldestReceiptId, long latestReceiptOrder,
-            long partOrderTail, long unitOrderTail, long dealerOrderTail)
+            long partOrderTail, long unitOrderTail, long dealerOrderTail, string retiredEngineShellHash = null)
         {
             Binding = binding;
             OwnerReceipt = ownerReceipt;
@@ -76,6 +94,7 @@ namespace DragLab.Infrastructure
             Economy = economy;
             ReceiptCount = receiptCount;
             OldestReceiptId = oldestReceiptId;
+            RetiredEngineShellHash = retiredEngineShellHash;
             LatestReceiptOrder = latestReceiptOrder;
             PartOrderTail = partOrderTail;
             UnitOrderTail = unitOrderTail;
@@ -104,7 +123,7 @@ namespace DragLab.Infrastructure
                 try
                 {
                     VerifySelectedAuthorityIdentity(db);
-                    VerifyCheckoutBaselineFence(db, binding, expected, request.CarId);
+                    VerifyCheckoutBaselineFence(db, binding, expected, request.CarId, request.AllowNoCar);
                     var reader = new CheckoutBaselineReader(db);
                     var result = reader.Read(binding, expected, request);
                     if (binding.ResetGeneration < ResetFloor(path))
@@ -130,6 +149,26 @@ namespace DragLab.Infrastructure
             if ((!allowNoCar || carId != null) && db.Scalar("SELECT 1 FROM owners WHERE id=? AND kind='car'", carId) == null ||
                 db.Scalar("SELECT 1 FROM pending_checkpoints LIMIT 1") != null)
                 throw new InvalidDataException("Reconcile the current vehicle and race checkpoint before checking out.");
+        }
+
+        static (StateRows.Row Row, string Hash) ReadInventorySaleEngineShell(SqliteNative db, string engineId)
+        {
+            const string collection = "$/engines";
+            string key = "id:" + engineId;
+            var rows = db.Query("SELECT ordinal,payload FROM state_records WHERE collection=? AND record_key=? LIMIT 2", collection, key);
+            if (rows.Count != 1 || !int.TryParse(rows[0][0], NumberStyles.None, CultureInfo.InvariantCulture, out int ordinal))
+                throw new InvalidDataException("The saved engine identity header is missing.");
+            var row = new StateRows.Row { path = collection, key = key, order = ordinal, json = rows[0][1] };
+            string hash = Hex(LegacyHash(row));
+            if (db.Scalar("SELECT row_hash_hex FROM record_integrity WHERE family='legacy' AND record_key=?", row.Id) != hash)
+                throw new InvalidDataException("The saved engine identity header failed authentication.");
+
+            // Current engine headers have only scalar fields. Fail closed if an unexpected
+            // split child would be left behind by deleting the header.
+            string child = collection + "/" + Uri.EscapeDataString(key);
+            if (db.Scalar("SELECT 1 FROM state_records WHERE collection>=? AND collection<? LIMIT 1", child + "/", child + "0") != null)
+                throw new InvalidDataException("The saved engine identity header has unexpected child records.");
+            return (row, hash);
         }
 
         sealed class CheckoutBaselineReader
@@ -171,7 +210,8 @@ namespace DragLab.Infrastructure
                 return new CheckoutDurableBaseline(binding, expected, request, rows, economy, receipts.Count, receipts.FirstOrDefault()?[0],
                     receipts.Count == 0 ? -1L : ParseOrder(receipts[receipts.Count - 1][1]),
                     Tail("part_hardware", "owned_order", "part_id"), Tail("loose_part_units", "owned_order", "member_id"),
-                    Tail("parts_dealer_listings", "listing_order", "listing_id"));
+                    Tail("parts_dealer_listings", "listing_order", "listing_id"),
+                    request.RetiredEngineId == null ? null : ReadInventorySaleEngineShell(db, request.RetiredEngineId).Hash);
             }
 
             void ReadAsset(string id)

@@ -13,26 +13,39 @@ namespace DragLab.Infrastructure
         internal static IReadOnlyList<CheckoutRowDelta> Prepare(ScopedCartPayment payment, CheckoutDurableBaseline baseline)
         {
             if (payment == null) throw new ArgumentNullException(nameof(payment));
+            return Prepare(payment.Changes, payment.ResolveIdentity, baseline, null);
+        }
+
+        internal static IReadOnlyList<CheckoutRowDelta> PrepareSale(InventorySaleTransition sale, CheckoutDurableBaseline baseline)
+        {
+            VerifySaleSource(sale, baseline);
+            return Prepare(sale.Changes, InventorySaleCommandAssembly.ExistingIdentity, baseline,
+                sale.RetiredEngineId, sale.MountedCarId);
+        }
+
+        static IReadOnlyList<CheckoutRowDelta> Prepare(OrderedCartApplyResult changes,
+            Func<CartApplyIdentityRef, string> resolve, CheckoutDurableBaseline baseline, string retiredEngineId,
+            string saleCarId = null)
+        {
             if (baseline == null) throw new ArgumentNullException(nameof(baseline));
 
             var after = new Dictionary<(string Table, string Key), TypedStateRecord>();
             var before = new Dictionary<(string Table, string Key), TypedStateRecord>();
-            var changes = payment.Changes;
             var changedParts = (changes.Parts ?? Array.Empty<CartApplyPartSnapshot>())
                 .Where(row => !row.Deleted)
-                .ToDictionary(row => payment.ResolveIdentity(row.InstanceId), StringComparer.Ordinal);
+                .ToDictionary(row => resolve(row.InstanceId), StringComparer.Ordinal);
             var cars = (changes.Cars ?? Array.Empty<CartApplyCarSnapshot>())
                 .Where(row => !row.Deleted)
-                .ToDictionary(row => payment.ResolveIdentity(row.InstanceId), StringComparer.Ordinal);
+                .ToDictionary(row => resolve(row.InstanceId), StringComparer.Ordinal);
             var engines = (changes.Engines ?? Array.Empty<CartApplyEngineSnapshot>())
-                .Where(row => !row.Deleted)
-                .ToDictionary(row => payment.ResolveIdentity(row.InstanceId), StringComparer.Ordinal);
+                .Where(row => !row.Deleted && resolve(row.InstanceId) != retiredEngineId)
+                .ToDictionary(row => resolve(row.InstanceId), StringComparer.Ordinal);
             var snapshotSlots = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (CartApplyBindingSnapshot binding in cars.Values.SelectMany(car => car.Bindings ?? Array.Empty<CartApplyBindingSnapshot>())
                 .Concat(engines.Values.SelectMany(engine => engine.Slots ?? Array.Empty<CartApplyBindingSnapshot>())))
             {
                 if (binding == null) throw Invalid("Changed owner snapshot contains a null binding.");
-                string partId = payment.ResolveIdentity(binding.PartId);
+                string partId = resolve(binding.PartId);
                 if (string.IsNullOrEmpty(partId)) throw Invalid("Changed owner snapshot contains a binding without a part identity.");
                 if (snapshotSlots.TryGetValue(partId, out string priorSlot) && priorSlot != binding.Slot)
                     throw Invalid("Changed owner snapshots disagree on an assembly member slot.");
@@ -44,11 +57,12 @@ namespace DragLab.Infrastructure
 
             foreach (CartApplyCarSnapshot car in cars.Values)
             {
-                string id = payment.ResolveIdentity(car.InstanceId);
+                string id = resolve(car.InstanceId);
+                if (id == saleCarId) Add(after, baseline.Find("owners", id));
                 Add(after, TypedOwnerPlacementRecords.CaptureCarLink(new OwnedCar
                 {
                     instanceId = id,
-                    engineAssemblyId = payment.ResolveIdentity(car.EngineAssemblyId)
+                    engineAssemblyId = resolve(car.EngineAssemblyId)
                 }));
                 if (car.Tune == null) throw Invalid("Changed car has no active tune snapshot.");
                 Add(after, TypedActiveTuneRecord.Capture(id, RestoreTune(car.Tune)));
@@ -63,8 +77,8 @@ namespace DragLab.Infrastructure
 
             foreach (CartApplyEngineSnapshot engine in engines.Values)
             {
-                string id = payment.ResolveIdentity(engine.InstanceId);
-                string parentId = payment.ResolveIdentity(engine.ParentVehicleId);
+                string id = resolve(engine.InstanceId);
+                string parentId = resolve(engine.ParentVehicleId);
                 bool attached = !string.IsNullOrEmpty(parentId);
                 if (attached == (engine.Fluids != null))
                     throw Invalid("Engine placement and fluid-owner presence disagree.");
@@ -80,11 +94,11 @@ namespace DragLab.Infrastructure
             }
 
             var owners = (changes.Owners ?? Array.Empty<CartApplyOwnerSnapshot>())
-                .Where(row => !row.Deleted)
-                .ToDictionary(row => payment.ResolveIdentity(row.Identity), StringComparer.Ordinal);
+                .Where(row => !row.Deleted && resolve(row.Identity) != retiredEngineId)
+                .ToDictionary(row => resolve(row.Identity), StringComparer.Ordinal);
             foreach (CartApplyOwnerSnapshot owner in owners.Values)
             {
-                string ownerId = payment.ResolveIdentity(owner.Identity);
+                string ownerId = resolve(owner.Identity);
                 if (owner.PartIds == null)
                 {
                     // A null binding collection and an empty collection both project to no
@@ -96,7 +110,7 @@ namespace DragLab.Infrastructure
                 for (int order = 0; order < owner.PartIds.Length; order++)
                 {
                     if (!owner.PartIds[order].HasValue) throw Invalid("Changed owner binding contains a null part identity.");
-                    string partId = payment.ResolveIdentity(owner.PartIds[order].Value);
+                    string partId = resolve(owner.PartIds[order].Value);
                     string slot;
                     if (snapshotSlots.TryGetValue(partId, out string snapshotSlot))
                         slot = snapshotSlot;
@@ -129,7 +143,7 @@ namespace DragLab.Infrastructure
             // A changed engine becoming attached can lose its owner-level fluid row.
             foreach (CartApplyEngineSnapshot engine in engines.Values)
             {
-                string id = payment.ResolveIdentity(engine.InstanceId);
+                string id = resolve(engine.InstanceId);
                 var key = (TypedFluidStateRecord.Table,
                     TypedStateEncoding.CompositeKey(TypedStateField.Text("owner_kind", "engine"), TypedStateField.Text("owner_id", id)));
                 var prior = baseline.Find(key.Item1, key.Item2);
@@ -140,15 +154,72 @@ namespace DragLab.Infrastructure
                 }
             }
 
+            if (retiredEngineId != null)
+                CaptureRetiredEngineRows(baseline, retiredEngineId, before, after);
+
             var deltas = new List<CheckoutRowDelta>();
             foreach (var key in before.Keys.Union(after.Keys))
             {
                 before.TryGetValue(key, out TypedStateRecord prior);
                 after.TryGetValue(key, out TypedStateRecord next);
-                if (prior == null || next == null || !prior.CanonicalBytes().AsSpan().SequenceEqual(next.CanonicalBytes()))
+                if (retiredEngineId != null || prior == null || next == null || !prior.CanonicalBytes().AsSpan().SequenceEqual(next.CanonicalBytes()))
                     deltas.Add(new CheckoutRowDelta(prior, next));
             }
             return deltas.AsReadOnly();
+        }
+
+        static void VerifySaleSource(InventorySaleTransition sale, CheckoutDurableBaseline baseline)
+        {
+            var engine = sale.EngineBefore;
+            if (engine == null) return;
+            var engineOwner = baseline.Find("owners", engine.EngineId);
+            if (engineOwner?.ReadText("kind") != "engine" ||
+                engineOwner.ReadText("definition_id") != engine.VehicleDefinitionId)
+                throw Invalid("The retired engine differs from its durable owner row.");
+            InventorySaleCommandAssembly.RequireSaved(baseline, TypedOwnerPlacementRecords.CaptureEnginePlacement(new EngineAssemblyInstance
+            {
+                instanceId = engine.EngineId, parentVehicleId = engine.ParentVehicleId, storageId = engine.StorageId
+            }));
+            VerifySaleOwnerState(baseline, "engine", engine.EngineId, engine.Tune, engine.Fluids, engine.Bindings);
+
+            var car = sale.MountedCarBefore;
+            if (car == null) return;
+            var carOwner = baseline.Find("owners", car.CarId);
+            if (carOwner?.ReadText("kind") != "car" || carOwner.ReadText("definition_id") != car.VehicleId)
+                throw Invalid("The retained chassis differs from its durable owner row.");
+            InventorySaleCommandAssembly.RequireSaved(baseline, TypedOwnerPlacementRecords.CaptureCarLink(new OwnedCar
+            {
+                instanceId = car.CarId, engineAssemblyId = car.EngineId
+            }));
+            VerifySaleOwnerState(baseline, "car", car.CarId, car.Tune, car.Fluids, car.Bindings);
+        }
+
+        static void VerifySaleOwnerState(CheckoutDurableBaseline baseline, string kind, string id, Tune tune,
+            FluidState fluids, IReadOnlyList<SlotBinding> bindings)
+        {
+            InventorySaleCommandAssembly.RequireSaved(baseline, TypedActiveTuneRecord.Capture(id, tune));
+            if (fluids != null)
+                InventorySaleCommandAssembly.RequireSaved(baseline, TypedFluidStateRecord.FromFluidState(kind, id, fluids).AsStateRecord());
+            if (baseline.Rows.Count(row => row.TableName == TypedOwnerPlacementRecords.BindingTable &&
+                row.ReadText("owner_id") == id) != bindings.Count)
+                throw Invalid("The quoted owner has a different durable fitted set.");
+            for (int i = 0; i < bindings.Count; i++)
+                InventorySaleCommandAssembly.RequireSaved(baseline, TypedOwnerPlacementRecords.CaptureBinding(id, bindings[i], i));
+        }
+
+        static void CaptureRetiredEngineRows(CheckoutDurableBaseline baseline, string engineId,
+            Dictionary<(string Table, string Key), TypedStateRecord> before,
+            Dictionary<(string Table, string Key), TypedStateRecord> after)
+        {
+            foreach (string table in new[] { "owners", TypedOwnerPlacementRecords.EnginePlacementTable, TypedActiveTuneRecord.Table })
+            {
+                var row = baseline.Find(table, engineId) ?? throw Invalid("The retired engine is missing a durable " + table + " row.");
+                before[(table, engineId)] = row;
+            }
+            foreach (var row in baseline.Rows.Where(value => value.TableName == TypedFluidStateRecord.Table &&
+                value.ReadText("owner_kind") == "engine" && value.ReadText("owner_id") == engineId))
+                before[(row.TableName, row.RecordKey)] = row;
+            RemoveOwnerBindings(engineId, baseline, before, after);
         }
 
         static void RemoveOwnerBindings(string ownerId, CheckoutDurableBaseline baseline,

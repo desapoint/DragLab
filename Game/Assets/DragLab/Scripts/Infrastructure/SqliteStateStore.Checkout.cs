@@ -388,12 +388,15 @@ namespace DragLab.Infrastructure
         }
 
         static void VerifyCheckoutReceiptWindow(SqliteNative db, TypedCheckoutWriteCommand command)
+            => VerifyCheckoutReceiptWindow(db, command.ReceiptCount, command.OldestReceiptId,
+                command.LatestReceiptOrder, command.Result.ReceiptId);
+
+        static void VerifyCheckoutReceiptWindow(SqliteNative db, int count, string oldestId, long latestOrder, string incomingId)
         {
             var rows = db.Query("SELECT id,receipt_order FROM economy_receipts ORDER BY receipt_order LIMIT 257");
-            if (rows.Count != command.ReceiptCount ||
-                (rows.Count == 0 ? null : rows[0][0]) != command.OldestReceiptId ||
-                (rows.Count == 0 ? -1L : long.Parse(rows[rows.Count - 1][1], CultureInfo.InvariantCulture)) != command.LatestReceiptOrder ||
-                rows.Any(row => row[0] == command.Result.ReceiptId))
+            if (rows.Count != count || (rows.Count == 0 ? null : rows[0][0]) != oldestId ||
+                (rows.Count == 0 ? -1L : long.Parse(rows[rows.Count - 1][1], CultureInfo.InvariantCulture)) != latestOrder ||
+                rows.Any(row => row[0] == incomingId))
                 throw new InvalidDataException("Checkout economy receipt window changed.");
         }
 
@@ -458,7 +461,7 @@ namespace DragLab.Infrastructure
             foreach (var row in rows) ReplaceCheckoutIntegrity(db, null, row, aggregate);
         }
 
-        static void VerifyCheckoutProjections(SqliteNative db, IReadOnlyList<CheckoutRowDelta> rows)
+        static void VerifyCheckoutProjections(SqliteNative db, IReadOnlyList<CheckoutRowDelta> rows, string retiredEngineId = null)
         {
             var changed = rows.Where(delta => !CheckoutRowsEqual(delta.Before, delta.After));
             var parts = new HashSet<string>(StringComparer.Ordinal);
@@ -498,7 +501,9 @@ namespace DragLab.Infrastructure
                         cars.Add(row.ReadText("car_id"));
                         Add(engines, delta.Before, "engine_assembly_id"); Add(engines, delta.After, "engine_assembly_id"); break;
                     case TypedActiveTuneRecord.Table:
-                        if (db.Scalar("SELECT 1 FROM owners WHERE id=? AND kind IN ('car','engine')", row.ReadText("owner_id")) == null)
+                        string tuneOwner = row.ReadText("owner_id");
+                        if ((delta.After != null || tuneOwner != retiredEngineId) &&
+                            db.Scalar("SELECT 1 FROM owners WHERE id=? AND kind IN ('car','engine')", tuneOwner) == null)
                             throw new InvalidDataException("Checkout tune refers to an invalid owner.");
                         break;
                     case "fluid_states":
@@ -517,6 +522,7 @@ namespace DragLab.Infrastructure
             }
             foreach (string engine in engines)
             {
+                if (engine == retiredEngineId) continue;
                 var placements = db.Query("SELECT parent_vehicle_id FROM engine_placements WHERE engine_id=?", engine);
                 if (placements.Count != 1 || db.Scalar("SELECT kind FROM owners WHERE id=?", engine) != "engine")
                     throw new InvalidDataException("Checkout engine placement or owner is missing.");

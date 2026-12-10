@@ -105,7 +105,7 @@ namespace DragLab.Infrastructure
             return TypedPartRecord.Restore(hardware, ReadScopedTextKey(db, "part_conditions", id), group, out ownedOrder);
         }
 
-        internal static void ApplyScopedRows(SqliteNative db, IReadOnlyList<CheckoutRowDelta> deltas)
+        internal static void ApplyScopedRows(SqliteNative db, IReadOnlyList<CheckoutRowDelta> deltas, string retiredEngineId = null)
         {
             if (db == null) throw new ArgumentNullException(nameof(db));
             if (deltas == null) throw new ArgumentNullException(nameof(deltas));
@@ -128,10 +128,13 @@ namespace DragLab.Infrastructure
                 var key = (identity.TableName, identity.RecordKey);
                 if (delta.Before != null) before.Add(key, delta.Before);
                 if (delta.After != null) after.Add(key, delta.After);
+                bool retiringEngineRow = retiredEngineId != null && identity.RecordKey == retiredEngineId &&
+                    delta.Before != null && delta.After == null;
                 if (table.Name == "owners" || table.Name == "parts_commerce_epoch" || table.Name == "new_part_aliases")
-                    if (delta.Before == null || delta.After == null || !Same(delta.Before, delta.After))
+                    if (!(table.Name == "owners" && retiringEngineRow && delta.Before.ReadText("kind") == "engine") &&
+                        (delta.Before == null || delta.After == null || !Same(delta.Before, delta.After)))
                         throw new InvalidDataException("Invariant checkout market rows are read-only.");
-                if (table.Name == TypedActiveTuneRecord.Table && (delta.Before == null || delta.After == null))
+                if (table.Name == TypedActiveTuneRecord.Table && (delta.Before == null || delta.After == null) && !retiringEngineRow)
                     throw new InvalidDataException("Checkout can only update an existing owner's active tune.");
                 if (delta.Before != null && delta.After != null && Same(delta.Before, delta.After)) continue;
                 physicalTables.Add(table.Name);

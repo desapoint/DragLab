@@ -15,10 +15,15 @@ namespace DragLab.Domain.Mechanics
         internal string RetiredEngineId => Kind == ValuationKind.Engine ? AssetId : null;
         internal long OwnerRevision { get; }
         internal long StorageCommit { get; }
+        internal long OwnerLastEconomyUtcTicks { get; }
         internal long AcceptedUtcTicks { get; }
         internal long ExpiresUtcTicks { get; }
         internal IReadOnlyList<string> DisposedIds { get; }
         internal IReadOnlyList<string> RetainedIds { get; }
+        internal IReadOnlyList<CartApplyPartSnapshot> PartsBefore { get; }
+        internal CartApplyUnitSnapshot LooseUnitBefore { get; }
+        internal EngineRebuildEngineFacts EngineBefore { get; }
+        internal EngineRebuildCarState MountedCarBefore { get; }
         internal OrderedCartApplyResult Changes { get; }
 
         InventorySaleTransition(PlayerProfile owner, InventorySaleQuote quote, long acceptedTicks,
@@ -31,10 +36,15 @@ namespace DragLab.Domain.Mechanics
             MountedCarId = mountedCarId;
             OwnerRevision = owner.revision;
             StorageCommit = owner.storageCommit;
+            OwnerLastEconomyUtcTicks = quote.OwnerLastEconomyUtcTicks;
             AcceptedUtcTicks = acceptedTicks;
             ExpiresUtcTicks = quote.ExpiresUtcTicks;
             DisposedIds = quote.IncludedIds;
             RetainedIds = Array.AsReadOnly(retainedIds.ToArray());
+            PartsBefore = Array.AsReadOnly(quote.CapturePartsBefore());
+            LooseUnitBefore = quote.CaptureLooseUnitBefore();
+            EngineBefore = quote.EngineBefore;
+            MountedCarBefore = quote.MountedCarBefore;
             Changes = changes;
         }
 

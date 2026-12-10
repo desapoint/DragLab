@@ -12,27 +12,39 @@ namespace DragLab.Infrastructure
         internal static IReadOnlyList<CheckoutRowDelta> PrepareDeltas(ScopedCartPayment payment, CheckoutDurableBaseline baseline)
         {
             if (payment == null) throw new ArgumentNullException(nameof(payment));
+            return PrepareDeltas(payment.Changes, payment.ResolveIdentity, baseline);
+        }
+
+        internal static IReadOnlyList<CheckoutRowDelta> PrepareSaleDeltas(InventorySaleTransition sale, CheckoutDurableBaseline baseline)
+        {
+            VerifySaleSource(sale, baseline);
+            return PrepareDeltas(sale.Changes, InventorySaleCommandAssembly.ExistingIdentity, baseline, keepUnchanged: true);
+        }
+
+        static IReadOnlyList<CheckoutRowDelta> PrepareDeltas(OrderedCartApplyResult changes,
+            Func<CartApplyIdentityRef, string> resolve, CheckoutDurableBaseline baseline, bool keepUnchanged = false)
+        {
             if (baseline == null) throw new ArgumentNullException(nameof(baseline));
-            var parts = payment.Changes.Parts;
-            var units = payment.Changes.Units;
-            var listings = payment.Changes.Dealer;
+            var parts = changes.Parts;
+            var units = changes.Units;
+            var listings = changes.Dealer;
             var candidateRoots = parts.Cast<CartApplyRecordSnapshot>().Concat(units).Concat(listings)
-                .Select(entry => payment.ResolveIdentity(entry.Identity)).ToHashSet(StringComparer.Ordinal);
+                .Select(entry => resolve(entry.Identity)).ToHashSet(StringComparer.Ordinal);
             var requested = baseline.Request.AssetIds.ToHashSet(StringComparer.Ordinal);
             if (!candidateRoots.IsSubsetOf(requested))
                 throw Invalid("Durable checkout baseline is missing a changed asset key.");
-            foreach (var generated in payment.Changes.Identities)
+            foreach (var generated in changes.Identities)
             {
-                string id = payment.ResolveIdentity(CartApplyIdentityRef.Virtual(generated.TokenOrdinal));
+                string id = resolve(CartApplyIdentityRef.Virtual(generated.TokenOrdinal));
                 if (!requested.Contains(id) || baseline.Find("owners", id) != null ||
                     baseline.Find(TypedPartRecord.HardwareTable, id) != null || baseline.Find(TypedPartMemberRecord.Table, id) != null)
                     throw Invalid("A newly allocated checkout identity is missing its durable absence proof.");
             }
 
-            var partOrders = PlanOrders(payment, baseline, parts, TypedPartRecord.HardwareTable, "owned_order", baseline.PartOrderTail);
-            var unitOrders = PlanOrders(payment, baseline, units, TypedPartInventoryRecords.LooseTable, "owned_order", baseline.UnitOrderTail);
-            var dealerOrders = PlanOrders(payment, baseline, listings, TypedPartInventoryRecords.DealerTable, "listing_order", baseline.DealerOrderTail);
-            var after = Capture(payment, id => Order(partOrders, id), id => Order(unitOrders, id), id => Order(dealerOrders, id))
+            var partOrders = PlanOrders(resolve, baseline, parts, TypedPartRecord.HardwareTable, "owned_order", baseline.PartOrderTail);
+            var unitOrders = PlanOrders(resolve, baseline, units, TypedPartInventoryRecords.LooseTable, "owned_order", baseline.UnitOrderTail);
+            var dealerOrders = PlanOrders(resolve, baseline, listings, TypedPartInventoryRecords.DealerTable, "listing_order", baseline.DealerOrderTail);
+            var after = Capture(changes, resolve, id => Order(partOrders, id), id => Order(unitOrders, id), id => Order(dealerOrders, id))
                 .ToDictionary(row => (row.TableName, row.RecordKey));
 
             var before = new Dictionary<(string Table, string Key), TypedStateRecord>();
@@ -43,10 +55,48 @@ namespace DragLab.Infrastructure
             {
                 before.TryGetValue(key, out var prior);
                 after.TryGetValue(key, out var next);
-                if (prior == null || next == null || !prior.CanonicalBytes().AsSpan().SequenceEqual(next.CanonicalBytes()))
+                if (keepUnchanged || prior == null || next == null || !prior.CanonicalBytes().AsSpan().SequenceEqual(next.CanonicalBytes()))
                     deltas.Add(new CheckoutRowDelta(prior, next));
             }
             return deltas.AsReadOnly();
+        }
+
+        static void VerifySaleSource(InventorySaleTransition sale, CheckoutDurableBaseline baseline)
+        {
+            var resolve = (Func<CartApplyIdentityRef, string>)InventorySaleCommandAssembly.ExistingIdentity;
+            string[] stagedParts = sale.Changes.Parts.Select(row => resolve(row.Identity)).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            string[] quotedParts = sale.PartsBefore.Select(row => resolve(row.Identity)).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            if (!stagedParts.SequenceEqual(quotedParts))
+                throw Invalid("Inventory sale parts differ from the quoted owned roots.");
+
+            foreach (var snapshot in sale.PartsBefore)
+            {
+                PartInstance part = RestorePart(snapshot, resolve);
+                var saved = baseline.Find(TypedPartRecord.HardwareTable, part.instanceId);
+                var order = saved?.Fields().Single(field => field.Name == "owned_order");
+                if (order?.Kind != TypedStateValueKind.Int64)
+                    throw Invalid("The quoted part is missing from durable inventory.");
+                InventorySaleCommandAssembly.RequireSaved(baseline, TypedPartRecord.CaptureHardware(part, order.Int64Value));
+                InventorySaleCommandAssembly.RequireSaved(baseline, TypedPartRecord.CaptureCondition(part.instanceId, part.condition));
+                var members = TypedPartRecord.CaptureMembers(part).ToArray();
+                if (members.Length != baseline.Rows.Count(row => row.TableName == TypedPartMemberRecord.Table &&
+                    TypedPartMemberRecord.ParentId(row) == part.instanceId))
+                    throw Invalid("The quoted pack has a different durable member count.");
+                foreach (var member in members) InventorySaleCommandAssembly.RequireSaved(baseline, member);
+            }
+            if (sale.LooseUnitBefore == null)
+            {
+                if (sale.Changes.Units.Length != 0) throw Invalid("The sale includes an unquoted loose unit.");
+                return;
+            }
+            var unit = RestoreUnit(sale.LooseUnitBefore, resolve);
+            var savedUnit = baseline.Find(TypedPartInventoryRecords.LooseTable, unit.element.id);
+            var unitOrder = savedUnit?.Fields().Single(field => field.Name == "owned_order");
+            if (unitOrder?.Kind != TypedStateValueKind.Int64 || sale.Changes.Units.Length != 1 ||
+                resolve(sale.Changes.Units[0].Identity) != unit.element.id)
+                throw Invalid("The quoted unit is missing from durable inventory.");
+            InventorySaleCommandAssembly.RequireSaved(baseline, TypedPartInventoryRecords.CaptureLoose(unit, unitOrder.Int64Value));
+            InventorySaleCommandAssembly.RequireSaved(baseline, TypedPartMemberRecord.Capture(unit.element, null, null));
         }
 
         static bool IsAffectedAsset(TypedStateRecord row, HashSet<string> roots)
@@ -64,13 +114,13 @@ namespace DragLab.Infrastructure
             }
         }
 
-        static Dictionary<string, long> PlanOrders(ScopedCartPayment payment, CheckoutDurableBaseline baseline,
+        static Dictionary<string, long> PlanOrders(Func<CartApplyIdentityRef, string> resolve, CheckoutDurableBaseline baseline,
             IEnumerable<CartApplyRecordSnapshot> snapshots, string table, string field, long tail)
         {
             var values = new Dictionary<string, long>(StringComparer.Ordinal);
             foreach (var snapshot in snapshots.Where(row => !row.Deleted).OrderBy(row => row.InsertionOrdinal))
             {
-                string id = payment.ResolveIdentity(snapshot.Identity);
+                string id = resolve(snapshot.Identity);
                 var prior = baseline.Find(table, id)?.Fields().Single(value => value.Name == field);
                 bool retained = snapshot.InsertionOrdinal < 0 && prior?.Kind == TypedStateValueKind.Int64;
                 if (snapshot.InsertionOrdinal < 0 && !retained)
@@ -88,6 +138,13 @@ namespace DragLab.Infrastructure
             Func<string, long?> dealerOrdinal)
         {
             if (payment == null) throw new ArgumentNullException(nameof(payment));
+            return Capture(payment.Changes, payment.ResolveIdentity, ownedPartOrdinal, ownedUnitOrdinal, dealerOrdinal);
+        }
+
+        static IReadOnlyList<TypedStateRecord> Capture(OrderedCartApplyResult changes,
+            Func<CartApplyIdentityRef, string> resolve, Func<string, long?> ownedPartOrdinal,
+            Func<string, long?> ownedUnitOrdinal, Func<string, long?> dealerOrdinal)
+        {
             if (ownedPartOrdinal == null) throw new ArgumentNullException(nameof(ownedPartOrdinal));
             if (ownedUnitOrdinal == null) throw new ArgumentNullException(nameof(ownedUnitOrdinal));
             if (dealerOrdinal == null) throw new ArgumentNullException(nameof(dealerOrdinal));
@@ -95,31 +152,31 @@ namespace DragLab.Infrastructure
             var rows = new List<TypedStateRecord>();
             var parts = new Dictionary<string, CartApplyPartSnapshot>(StringComparer.Ordinal);
             var units = new Dictionary<string, CartApplyUnitSnapshot>(StringComparer.Ordinal);
-            var dealer = payment.Changes.Dealer ?? Array.Empty<CartApplyDealerSnapshot>();
+            var dealer = changes.Dealer ?? Array.Empty<CartApplyDealerSnapshot>();
 
-            foreach (CartApplyPartSnapshot part in payment.Changes.Parts ?? Array.Empty<CartApplyPartSnapshot>())
-                if (!part.Deleted) AddPart(parts, payment.ResolveIdentity(part.InstanceId), part);
-            foreach (CartApplyUnitSnapshot unit in payment.Changes.Units ?? Array.Empty<CartApplyUnitSnapshot>())
-                if (!unit.Deleted) AddUnit(units, payment.ResolveIdentity(unit.Identity), unit);
+            foreach (CartApplyPartSnapshot part in changes.Parts ?? Array.Empty<CartApplyPartSnapshot>())
+                if (!part.Deleted) AddPart(parts, resolve(part.InstanceId), part);
+            foreach (CartApplyUnitSnapshot unit in changes.Units ?? Array.Empty<CartApplyUnitSnapshot>())
+                if (!unit.Deleted) AddUnit(units, resolve(unit.Identity), unit);
             foreach (CartApplyDealerSnapshot listing in dealer)
             {
                 if (listing.Deleted) continue;
                 if (listing.IsUnit)
                 {
                     if (listing.Unit == null) throw Invalid("Dealer unit is missing its physical snapshot.");
-                    AddUnit(units, payment.ResolveIdentity(listing.Identity), listing.Unit);
+                    AddUnit(units, resolve(listing.Identity), listing.Unit);
                 }
                 else
                 {
                     if (listing.Part == null) throw Invalid("Dealer part is missing its physical snapshot.");
-                    AddPart(parts, payment.ResolveIdentity(listing.Identity), listing.Part);
+                    AddPart(parts, resolve(listing.Identity), listing.Part);
                 }
             }
 
             foreach (var pair in parts)
             {
                 string id = pair.Key;
-                PartInstance value = RestorePart(pair.Value, payment);
+                PartInstance value = RestorePart(pair.Value, resolve);
                 long? ownedOrder = ownedPartOrdinal(id);
                 rows.Add(TypedPartRecord.CaptureHardware(value, ownedOrder));
                 rows.Add(TypedPartRecord.CaptureCondition(id, value.condition));
@@ -136,7 +193,7 @@ namespace DragLab.Infrastructure
 
             foreach (var pair in units)
             {
-                LooseEngineElement value = RestoreUnit(pair.Value, payment);
+                LooseEngineElement value = RestoreUnit(pair.Value, resolve);
                 rows.Add(TypedPartInventoryRecords.CaptureLoose(value, ownedUnitOrdinal(pair.Key)));
                 rows.Add(TypedPartMemberRecord.Capture(value.element, null, null));
             }
@@ -145,9 +202,9 @@ namespace DragLab.Infrastructure
                 if (!listing.Deleted)
                 {
                     DealerStock value = listing.IsUnit
-                        ? new DealerStock { isUnit = true, unit = RestoreUnit(listing.Unit, payment), paidPrice = listing.PaidPrice }
-                        : new DealerStock { part = RestorePart(listing.Part, payment), paidPrice = listing.PaidPrice };
-                    string id = payment.ResolveIdentity(listing.Identity);
+                        ? new DealerStock { isUnit = true, unit = RestoreUnit(listing.Unit, resolve), paidPrice = listing.PaidPrice }
+                        : new DealerStock { part = RestorePart(listing.Part, resolve), paidPrice = listing.PaidPrice };
+                    string id = resolve(listing.Identity);
                     long? order = dealerOrdinal(id);
                     if (!order.HasValue) throw Invalid("A surviving dealer listing requires its caller-supplied ordinal.");
                     rows.Add(TypedPartInventoryRecords.CaptureDealer(value, order.Value));
@@ -167,13 +224,13 @@ namespace DragLab.Infrastructure
             if (!values.ContainsKey(id)) values.Add(id, value);
         }
 
-        static PartInstance RestorePart(CartApplyPartSnapshot source, ScopedCartPayment payment)
+        static PartInstance RestorePart(CartApplyPartSnapshot source, Func<CartApplyIdentityRef, string> resolve)
         {
-            if (source == null || source.Deleted || source.Condition == null) throw Invalid("Paid part has no surviving condition snapshot.");
-            string id = payment.ResolveIdentity(source.InstanceId);
+            if (source == null || source.Condition == null) throw Invalid("Paid part has no surviving condition snapshot.");
+            string id = resolve(source.InstanceId);
             var condition = source.Condition;
             var elements = condition.Elements;
-            EngineElement[] restored = elements == null ? null : elements.Select(x => RestoreElement(x, payment)).ToArray();
+            EngineElement[] restored = elements == null ? null : elements.Select(x => RestoreElement(x, resolve)).ToArray();
             ClutchConditionState clutch = condition.Clutch == null ? null : new ClutchConditionState
             {
                 version = condition.Clutch.Version, oilLitres = condition.Clutch.OilLitres,
@@ -183,7 +240,7 @@ namespace DragLab.Infrastructure
             {
                 version = source.Version, instanceId = id, definitionId = source.DefinitionId,
                 storageId = source.StorageId, location = source.Location,
-                ownerId = payment.ResolveIdentity(source.OwnerId), slot = source.Slot,
+                ownerId = resolve(source.OwnerId), slot = source.Slot,
                 condition = new ComponentCondition
                 {
                     health = condition.Health, failed = condition.Failed, failureReason = condition.FailureReason,
@@ -198,17 +255,17 @@ namespace DragLab.Infrastructure
             };
         }
 
-        static LooseEngineElement RestoreUnit(CartApplyUnitSnapshot source, ScopedCartPayment payment)
+        static LooseEngineElement RestoreUnit(CartApplyUnitSnapshot source, Func<CartApplyIdentityRef, string> resolve)
         {
-            if (source == null || source.Deleted || source.Element == null) throw Invalid("Paid loose unit has no surviving member snapshot.");
+            if (source == null || source.Element == null) throw Invalid("Paid loose unit has no surviving member snapshot.");
             return new LooseEngineElement
             {
                 definitionId = source.DefinitionId, storageId = source.StorageId, unitPrice = source.UnitPrice,
-                tireUnit = source.TireUnit, element = RestoreElement(source.Element, payment)
+                tireUnit = source.TireUnit, element = RestoreElement(source.Element, resolve)
             };
         }
 
-        static EngineElement RestoreElement(CartApplyElementSnapshot source, ScopedCartPayment payment)
+        static EngineElement RestoreElement(CartApplyElementSnapshot source, Func<CartApplyIdentityRef, string> resolve)
         {
             if (source == null) throw Invalid("Paid physical member is missing.");
             EngineElement value;
@@ -229,7 +286,7 @@ namespace DragLab.Infrastructure
             else if (type == typeof(TireCondition).FullName) value = new TireCondition();
             else throw Invalid("Unsupported paid physical member type.");
 
-            value.id = payment.ResolveIdentity(source.Id);
+            value.id = resolve(source.Id);
             value.definitionId = source.DefinitionId; value.role = source.Role;
             value.cylinder = source.Cylinder; value.valve = source.Valve;
             value.health = source.Health; value.severity = source.Severity;
