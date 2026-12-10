@@ -13,6 +13,7 @@ from repository_discovery import CHECKPOINT_RECEIPT, checkpoint_files, source_fi
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED_DIRS = (
     ".agents",
+    ".aws",
     ".codex",
     "Game/Builds",
     "Game/Library",
@@ -20,6 +21,7 @@ GENERATED_DIRS = (
     "Game/Il2CppOutputProject",
     "Game/TestResults",
     "Game/.dotnet",
+    "Game/.cxx",
     "tools/audio-workbench/node_modules",
     "tools/audio-workbench/.test-bin",
     "tools/audio-audition-matrix/.venv",
@@ -78,6 +80,7 @@ GENERATED_DIRS = (
     "reports/copied-run/renamed-project/MemoryCaptures",
     "reports/copied-run/renamed-project/Recordings",
     "reports/copied-run/renamed-project/.utmp",
+    "reports/copied-run/renamed-project/.cxx",
     "reports/copied-run/renamed-project/.gradle",
     "reports/copied-run/renamed-project/.venv",
     "reports/copied-run/Player/Il2CppOutputProject",
@@ -88,6 +91,7 @@ GENERATED_DIRS = (
     "reports/copied-run/TestResults",
     "reports/copied-run/viewer/node_modules",
     "reports/save-refactor/S07ReceiptProbe",
+    "reports/save-refactor/S09E/scoped-windows-20261207-022631142",
 )
 VERSIONED_EVIDENCE = "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv"
 NESTED_EVIDENCE = (
@@ -119,6 +123,9 @@ GENERATED_FILES = (
     "reports/copied-run/after-context.f32",
     "reports/copied-run/preview.flac",
     "reports/copied-run/chapters.cue",
+    "reports/copied-run/DragLab.exe",
+    "reports/copied-run/UnityPlayer.dll",
+    "reports/copied-run/Assembly-CSharp.pdb",
 )
 ROSTER = Path("Game/Assets/DragLab/Resources/Sprites/Vehicles/roster")
 ROSTER_ASSET = ROSTER / "model/body-paint.png"
@@ -191,6 +198,10 @@ def check_unity_input_manifest(fixture):
 
 
 def main():
+    rules_path = ROOT / ".rgignore"
+    if not rules_path.is_file():
+        raise SystemExit(f"Repository discovery requires {rules_path}")
+
     tracked = listed_paths(subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT))
     visible, _ = discover(ROOT)
     missing = sorted(tracked - visible)
@@ -210,7 +221,7 @@ def main():
                 raise SystemExit("Source discovery accepted a checkout without .rgignore.")
             scan.assert_not_called()
 
-        shutil.copyfile(ROOT / ".rgignore", fixture / ".rgignore")
+        shutil.copyfile(rules_path, fixture / ".rgignore")
         subprocess.run(["git", "init", "-q"], cwd=fixture, check=True)
         for path in REQUIRED_PATHS:
             sentinel = fixture / path
@@ -302,7 +313,7 @@ def main():
         if set(checkpoint_files(fixture, small=True)) != expected_small_without_game:
             raise SystemExit("Small checkpoints bypassed a top-level directory exclusion.")
 
-        shutil.copyfile(ROOT / ".rgignore", fixture / ".rgignore")
+        shutil.copyfile(rules_path, fixture / ".rgignore")
         check_unity_input_manifest(fixture)
 
     print(f"PASS: {len(tracked)} tracked paths visible, "

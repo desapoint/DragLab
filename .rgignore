@@ -12,6 +12,7 @@
 /Game/build/
 /Game/.utmp/
 /Game/Il2CppOutputProject/
+/Game/.cxx/
 /Game/TestResults/
 /Game/MemoryCaptures/
 /Game/Recordings/
@@ -45,6 +46,7 @@ __pycache__/
 /.agents/
 /.codex/
 /.codex-remote-attachments/
+/.aws/
 /art/packages/
 /art/revisions/
 /art/roster-cel-v1/review/
@@ -240,6 +242,7 @@ __pycache__/
 /reports/**/Recordings/
 /reports/**/.utmp/
 /reports/**/Il2CppOutputProject/
+/reports/**/.cxx/
 /reports/**/*_Data/
 /reports/**/*_BackUpThisFolder_ButDontShipItWithYourGame/
 /reports/**/*_BurstDebugInformation_DoNotShip/
@@ -249,6 +252,9 @@ __pycache__/
 
 # Large generated artifacts in report directories with mixed contents.
 /reports/**/*.log
+/reports/**/*.exe
+/reports/**/*.dll
+/reports/**/*.pdb
 /reports/**/*.sqlite3*
 /reports/**/*.traceevents
 /reports/**/*.png

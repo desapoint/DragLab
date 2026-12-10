@@ -133,6 +133,11 @@ foreach ($test in $tests) {
     if (-not $methodByAction.ContainsKey($test)) { throw "No Unity entry point mapped for action $test." }
 }
 
+& python -B (Join-Path $PSScriptRoot 'check_repository_discovery.py')
+if ($LASTEXITCODE -ne 0) {
+    throw 'Repository discovery failed. Fix the discovery rules before running validation.'
+}
+
 $editors = @(Get-Process -Name Unity -ErrorAction SilentlyContinue)
 if ($editors.Count -gt 0) {
     throw 'Close all Unity Editor/batch processes before running validation. No processes were terminated.'
