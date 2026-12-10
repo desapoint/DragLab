@@ -57,10 +57,12 @@ namespace DragLab.Infrastructure
         internal readonly long CommitAfter;
         internal readonly IReadOnlyList<CheckoutReceiptLineOutcome> Lines;
         internal readonly CheckoutReceiptHoldDisposition HoldDisposition;
+        internal readonly CheckoutEngineSwap Swap;
 
         internal CheckoutReceiptResultBody(string carId, string receiptId, int cashBefore, int cashAfter,
             long ledgerBefore, long ledgerAfter, long commitBefore, long commitAfter,
-            IEnumerable<CheckoutReceiptLineOutcome> lines, CheckoutReceiptHoldDisposition holdDisposition = CheckoutReceiptHoldDisposition.None)
+            IEnumerable<CheckoutReceiptLineOutcome> lines, CheckoutReceiptHoldDisposition holdDisposition = CheckoutReceiptHoldDisposition.None,
+            CheckoutEngineSwap swap = null)
         {
             CarId = carId; ReceiptId = receiptId; CashBefore = cashBefore; CashAfter = cashAfter;
             LedgerBefore = ledgerBefore; LedgerAfter = ledgerAfter; CommitBefore = commitBefore; CommitAfter = commitAfter;
@@ -69,6 +71,7 @@ namespace DragLab.Infrastructure
             if (owned.Length > CheckoutReceiptResultCodec.MaximumLines) throw new InvalidDataException("Checkout outcome exceeds its line bound.");
             Lines = Array.AsReadOnly(owned);
             HoldDisposition = holdDisposition;
+            Swap = swap;
         }
     }
 
@@ -76,6 +79,7 @@ namespace DragLab.Infrastructure
     internal static class CheckoutReceiptResultCodec
     {
         const int Magic = 0x31524344;
+        const int SwapMagic = 0x32524344;
         internal const int MaximumLines = 100;
         internal const int MaximumAcquired = 99;
         internal const int MaximumDisposed = 257;
@@ -85,19 +89,27 @@ namespace DragLab.Infrastructure
         static readonly System.Text.UTF8Encoding StrictUtf8 = new System.Text.UTF8Encoding(false, true);
 
         // Header (magic, two IDs, balances and four versions), line fixed data and all bounded UTF-8 IDs.
-        internal const int MaximumBytes = 4 + 2 * (4 + MaximumTextBytes) + 2 * 4 + 4 * 8 + 4 + 4 +
+        internal const int MaximumV1Bytes = 4 + 2 * (4 + MaximumTextBytes) + 2 * 4 + 4 * 8 + 4 + 4 +
             MaximumLines * (6 * 4 + 3 * 4 + (MaximumAcquired + MaximumDisposed + MaximumRetained) * (4 + MaximumTextBytes));
+        internal const int MaximumBytes = MaximumV1Bytes + 4 * (4 + MaximumTextBytes);
 
         internal static byte[] Encode(CheckoutReceiptResultBody value)
         {
             if (value == null) throw new ArgumentNullException(nameof(value));
             Validate(value);
-            using (var writer = new CheckoutReceiptWireWriter(MaximumBytes))
+            using (var writer = new CheckoutReceiptWireWriter(value.Swap == null ? MaximumV1Bytes : MaximumBytes))
             {
-                writer.WriteInt(Magic); writer.WriteText(value.CarId); writer.WriteText(value.ReceiptId);
+                writer.WriteInt(value.Swap == null ? Magic : SwapMagic); writer.WriteText(value.CarId); writer.WriteText(value.ReceiptId);
                 writer.WriteInt(value.CashBefore); writer.WriteInt(value.CashAfter);
                 writer.WriteLong(value.LedgerBefore); writer.WriteLong(value.LedgerAfter);
                 writer.WriteLong(value.CommitBefore); writer.WriteLong(value.CommitAfter);
+                if (value.Swap != null)
+                {
+                    writer.WriteText(value.Swap.EngineId);
+                    writer.WriteText(value.Swap.TargetCarId);
+                    writer.WriteText(value.Swap.ExpectedOutgoingEngineId);
+                    writer.WriteText(value.Swap.OutgoingEngineId);
+                }
                 writer.WriteInt(value.Lines.Count);
                 foreach (var line in value.Lines)
                 {
@@ -112,14 +124,19 @@ namespace DragLab.Infrastructure
 
         internal static CheckoutReceiptResultBody Decode(ReadOnlySpan<byte> bytes)
         {
-            var reader = new CheckoutReceiptWireReader(bytes, MaximumBytes);
-            if (reader.ReadInt() != Magic) throw new InvalidDataException("Invalid checkout result magic.");
+            if (bytes.Length < 4) throw new InvalidDataException("Checkout result is truncated.");
+            int observedMagic = bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24;
+            var reader = new CheckoutReceiptWireReader(bytes, observedMagic == SwapMagic ? MaximumBytes : MaximumV1Bytes);
+            int magic = reader.ReadInt();
+            if (magic != Magic && magic != SwapMagic) throw new InvalidDataException("Invalid checkout result magic.");
             string carId = reader.ReadText(), receiptId = reader.ReadText();
             int cashBefore = reader.ReadInt(), cashAfter = reader.ReadInt();
             long ledgerBefore = reader.ReadLong(), ledgerAfter = reader.ReadLong();
             long commitBefore = reader.ReadLong(), commitAfter = reader.ReadLong();
+            CheckoutEngineSwap swap = magic == SwapMagic
+                ? new CheckoutEngineSwap(reader.ReadText(), reader.ReadText(), reader.ReadText(), reader.ReadText()) : null;
             int count = reader.ReadCount(MaximumLines);
-            if (count < 1) throw new InvalidDataException("Checkout result must contain at least one line.");
+            if (count < 1 && swap == null) throw new InvalidDataException("Checkout result must contain at least one line.");
             var lines = new CheckoutReceiptLineOutcome[count];
             for (int i = 0; i < count; i++)
             {
@@ -133,7 +150,7 @@ namespace DragLab.Infrastructure
             var hold = (CheckoutReceiptHoldDisposition)reader.ReadInt();
             reader.RequireEnd();
             var result = new CheckoutReceiptResultBody(carId, receiptId, cashBefore, cashAfter,
-                ledgerBefore, ledgerAfter, commitBefore, commitAfter, lines, hold);
+                ledgerBefore, ledgerAfter, commitBefore, commitAfter, lines, hold, swap);
             Validate(result);
             return result;
         }
@@ -159,10 +176,11 @@ namespace DragLab.Infrastructure
             if (value.CashBefore < 0 || value.CashAfter < 0) throw Invalid("Negative checkout balance.");
             if (!Enum.IsDefined(typeof(CheckoutReceiptHoldDisposition), value.HoldDisposition))
                 throw Invalid("Unknown checkout hold disposition.");
-            if (value.LedgerBefore < 0 || value.LedgerBefore == long.MaxValue || value.LedgerAfter != checked(value.LedgerBefore + 1) ||
+            if (value.LedgerBefore < 0 || value.LedgerBefore == long.MaxValue ||
+                value.LedgerAfter != checked(value.LedgerBefore + 1) ||
                 value.CommitBefore < 0 || value.CommitBefore == long.MaxValue || value.CommitAfter != checked(value.CommitBefore + 1))
                 throw Invalid("Checkout result versions must advance exactly once.");
-            if (value.Lines == null || value.Lines.Count < 1 || value.Lines.Count > MaximumLines) throw Invalid("Checkout line count is outside its bound.");
+            if (value.Lines == null || (value.Lines.Count < 1 && value.Swap == null) || value.Lines.Count > MaximumLines) throw Invalid("Checkout line count is outside its bound.");
             long totalNet = 0;
             foreach (var line in value.Lines)
             {

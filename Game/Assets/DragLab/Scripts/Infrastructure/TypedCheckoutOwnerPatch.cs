@@ -102,8 +102,9 @@ namespace DragLab.Infrastructure
                 Stock = command.Rows.Where(delta => delta.Key.TableName == TypedMarketRecords.StockTable)
                     .Select(delta => new StockValues(delta, baseline)).ToArray();
                 Economy = SqliteEconomyState.FromStateRecord(command.ExpectedEconomy);
-                NextReceipt = command.CreateEconomyReceipt(CheckoutReceiptIntentCodec.Decode(
-                    TypedCheckoutReceiptRecords.Body(command.Intent.IntentRecord))).Restore();
+                if (command.HasPayment)
+                    NextReceipt = command.CreateEconomyReceipt(CheckoutReceiptIntentCodec.Decode(
+                        TypedCheckoutReceiptRecords.Body(command.Intent.IntentRecord))).Restore();
                 Physical = CheckoutPhysicalOwnerPatch.PrepareValues(baseline, command);
                 Topology = CheckoutTopologyOwnerPatch.PrepareValues(baseline, command);
             }
@@ -157,10 +158,10 @@ namespace DragLab.Infrastructure
             existingReceipts = receipts.ToArray();
             nextReceipt = prepared.NextReceipt;
             if (existingReceipts.Length != Command.ReceiptCount || existingReceipts.Any(receipt =>
-                    receipt == null || receipt.id == nextReceipt.id) ||
+                    receipt == null || receipt.id == nextReceipt?.id) ||
                 (existingReceipts.Length == 0 ? null : existingReceipts[0].id) != Command.OldestReceiptId)
                 throw new InvalidDataException("The live receipt history differs from the checkout baseline.");
-            int needed = Math.Min(ReceiptLimit, existingReceipts.Length + 1);
+            int needed = Math.Min(ReceiptLimit, existingReceipts.Length + (nextReceipt == null ? 0 : 1));
             if (receipts.Capacity < needed) receipts.Capacity = needed;
             physical = CheckoutPhysicalOwnerPatch.Prepare(owner, prepared.Physical);
             topology = CheckoutTopologyOwnerPatch.Prepare(owner, prepared.Topology);
@@ -182,7 +183,7 @@ namespace DragLab.Infrastructure
                 !ReferenceEquals(inventory.cart, liveHold) || !HoldMatches())
                 return false;
             for (int i = 0; i < existingReceipts.Length; i++)
-                if (!ReferenceEquals(receipts[i], existingReceipts[i]) || receipts[i].id == nextReceipt.id) return false;
+                if (!ReferenceEquals(receipts[i], existingReceipts[i]) || receipts[i].id == nextReceipt?.id) return false;
             if (receipts.Count > 0 && receipts[0].id != Command.OldestReceiptId) return false;
             foreach (var edit in stock)
                 if (!edit.Matches(market)) return false;
@@ -214,10 +215,13 @@ namespace DragLab.Infrastructure
             topology.Apply();
             foreach (var edit in stock) edit.Apply();
             if (releaseHold) inventory.cart = null;
-            if (receipts.Count == ReceiptLimit) receipts.RemoveAt(0);
-            receipts.Add(nextReceipt);
-            owner.cash = Command.Result.CashAfter;
-            owner.lastEconomyUtcTicks = Command.Intent.AcceptedTick;
+            if (nextReceipt != null)
+            {
+                if (receipts.Count == ReceiptLimit) receipts.RemoveAt(0);
+                receipts.Add(nextReceipt);
+                owner.cash = Command.Result.CashAfter;
+                owner.lastEconomyUtcTicks = Command.Intent.AcceptedTick;
+            }
             owner.revision = Command.Result.LedgerAfter;
             owner.storageCommit = Command.Result.CommitAfter;
         }

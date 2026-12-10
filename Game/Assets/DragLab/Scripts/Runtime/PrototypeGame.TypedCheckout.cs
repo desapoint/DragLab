@@ -1,5 +1,6 @@
 using System;
 using DragLab.Domain;
+using DragLab.Domain.Mechanics;
 using DragLab.Infrastructure;
 using Unity.Profiling;
 
@@ -20,6 +21,8 @@ namespace DragLab.Runtime
         TypedSaveSlotBinding failedCheckoutBinding;
         TypedSaveSlotBinding pendingCheckoutBinding;
         long pendingCheckoutEpoch;
+        bool pendingCheckoutIsSwap;
+        bool pendingCheckoutChangesCart;
 
         internal bool UsesTypedNativeCheckout => ProfileStore.SelectedUsesSchema4(ProfileStore.FilePath);
         internal NativeCartCheckoutState NativeCheckoutState => nativeCheckoutState;
@@ -39,20 +42,20 @@ namespace DragLab.Runtime
             return true;
         }
 
-        internal TypedCheckoutQuote IssueNativeCheckoutQuote()
+        internal TypedCheckoutQuote IssueNativeCheckoutQuote(PreparedEngineSwap swap = null)
         {
             using var timing = CheckoutQuoteMarker.Auto();
-            string problem = NativeCheckoutAdmissionError();
+            string problem = NativeCheckoutAdmissionError(swap != null);
             if (problem != null) throw new InvalidOperationException(problem);
-            RefreshOwnerAfterCheckoutFailure();
-            if (!RequestNativePartsLayoutWarmup(profile.catalog))
+            RefreshOwnerAfterCheckoutFailure(cart.Count > 0);
+            if (cart.Count > 0 && !RequestNativePartsLayoutWarmup(profile.catalog))
                 throw new InvalidOperationException("Preparing the parts catalogue. Open checkout again shortly.");
             TypedCheckoutQuote quote;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             using (var scope = FramePacingProbe.MeasureCheckoutWork(0, FramePacingProbe.CheckoutPhase.QuoteIssue))
             {
 #endif
-            quote = TypedCheckoutQuote.Issue(profile, cart, RuntimeEntropy.UtcNow.Ticks, Costs.quoteSeconds, PricingPolicy);
+            quote = TypedCheckoutQuote.Issue(profile, cart, RuntimeEntropy.UtcNow.Ticks, Costs.quoteSeconds, PricingPolicy, swap);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
                 scope?.Complete();
             }
@@ -65,13 +68,16 @@ namespace DragLab.Runtime
         internal bool BeginNativeCartCheckout(TypedCheckoutQuote quote)
         {
             using var timing = CheckoutAcceptMarker.Auto();
-            string problem = NativeCheckoutAdmissionError();
+            bool isSwap = quote?.Terms.Swap != null;
+            string problem = NativeCheckoutAdmissionError(isSwap);
             if (problem != null)
             {
                 nativeCheckoutStatus = problem;
                 return false;
             }
 
+            pendingCheckoutIsSwap = isSwap;
+            pendingCheckoutChangesCart = quote?.Terms.Rows.Count > 0;
             nativeCheckout ??= new TypedCheckoutOperation(new TypedCheckoutCoordinator());
             bool started = nativeCheckout.TryBegin(profile, quote, cart, RuntimeEntropy.UtcNow.Ticks, PricingPolicy, out problem);
             if (!started && nativeCheckout.Lease == null)
@@ -80,17 +86,18 @@ namespace DragLab.Runtime
                 return false;
             }
             nativeCheckoutState = NativeCartCheckoutState.Pending;
-            nativeCheckoutStatus = "Saving checkout…";
+            nativeCheckoutStatus = isSwap ? "Saving engine swap…" : "Saving checkout…";
             pendingCheckoutBinding = quote.Binding;
             pendingCheckoutEpoch = quote.OwnerEpoch;
             return true;
         }
 
-        string NativeCheckoutAdmissionError()
+        string NativeCheckoutAdmissionError(bool swap)
         {
             if (!UsesTypedNativeCheckout || profile == null || resetRequired || Build == null ||
-                cartOwner != Build.instanceId || cart.Count == 0 || screen != "Parts")
-                return "Open the selected car’s cart before checkout.";
+                screen != "Parts" || (cart.Count == 0 ? !swap : cartOwner != Build.instanceId))
+                return swap ? "Open the selected car’s engine workshop before swapping." :
+                    "Open the selected car’s cart before checkout.";
             if (PendingSaveBlocksMutation) return PendingSaveStatus;
             if (PreferenceWriteLease.IsHeld) return PreferenceWriteLease.BusyMessage;
             if (pendingAction != null || ResultSettlementPending || race != null && !liveRunClosed)
@@ -123,7 +130,8 @@ namespace DragLab.Runtime
                         break;
                     case TypedCheckoutCoordinatorState.OutcomeUnknown:
                         nativeCheckoutState = NativeCartCheckoutState.CheckSave;
-                        nativeCheckoutStatus = "Checkout status is uncertain. Check the save for this payment.";
+                        nativeCheckoutStatus = pendingCheckoutIsSwap ? "Engine swap status is uncertain. Check the save." :
+                            "Checkout status is uncertain. Check the save for this payment.";
                         break;
                     case TypedCheckoutCoordinatorState.CommittedAwaitingHandling:
                         using (CheckoutPublishMarker.Auto())
@@ -151,7 +159,7 @@ namespace DragLab.Runtime
                     return false;
                 }
                 nativeCheckoutState = NativeCartCheckoutState.Pending;
-                nativeCheckoutStatus = "Checking the saved payment…";
+                nativeCheckoutStatus = pendingCheckoutIsSwap ? "Checking the saved engine swap…" : "Checking the saved payment…";
                 return true;
             }
             if (nativeCheckoutState != NativeCartCheckoutState.Recover) return false;
@@ -170,10 +178,11 @@ namespace DragLab.Runtime
         void SetNativeCheckoutFailure(string problem)
         {
             nativeCheckoutState = NativeCartCheckoutState.Failed;
-            nativeCheckoutStatus = string.IsNullOrEmpty(problem) ? "Checkout was declined. Review your cart." : problem;
+            nativeCheckoutStatus = !string.IsNullOrEmpty(problem) ? problem : pendingCheckoutIsSwap ?
+                "Engine swap was declined. Review the swap again." : "Checkout was declined. Review your cart.";
         }
 
-        void RefreshOwnerAfterCheckoutFailure()
+        void RefreshOwnerAfterCheckoutFailure(bool requireCartOwner)
         {
             if (failedCheckoutBinding == null) return;
             ProfileStore.CaptureSelectedContext(out var slot, out var path, out var epoch);
@@ -189,21 +198,24 @@ namespace DragLab.Runtime
             failedCheckoutBinding = null;
             pendingCheckoutBinding = null;
             InvalidateCheckoutViews();
-            if (Build == null || Build.instanceId != cartOwner)
+            if (Build == null || (requireCartOwner && Build.instanceId != cartOwner))
                 throw new InvalidOperationException("The selected car changed. Open its cart again.");
         }
 
         void FinishNativeCheckout(bool retainCurrentDraft = false)
         {
-            cart.Clear();
-            cartOwner = null;
-            if (!retainCurrentDraft) cartOwner = Build?.instanceId;
-            else if (Build != null) EnsureCartOwner();
+            if (pendingCheckoutChangesCart || retainCurrentDraft)
+            {
+                cart.Clear();
+                cartOwner = null;
+                if (!retainCurrentDraft) cartOwner = Build?.instanceId;
+                else if (Build != null) EnsureCartOwner();
+            }
             failedCheckoutBinding = null;
             pendingCheckoutBinding = null;
             InvalidateCheckoutViews();
             nativeCheckoutState = NativeCartCheckoutState.Succeeded;
-            notice = nativeCheckoutStatus = "Checkout complete.";
+            notice = nativeCheckoutStatus = pendingCheckoutIsSwap ? "Engine swap complete." : "Checkout complete.";
         }
 
         void InvalidateCheckoutViews()

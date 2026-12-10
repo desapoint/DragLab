@@ -17,6 +17,13 @@ namespace DragLab.Infrastructure
             if (payment == null) throw new ArgumentNullException(nameof(payment));
             if (baseline == null) throw new ArgumentNullException(nameof(baseline));
             if (acceptedLiveDealerIds == null) throw new ArgumentNullException(nameof(acceptedLiveDealerIds));
+            CheckoutEngineSwap swap = payment.Swap == null ? null : new CheckoutEngineSwap(payment.Swap.EngineId,
+                payment.Swap.TargetCarId, payment.Swap.ExpectedOutgoingEngineId, payment.Swap.OutgoingEngineId);
+            if ((accepted.Swap == null) != (swap == null) || accepted.Swap != null &&
+                (accepted.Swap.EngineId != swap.EngineId || accepted.Swap.TargetCarId != swap.TargetCarId ||
+                 accepted.Swap.ExpectedOutgoingEngineId != swap.ExpectedOutgoingEngineId ||
+                 accepted.Rows.Count == 0 && swap.OutgoingEngineId != swap.ExpectedOutgoingEngineId))
+                throw new InvalidDataException("Prepared-engine swap intent and captured owner proof disagree.");
             var owner = baseline.OwnerReceipt;
             if (payment.CarId != accepted.CarId || payment.CarId != baseline.Request.CarId ||
                 payment.IssuedTicks != accepted.IssuedTick || payment.AcceptedTicks < accepted.IssuedTick ||
@@ -30,8 +37,8 @@ namespace DragLab.Infrastructure
             var rows = CheckoutOwnerDeltas.Prepare(payment, baseline).Concat(commerce.Rows).ToArray();
             var result = new CheckoutReceiptResultBody(accepted.CarId, accepted.QuoteId,
                 payment.Changes.CashBefore.Value, payment.Changes.CashAfter.Value,
-                owner.LedgerRevision, checked(owner.LedgerRevision + 1), owner.CommitId, checked(owner.CommitId + 1),
-                CaptureLines(payment, accepted), commerce.HoldDisposition);
+                owner.LedgerRevision, checked(owner.LedgerRevision + 1),
+                owner.CommitId, checked(owner.CommitId + 1), CaptureLines(payment, accepted), commerce.HoldDisposition, swap);
             CheckoutReceiptResultCodec.Validate(result);
             var version = new StateCommandVersionFence(owner.LedgerRevision, owner.CommitId, owner.ContentRevision);
             var identity = new StateCommandIdentity(baseline.Binding.SaveSlot, baseline.Binding.ResetGeneration, operationId);

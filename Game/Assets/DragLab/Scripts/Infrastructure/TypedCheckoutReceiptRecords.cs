@@ -59,6 +59,7 @@ namespace DragLab.Infrastructure
         internal const string IntentTable = "cart_checkout_intents";
         internal const string ResultTable = "cart_checkout_results";
         internal const string CommandKind = "CartCheckout";
+        internal const string PreparedEngineSwapCommandKind = "PreparedEngineSwap";
         const string EnvelopePrefix = "draglab-cart-checkout/v1\0";
         const int EnvelopeBytes = 32;
 
@@ -113,8 +114,25 @@ namespace DragLab.Infrastructure
             if (intent == null) throw new ArgumentNullException(nameof(intent));
             if (!StateCommandIdentity.ValidToken(receiptId, 192)) throw new ArgumentException("Checkout receipt ID is invalid.", nameof(receiptId));
             if (result == null || result.Length == 0) throw new ArgumentException("Checkout result bytes are required.", nameof(result));
+            return CaptureCore(intent, receiptId, result, CommandKind,
+                checked(intent.Versions.ExpectedLedgerRevision + 1));
+        }
+
+        internal static TypedStateRecord[] CaptureCanonical(TypedCheckoutReceiptIntent intent, string receiptId,
+            CheckoutReceiptResultBody result)
+        {
+            if (intent == null) throw new ArgumentNullException(nameof(intent));
+            if (result == null) throw new ArgumentNullException(nameof(result));
+            if (!StateCommandIdentity.ValidToken(receiptId, 192)) throw new ArgumentException("Checkout receipt ID is invalid.", nameof(receiptId));
+            CheckoutReceiptIntentBody accepted = CheckoutReceiptIntentCodec.Decode(Body(intent.IntentRecord));
+            TypedCheckoutReceiptStorage.ValidateCanonicalPair(accepted, result, intent.Versions, intent.AcceptedTick, receiptId);
+            return CaptureCore(intent, receiptId, CheckoutReceiptResultCodec.Encode(result), accepted.CommandKind, result.LedgerAfter);
+        }
+
+        static TypedStateRecord[] CaptureCore(TypedCheckoutReceiptIntent intent, string receiptId, byte[] result,
+            string commandKind, long ledgerAfter)
+        {
             StateCommandIdentity id = intent.Identity;
-            long ledgerAfter = checked(intent.Versions.ExpectedLedgerRevision + 1);
             long commitAfter = checked(intent.Versions.ExpectedStorageCommit + 1);
             TypedStateRecord intentRow = intent.IntentRecord;
             TypedStateRecord resultRow = Child(ResultTable, id, result);
@@ -125,7 +143,7 @@ namespace DragLab.Infrastructure
             var opFields = new[]
             {
                 TypedStateField.Text("save_slot", id.SaveSlot), TypedStateField.Int64("reset_generation", id.ResetGeneration),
-                TypedStateField.Text("operation_id", id.OperationId), TypedStateField.Text("command_kind", CommandKind),
+                TypedStateField.Text("operation_id", id.OperationId), TypedStateField.Text("command_kind", commandKind),
                 TypedStateField.Int64("intent_version", 1), TypedStateField.Text("intent_hex", Hex(envelope)),
                 TypedStateField.Text("intent_sha256_hex", digest),
                 TypedStateField.Int64("ledger_revision_before", intent.Versions.ExpectedLedgerRevision), TypedStateField.Int64("ledger_revision_after", ledgerAfter),
@@ -183,7 +201,8 @@ namespace DragLab.Infrastructure
             long commitBefore = operation.ReadInt64("storage_commit_before"), commitAfter = operation.ReadInt64("storage_commit_after");
             long content = operation.ReadInt64("content_revision"), accepted = operation.ReadInt64("committed_utc_ticks");
             string physics = operation.ReadText("physics_identity");
-            if (ledgerBefore < 0 || ledgerBefore >= long.MaxValue - 1 || ledgerAfter != ledgerBefore + 1 ||
+            if (ledgerBefore < 0 || ledgerBefore >= long.MaxValue - 1 ||
+                ledgerAfter != ledgerBefore + 1 ||
                 commitBefore < 0 || commitBefore >= long.MaxValue - 1 || commitAfter != commitBefore + 1 ||
                 content < 0 || content == long.MaxValue || accepted <= 0 || accepted > DateTime.MaxValue.Ticks ||
                 !StateCommandIdentity.ValidToken(physics, 192)) throw new InvalidDataException("Invalid operation receipt metadata.");
@@ -192,7 +211,7 @@ namespace DragLab.Infrastructure
                 throw new InvalidDataException("Invalid nullable operation receipt ID.");
             string receiptId = receiptField.Kind == TypedStateValueKind.Null ? null : receiptField.TextValue;
             var versions = new StateCommandVersionFence(ledgerBefore, commitBefore, content);
-            if (kind == CommandKind)
+            if (kind == CommandKind || kind == PreparedEngineSwapCommandKind)
             {
                 if (version != 1 || compact.Length != Encoding.UTF8.GetByteCount(EnvelopePrefix) + 2 * EnvelopeBytes ||
                     !StateCommandIdentity.ValidToken(receiptId, 192))
@@ -223,8 +242,33 @@ namespace DragLab.Infrastructure
         internal static void VerifyCheckoutBodies(CheckoutReceiptEnvelope envelope, TypedStateRecord intent, TypedStateRecord result)
         {
             if (envelope == null || intent == null || result == null) throw new ArgumentNullException("Checkout envelope and child rows are required.");
-            if (envelope.CommandKind != CommandKind) throw new InvalidDataException("Operation is not a checkout receipt.");
+            if (envelope.CommandKind != CommandKind)
+                throw new InvalidDataException("Operation is not a CartCheckout receipt.");
             VerifyChildKey(intent, IntentTable, envelope.OperationKey); VerifyChildKey(result, ResultTable, envelope.OperationKey);
+            VerifyBodyHashes(envelope, intent, result);
+        }
+
+        internal static void VerifyCanonicalCheckoutBodies(CheckoutReceiptEnvelope envelope,
+            TypedStateRecord intent, TypedStateRecord result)
+        {
+            if (envelope == null || intent == null || result == null) throw new ArgumentNullException("Checkout envelope and child rows are required.");
+            if (envelope.CommandKind != CommandKind && envelope.CommandKind != PreparedEngineSwapCommandKind)
+                throw new InvalidDataException("Operation is not a checkout receipt or prepared-engine swap.");
+            VerifyChildKey(intent, IntentTable, envelope.OperationKey); VerifyChildKey(result, ResultTable, envelope.OperationKey);
+            CheckoutReceiptIntentBody accepted = CheckoutReceiptIntentCodec.Decode(Body(intent));
+            CheckoutReceiptResultBody outcome = CheckoutReceiptResultCodec.Decode(Body(result));
+            if (accepted.CommandKind != envelope.CommandKind ||
+                !((accepted.Swap == null && outcome.Swap == null) ||
+                  (accepted.Swap != null && outcome.Swap != null &&
+                   accepted.Swap.EngineId == outcome.Swap.EngineId &&
+                   accepted.Swap.TargetCarId == outcome.Swap.TargetCarId &&
+                   accepted.Swap.ExpectedOutgoingEngineId == outcome.Swap.ExpectedOutgoingEngineId)))
+                throw new InvalidDataException("Operation kind or prepared-engine swap proof differs from its bodies.");
+            VerifyBodyHashes(envelope, intent, result);
+        }
+
+        static void VerifyBodyHashes(CheckoutReceiptEnvelope envelope, TypedStateRecord intent, TypedStateRecord result)
+        {
             ReadOnlySpan<byte> intentBody = Body(intent), resultBody = Body(result);
             byte[] intentHash = Sha256(intentBody), resultHash = Sha256(resultBody);
             byte[] expected = CompactEnvelopeHashes(intentHash, resultHash);

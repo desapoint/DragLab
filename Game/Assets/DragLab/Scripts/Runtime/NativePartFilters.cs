@@ -123,17 +123,28 @@ namespace DragLab.Runtime
                 nativeCheckoutStatus.AddToClassList("maintenance-summary");
                 content.Add(nativeCheckoutStatus);
             });
-            nativeCheckoutConfirm=root.Q<Button>("dialogConfirm");
-            nativeCheckoutCancel=root.Q<Button>("dialogCancel");
-            nativeCheckoutClose=root.Q<Button>("modalClose");
-            nativeCheckoutConfirmCaption=nativeCheckoutConfirm?.Q<Label>();
+            BindNativeCheckoutButtons();
             SetNativeCheckoutAction("Confirm",true);
             UpdateNativeCheckoutDialog();
         }
 
+        void BindNativeCheckoutButtons()
+        {
+            nativeCheckoutConfirm=root.Q<Button>("dialogConfirm");
+            nativeCheckoutCancel=root.Q<Button>("dialogCancel");
+            nativeCheckoutClose=root.Q<Button>("modalClose");
+            nativeCheckoutConfirmCaption=nativeCheckoutConfirm?.Q<Label>();
+        }
+
+        string NativeCheckoutReviewCaption => reviewEngineSwap == null ? "Review cart" : "Review swap";
+
         void NativeCheckoutPrimaryAction()
         {
-            if(nativeCheckoutActionIsReview) { OpenTypedNativeCartCheckout();return; }
+            if(nativeCheckoutActionIsReview) {
+                if(reviewEngineSwap!=null)reviewEngineSwap();
+                else OpenTypedNativeCartCheckout();
+                return;
+            }
             if(game.NativeCheckoutState==NativeCartCheckoutState.CheckSave||game.NativeCheckoutState==NativeCartCheckoutState.Recover) {
                 game.ResolveNativeCartCheckout();
                 UpdateNativeCheckoutDialog();
@@ -141,7 +152,7 @@ namespace DragLab.Runtime
             }
             if(nativeCheckoutQuote==null||!nativeCheckoutQuote.Terms.Rows.MatchesRows(game.CartLines)) {
                 nativeCheckoutStatus.text="Cart changed; review it again.";
-                SetNativeCheckoutAction("Review cart",true);
+                SetNativeCheckoutAction(NativeCheckoutReviewCaption,true);
                 nativeCheckoutActionIsReview=true;
                 return;
             }
@@ -152,7 +163,7 @@ namespace DragLab.Runtime
             {
                 nativeCheckoutStatus.text=game.NativeCheckoutStatus??"Checkout was not accepted.";
                 nativeCheckoutActionIsReview=true;
-                SetNativeCheckoutAction("Review cart",true);
+                SetNativeCheckoutAction(NativeCheckoutReviewCaption,true);
             }
             UpdateNativeCheckoutDialog();
         }

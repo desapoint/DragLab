@@ -6,6 +6,31 @@ using DragLab.Domain.Mechanics;
 
 namespace DragLab.Infrastructure
 {
+    /// <summary>Detached identity proof for a prepared engine swap accepted with a cart transaction.</summary>
+    internal sealed class CheckoutEngineSwap
+    {
+        internal readonly string EngineId;
+        internal readonly string TargetCarId;
+        internal readonly string ExpectedOutgoingEngineId;
+        internal readonly string OutgoingEngineId;
+
+        internal CheckoutEngineSwap(string engineId, string targetCarId, string expectedOutgoingEngineId,
+            string outgoingEngineId = null)
+        {
+            if (!StateCommandIdentity.ValidToken(engineId, 192) ||
+                !StateCommandIdentity.ValidToken(targetCarId, 192) ||
+                expectedOutgoingEngineId != null && (!StateCommandIdentity.ValidToken(expectedOutgoingEngineId, 192) ||
+                    string.Equals(engineId, expectedOutgoingEngineId, StringComparison.Ordinal)) ||
+                outgoingEngineId != null && (!StateCommandIdentity.ValidToken(outgoingEngineId, 192) ||
+                    string.Equals(engineId, outgoingEngineId, StringComparison.Ordinal)))
+                throw new ArgumentException("Prepared engine swap identities are invalid or self-referential.");
+            EngineId = engineId;
+            TargetCarId = targetCarId;
+            ExpectedOutgoingEngineId = expectedOutgoingEngineId;
+            OutgoingEngineId = outgoingEngineId;
+        }
+    }
+
     /// <summary>Owned immutable values captured for one checkout authorization.</summary>
     internal sealed class CheckoutReceiptIntentBody
     {
@@ -15,12 +40,14 @@ namespace DragLab.Infrastructure
         internal readonly long ExpiresTick;
         internal readonly int NetTotal;
         internal readonly CartRowsSnapshot Rows;
+        internal readonly CheckoutEngineSwap Swap;
+        internal string CommandKind => Swap == null ? TypedCheckoutReceiptRecords.CommandKind : TypedCheckoutReceiptRecords.PreparedEngineSwapCommandKind;
 
         internal CheckoutReceiptIntentBody(string carId, string quoteId, long issuedTick, long expiresTick,
-            int netTotal, CartRowsSnapshot rows)
+            int netTotal, CartRowsSnapshot rows, CheckoutEngineSwap swap = null)
         {
             CarId = carId; QuoteId = quoteId; IssuedTick = issuedTick; ExpiresTick = expiresTick;
-            NetTotal = netTotal; Rows = rows;
+            NetTotal = netTotal; Rows = rows; Swap = swap;
         }
     }
 
@@ -28,21 +55,31 @@ namespace DragLab.Infrastructure
     internal static class CheckoutReceiptIntentCodec
     {
         const int Magic = 0x31494344; // DCI1
+        const int SwapMagic = 0x32494344; // DCI2
         const int MaximumRows = 100;
         const int MaximumPositions = 99;
         const int MaximumTextBytes = CheckoutReceiptWireWriter.MaxTextBytes;
         // Header, metadata, row markers and all bounded row fields/positions.
-        internal const int MaximumBytes = 4 + 2 * (4 + MaximumTextBytes) + 8 + 8 + 4 + 4 +
+        internal const int MaximumV1Bytes = 4 + 2 * (4 + MaximumTextBytes) + 8 + 8 + 4 + 4 +
             MaximumRows * (1 + 5 * (4 + MaximumTextBytes) + 4 + 3 + 4 + 4 + 4 +
                 MaximumPositions * (4 + MaximumTextBytes));
+        internal const int MaximumBytes = MaximumV1Bytes + 3 * (4 + MaximumTextBytes);
 
         internal static byte[] Encode(CheckoutReceiptIntentBody value)
         {
             ValidateCount(value);
-            using (var writer = new CheckoutReceiptWireWriter(MaximumBytes))
+            using (var writer = new CheckoutReceiptWireWriter(value.Swap == null ? MaximumV1Bytes : MaximumBytes))
             {
-                writer.WriteInt(Magic); writer.WriteText(value.CarId); writer.WriteText(value.QuoteId);
+                writer.WriteInt(value.Swap == null ? Magic : SwapMagic); writer.WriteText(value.CarId); writer.WriteText(value.QuoteId);
                 writer.WriteLong(value.IssuedTick); writer.WriteLong(value.ExpiresTick); writer.WriteInt(value.NetTotal);
+                if (value.Swap != null)
+                {
+                    writer.WriteText(value.Swap.EngineId);
+                    writer.WriteText(value.Swap.TargetCarId);
+                    writer.WriteText(value.Swap.ExpectedOutgoingEngineId);
+                    if (value.Swap.OutgoingEngineId != null)
+                        throw new InvalidDataException("Intent swap proof cannot contain the resulting outgoing engine.");
+                }
                 writer.WriteInt(value.Rows.Count);
                 for (int i = 0; i < value.Rows.Count; i++) WriteRow(writer, value.Rows.GetRow(i));
                 return writer.Finish();
@@ -54,6 +91,14 @@ namespace DragLab.Infrastructure
             ValidateCount(value);
             CheckoutReceiptWireWriter.MeasureText(value.CarId);
             CheckoutReceiptWireWriter.MeasureText(value.QuoteId);
+            if (value.Swap != null)
+            {
+                CheckoutReceiptWireWriter.MeasureText(value.Swap.EngineId);
+                CheckoutReceiptWireWriter.MeasureText(value.Swap.TargetCarId);
+                CheckoutReceiptWireWriter.MeasureText(value.Swap.ExpectedOutgoingEngineId);
+                if (value.Swap.OutgoingEngineId != null)
+                    throw new InvalidDataException("Intent swap proof cannot contain the resulting outgoing engine.");
+            }
             for (int i = 0; i < value.Rows.Count; i++)
             {
                 var row = value.Rows.GetRow(i);
@@ -70,19 +115,24 @@ namespace DragLab.Infrastructure
 
         internal static CheckoutReceiptIntentBody Decode(ReadOnlySpan<byte> bytes)
         {
-            var reader = new CheckoutReceiptWireReader(bytes, MaximumBytes);
-            if (reader.ReadInt() != Magic) throw new InvalidDataException("Checkout intent magic or version is invalid.");
+            if (bytes.Length < 4) throw new InvalidDataException("Checkout intent is truncated.");
+            int observedMagic = bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24;
+            var reader = new CheckoutReceiptWireReader(bytes, observedMagic == SwapMagic ? MaximumBytes : MaximumV1Bytes);
+            int magic = reader.ReadInt();
+            if (magic != Magic && magic != SwapMagic) throw new InvalidDataException("Checkout intent magic or version is invalid.");
             string car = reader.ReadText(), quote = reader.ReadText();
             long issued = reader.ReadLong(), expires = reader.ReadLong(); int total = reader.ReadInt();
             if (!StateCommandIdentity.ValidToken(car, 192) || !StateCommandIdentity.ValidToken(quote, 192) ||
                 issued < 0 || expires <= issued || expires > DateTime.MaxValue.Ticks)
                 throw new InvalidDataException("Checkout intent metadata is invalid.");
+            CheckoutEngineSwap swap = magic == SwapMagic
+                ? new CheckoutEngineSwap(reader.ReadText(), reader.ReadText(), reader.ReadText()) : null;
             int count = reader.ReadCount(MaximumRows);
-            if (count == 0) throw new InvalidDataException("Checkout intent has no rows.");
+            if (count == 0 && swap == null) throw new InvalidDataException("Checkout intent has no rows.");
             var lines = new PartCartLine[count];
             for (int i = 0; i < count; i++) lines[i] = ReadRow(ref reader);
             reader.RequireEnd();
-            return new CheckoutReceiptIntentBody(car, quote, issued, expires, total, CartRowsSnapshot.Capture(lines));
+            return new CheckoutReceiptIntentBody(car, quote, issued, expires, total, CartRowsSnapshot.Capture(lines), swap);
         }
 
         static void ValidateCount(CheckoutReceiptIntentBody value)
@@ -91,7 +141,7 @@ namespace DragLab.Infrastructure
             if (!StateCommandIdentity.ValidToken(value.CarId, 192) || !StateCommandIdentity.ValidToken(value.QuoteId, 192) ||
                 value.IssuedTick < 0 || value.ExpiresTick <= value.IssuedTick || value.ExpiresTick > DateTime.MaxValue.Ticks || value.Rows == null)
                 throw new InvalidDataException("Checkout intent metadata is invalid.");
-            if (value.Rows.Count < 1 || value.Rows.Count > MaximumRows) throw new InvalidDataException("Checkout row count is invalid.");
+            if ((value.Rows.Count < 1 && value.Swap == null) || value.Rows.Count > MaximumRows) throw new InvalidDataException("Checkout row count is invalid.");
         }
 
         static void ValidateRow(CartRowValue row)

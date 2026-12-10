@@ -36,6 +36,14 @@ namespace DragLab.Infrastructure
             var holdBefore = payment.CopyHoldBefore();
             IReadOnlyList<TypedStateRecord> acceptedLiveHold = TypedCartHoldRecords.Capture(holdBefore);
             var restoredHold = ValidateHold(acceptedLiveHold, baseline);
+            if (accepted.Rows.Count == 0)
+            {
+                if (payment.ReleasesHold || Diff(durableHold, acceptedLiveHold).Any())
+                    throw Invalid("A no-cart prepared-engine swap cannot change or release a durable reservation.");
+                bool hasDurableHold = durableHold.Any(row => row.TableName == TypedCartHoldRecords.HeaderTable);
+                return new CheckoutCommerceDeltas(rows.AsReadOnly(), Array.Empty<CheckoutStockAllocation>(),
+                    hasDurableHold ? CheckoutReceiptHoldDisposition.Retained : CheckoutReceiptHoldDisposition.None);
+            }
             bool holdMatchesCart = restoredHold != null && restoredHold.carId == accepted.CarId &&
                 CartRowsSnapshot.Capture(restoredHold.lines).CartSignatureEquals(accepted.Rows);
             if (payment.ReleasesHold != holdMatchesCart)

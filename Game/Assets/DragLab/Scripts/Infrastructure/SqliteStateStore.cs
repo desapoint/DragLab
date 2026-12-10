@@ -498,7 +498,7 @@ namespace DragLab.Infrastructure
             if(preserveReceiptOrder)PreserveSchema4EconomyOrder(old,next);
             if(checkoutHistory!=null&&checkoutHistory.Count!=0)
             {
-                if(source.Economy.LastEconomyUtcTicks<checkoutHistory.Max(receipt=>receipt.AcceptedTick))
+                if(source.Economy.LastEconomyUtcTicks<(checkoutHistory.Max(receipt=>receipt.EconomyTick)??0))
                     throw new InvalidDataException("Legacy save would put checkout history ahead of the economy clock.");
                 PreserveCheckoutEconomyEvidence(old,next,checkoutHistory);
             }

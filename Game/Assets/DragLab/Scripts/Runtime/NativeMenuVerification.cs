@@ -137,6 +137,7 @@ namespace DragLab.Runtime
                 if(Array.IndexOf(args,"--draglab-checkout-workshop-only-verify")>=0){yield return TypedCheckoutWorkshopInteropChecks(input);yield break;}
                 if(Array.IndexOf(args,"--draglab-inventory-move-only-verify")>=0){yield return InventoryMoveOnlyChecks(input);yield break;}
                 if(Array.IndexOf(args,"--draglab-member-installation-only-verify")>=0){yield return MemberInstallationOnlyChecks(input);yield break;}
+                if(Array.IndexOf(args,"--draglab-prepared-engine-swap-only-verify")>=0){yield return PreparedEngineSwapChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-native-cart-preview-destinations-only-verify")>=0){yield return CartPreviewDestinationChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-native-cart-preview-passive-envelope-only-verify")>=0){yield return CartPreviewPassiveEnvelopeChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-native-cart-preview-characterization-only-verify")>=0){yield return CartPreviewCharacterizationChecks(input);yield break;}

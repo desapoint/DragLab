@@ -39,6 +39,7 @@ namespace DragLab.Runtime
         Button nativeCheckoutConfirm,nativeCheckoutCancel,nativeCheckoutClose;
         Label nativeCheckoutConfirmCaption,nativeCheckoutStatus;
         bool nativeCheckoutSubmitted,nativeCheckoutActionIsReview;
+        Action reviewEngineSwap, finishEngineSwap;
         SetupWarning[] cartCurrentWarnings=Array.Empty<SetupWarning>(),cartPlannedWarnings;
         string cartWarningUnavailable;
         readonly Dictionary<string,Dictionary<string,bool>> cartStatGroups=new Dictionary<string,Dictionary<string,bool>>();
@@ -72,6 +73,7 @@ namespace DragLab.Runtime
             nativeCheckoutConfirm=nativeCheckoutCancel=nativeCheckoutClose=null;
             nativeCheckoutConfirmCaption=nativeCheckoutStatus=null;
             nativeCheckoutSubmitted=nativeCheckoutActionIsReview=false;
+            reviewEngineSwap=finishEngineSwap=null;
         }
 
         // The owner tick updates only the existing checkout dialog. It never rebuilds or retries
@@ -104,10 +106,11 @@ namespace DragLab.Runtime
                     nativeCheckoutSubmitted=false;
                     nativeCheckoutStatus.text=string.IsNullOrEmpty(status)?"Checkout failed. Review the cart before trying again.":status;
                     nativeCheckoutActionIsReview=true;
-                    SetNativeCheckoutAction("Review cart",true);
+                    SetNativeCheckoutAction(NativeCheckoutReviewCaption,true);
                     break;
                 case NativeCartCheckoutState.Succeeded:
                     nativeCheckoutSubmitted=false;
+                    if(finishEngineSwap!=null){finishEngineSwap();break;}
                     cartReceipt="Checkout complete · "+nativeCheckoutContents+"\n"+nativeCheckoutPayment+" · Balance "+DisplayUnits.Money(game.Profile.cash)+"\nOpen inventory to find your stored parts, or Installed to review your fitted parts.";
                     cartPageKey=null;partsStateKey=null;partsNotice.text="";
                     CloseDialog();
@@ -116,7 +119,7 @@ namespace DragLab.Runtime
                     nativeCheckoutSubmitted=false;
                     nativeCheckoutStatus.text=string.IsNullOrEmpty(status)?"Checkout was not completed. Review the cart for a fresh quote.":status;
                     nativeCheckoutActionIsReview=true;
-                    SetNativeCheckoutAction("Review cart",true);
+                    SetNativeCheckoutAction(NativeCheckoutReviewCaption,true);
                     break;
             }
         }

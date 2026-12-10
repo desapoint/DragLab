@@ -44,10 +44,12 @@ namespace DragLab.Domain.Mechanics
         internal readonly IReadOnlyList<CartPayableSupplyEffect> Supply;
         internal readonly IReadOnlyList<(int RowIndex, string Id)> Displacements;
         internal readonly bool ReleasesHold;
+        internal readonly PreparedEngineSwapResult Swap;
 
         ScopedCartPayment(PlayerProfile owner, string carId, CartRowsSnapshot rows, long issuedTicks, long acceptedTicks,
             OrderedCartApplyResult changes, CartPayableSaleEffect[] sales, bool releasesHold,
-            string[] finalIds, CartPayableSupplyEffect[] supply, (int RowIndex, string Id)[] displacements)
+            string[] finalIds, CartPayableSupplyEffect[] supply, (int RowIndex, string Id)[] displacements,
+            PreparedEngineSwapResult swap)
         {
             Changes = changes;
             CarId = carId;
@@ -60,6 +62,7 @@ namespace DragLab.Domain.Mechanics
             Supply = Array.AsReadOnly(supply);
             Displacements = Array.AsReadOnly(displacements);
             ReleasesHold = releasesHold;
+            Swap = swap;
             this.finalIds = finalIds;
             holdBefore = CopyHold(owner.inventory.cart);
         }
@@ -86,13 +89,18 @@ namespace DragLab.Domain.Mechanics
         // This function never publishes or writes to the borrowed owner.
         internal static ScopedCartPayment Apply(PlayerProfile owner, string carId, CartQueryInput input,
             CartQueryTotalResult validatedTotal, ValuationPolicy policy, long issuedTicks, long acceptedTicks,
-            ICartCatalogRead borrowedCatalog = null, ScopedMarketReadSet.CheckoutAliasRead checkoutAliases = null)
+            ICartCatalogRead borrowedCatalog = null, ScopedMarketReadSet.CheckoutAliasRead checkoutAliases = null,
+            PreparedEngineSwap swap = null)
         {
             if (owner == null) throw new ArgumentNullException(nameof(owner));
-            if (input == null || input.SourceWasNull || input.HasCaptureError || input.Count < 1 || input.Count > 100)
+            if (input == null || input.SourceWasNull || input.HasCaptureError || input.Count > 100 ||
+                (input.Count < 1 && swap == null))
                 throw new ArgumentException("Checkout requires 1–100 accepted cart lines.", nameof(input));
             if (validatedTotal == null || !validatedTotal.Success || !validatedTotal.HasTotal)
                 throw new ArgumentException("Checkout requires a validated payable total.", nameof(validatedTotal));
+            if (input.Count == 0 && validatedTotal.Total != 0)
+                throw new ArgumentException("An empty cart can only accompany a zero-total prepared engine swap.", nameof(validatedTotal));
+            swap?.VerifyOwner(owner);
             policy = policy ?? ValuationPolicy.Defaults();
             using var state = CartApplyWorkingSet.OpenPayment(owner, borrowedCatalog, checkoutAliases);
             int cashBefore = state.Cash;
@@ -114,7 +122,7 @@ namespace DragLab.Domain.Mechanics
             }
             if (nextSale != saleRows.Length) throw new InvalidOperationException("Accepted sale rows do not match the cart.");
 
-            bool releasesHold = CartReservations.SameCart(owner, carId, input);
+            bool releasesHold = input.Count > 0 && CartReservations.SameCart(owner, carId, input);
             var saleEffects = CartPayableSales.Apply(owner, state, saleRows, policy, issuedTicks, acceptedTicks);
             state.SetUsingCartReservation(releasesHold && CartReservations.Active(owner));
             OrderedCartApplyTransition.ApplyRows(state, carId, rows, false, policy);
@@ -124,10 +132,13 @@ namespace DragLab.Domain.Mechanics
                 throw new InvalidOperationException("Cart price and actual operations differ.");
 
             InitializeNewPartHardware(state);
+            PreparedEngineSwapResult swapResult = null;
+            if (swap != null)
+                swapResult = swap.Apply(state);
             var changes = state.CaptureChanges();
             return new ScopedCartPayment(owner, carId, CartRowsSnapshot.Capture(rows), issuedTicks, acceptedTicks,
                 changes, saleEffects, releasesHold, state.CapturePayableIds(), CaptureSupply(owner, state, changes.Effects),
-                state.CapturePayableDisplacements());
+                state.CapturePayableDisplacements(), swapResult);
         }
 
         static void InitializeNewPartHardware(CartApplyWorkingSet state)

@@ -15,6 +15,7 @@ namespace DragLab.Runtime
         internal bool CommitEngineSwap(long revision,string engineId,string carId,PartCartQuote quote)
         {
             if(quote==null?cart.Count!=0:!quote.Rows.CartSignatureEquals(CartRowsSnapshot.Capture(cart))){notice="Cart changed. Reopen swap preview.";return false;}
+            if(UsesTypedNativeCheckout){notice="Reopen the engine swap to review the current save.";return false;}
             if(!CommitEngineAction(revision,p=>{if(quote!=null)PartCart.Checkout(p,quote,DragLab.Domain.RuntimeEntropy.UtcNow.Ticks,PricingPolicy);EngineWorkshop.Swap(p,engineId,carId);} ))return false;
             if(quote!=null)ClearNativeCart();return true;
         }

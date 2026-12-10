@@ -143,18 +143,7 @@ namespace DragLab.Domain.Mechanics
                             ?? throw new InvalidOperationException("Engine no longer exists.");
                         string retainedId = null;
                         if (requested.ParentVehicleId != targetCarId)
-                        {
-                            var stored = InstalledPartTransition.Stored(state, engineId);
-                            var target = InstalledPartTransition.MutableCar(state, targetCarId);
-                            if (!InstalledEngineTransition.Fits(stored.VehicleDefinitionId, target.VehicleId))
-                                throw new InvalidOperationException("Engine mounts are incompatible with this chassis.");
-                            if (!string.IsNullOrEmpty(target.EngineAssemblyId))
-                            {
-                                retainedId = target.EngineAssemblyId;
-                                InstalledEngineTransition.Detach(state, targetCarId, catalog);
-                            }
-                            InstalledEngineTransition.Attach(state, engineId, targetCarId, catalog);
-                        }
+                            retainedId = InstalledEngineTransition.SwapStored(state, engineId, targetCarId, catalog);
 
                         requested = state.FindEngine(engineId)
                             ?? throw new InvalidOperationException("Engine no longer exists.");

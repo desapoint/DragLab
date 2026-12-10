@@ -12,16 +12,16 @@ namespace DragLab.Infrastructure
     internal sealed class CheckoutReceiptDigest
     {
         internal readonly string Family, Key, Hex, DomainReceiptId;
-        internal readonly long AcceptedTick;
+        internal readonly long? EconomyTick;
         readonly byte[] hash;
         internal ReadOnlySpan<byte> Hash => hash;
 
-        internal CheckoutReceiptDigest(TypedStateRecord row, string domainReceiptId, long acceptedTick)
+        internal CheckoutReceiptDigest(TypedStateRecord row, string domainReceiptId, long? economyTick)
         {
             Family = row.TableName;
             Key = row.RecordKey;
             DomainReceiptId = domainReceiptId;
-            AcceptedTick = acceptedTick;
+            EconomyTick = economyTick;
             hash = row.HashBytes();
             Hex = TypedStateEncoding.ToLowerHex(hash);
         }
@@ -85,7 +85,7 @@ namespace DragLab.Infrastructure
                 ReadOnlySpan<byte> requestedBody = TypedCheckoutReceiptRecords.Body(request.IntentRecord);
                 if (requestedBody.Length > maximumIntentBytes)
                     return Unknown("Requested checkout intent exceeds the configured read bound.");
-                if (canonical) CheckoutReceiptIntentCodec.Decode(requestedBody);
+                CheckoutReceiptIntentBody requested = canonical ? CheckoutReceiptIntentCodec.Decode(requestedBody) : null;
                 object[] key = { identity.SaveSlot, identity.ResetGeneration, identity.OperationId };
                 string operationColumns = TypedCheckoutReceiptRecords.Columns(TypedCheckoutReceiptRecords.OperationTable);
                 var parentRows = db.QueryValues("SELECT " + operationColumns + " FROM operation_receipts" + WhereIdentity + " LIMIT 2", 0, key);
@@ -101,7 +101,8 @@ namespace DragLab.Infrastructure
                     identity, parentRows[0]);
                 VerifyIntegrity(db, envelopeRecord);
                 var envelope = TypedCheckoutReceiptRecords.ReadOperation(envelopeRecord);
-                if (!string.Equals(envelope.CommandKind, TypedCheckoutReceiptRecords.CommandKind, StringComparison.Ordinal))
+                if ((!canonical && !string.Equals(envelope.CommandKind, TypedCheckoutReceiptRecords.CommandKind, StringComparison.Ordinal)) ||
+                    (canonical && !string.Equals(envelope.CommandKind, requested.CommandKind, StringComparison.Ordinal)))
                     return new CheckoutReceiptObservation(CheckoutReceiptStatus.Conflict, envelope, null,
                         "Operation identity belongs to a different command.");
 
@@ -109,7 +110,8 @@ namespace DragLab.Infrastructure
                 var intent = ReadChild(db, TypedCheckoutReceiptRecords.IntentTable, identity, maximumIntentBytes);
                 var result = ReadChild(db, TypedCheckoutReceiptRecords.ResultTable, identity, maximumResultBytes);
                 if (intent == null || result == null) throw new InvalidDataException("Checkout envelope is missing a durable intent or result.");
-                TypedCheckoutReceiptRecords.VerifyCheckoutBodies(envelope, intent, result);
+                if (canonical) TypedCheckoutReceiptRecords.VerifyCanonicalCheckoutBodies(envelope, intent, result);
+                else TypedCheckoutReceiptRecords.VerifyCheckoutBodies(envelope, intent, result);
                 if (canonical) ValidateCanonicalBodies(db, envelope, intent, result);
                 ReadOnlySpan<byte> storedBody = TypedCheckoutReceiptRecords.Body(intent);
                 if (!requestedBody.SequenceEqual(storedBody) || !envelope.Versions.Equals(request.Versions) ||
@@ -128,12 +130,16 @@ namespace DragLab.Infrastructure
             byte[] result, byte[] aggregateBefore)
         {
             RequireTransaction(db);
-            if (aggregateBefore == null || aggregateBefore.Length != AggregateBytes)
-                throw new ArgumentException("The typed integrity aggregate must be exactly 32 bytes.", nameof(aggregateBefore));
-
             // Capture every row and digest before the first SQL mutation. SQL INSERT intentionally has no
             // conflict handler so duplicate keys and integrity keys remain visible to the owner writer.
             TypedStateRecord[] rows = TypedCheckoutReceiptRecords.Capture(request, receiptId, result);
+            return InsertRows(db, rows, aggregateBefore);
+        }
+
+        static byte[] InsertRows(SqliteNative db, TypedStateRecord[] rows, byte[] aggregateBefore)
+        {
+            if (aggregateBefore == null || aggregateBefore.Length != AggregateBytes)
+                throw new ArgumentException("The typed integrity aggregate must be exactly 32 bytes.", nameof(aggregateBefore));
             var nextAggregate = (byte[])aggregateBefore.Clone();
             foreach (var row in rows)
             {
@@ -159,7 +165,8 @@ namespace DragLab.Infrastructure
             var intent = CheckoutReceiptIntentCodec.Decode(TypedCheckoutReceiptRecords.Body(request.IntentRecord));
             ValidateCanonicalPair(intent, receipt, request.Versions, request.AcceptedTick, receipt.ReceiptId);
             ValidatePresentEconomyReceipt(db, intent, receipt, request.AcceptedTick);
-            return Insert(db, request, receipt.ReceiptId, CheckoutReceiptResultCodec.Encode(receipt), aggregateBefore);
+            TypedStateRecord[] rows = TypedCheckoutReceiptRecords.CaptureCanonical(request, receipt.ReceiptId, receipt);
+            return InsertRows(db, rows, aggregateBefore);
         }
 
         internal static CheckoutReceiptDigest[] ReadCanonicalHistory(SqliteNative db,
@@ -167,8 +174,8 @@ namespace DragLab.Infrastructure
         {
             RequireTransaction(db);
             var parents = db.QueryValues("SELECT " + TypedCheckoutReceiptRecords.Columns(TypedCheckoutReceiptRecords.OperationTable) +
-                " FROM operation_receipts WHERE command_kind=? ORDER BY save_slot,reset_generation,operation_id",
-                0, TypedCheckoutReceiptRecords.CommandKind);
+                " FROM operation_receipts WHERE command_kind IN (?,?) ORDER BY save_slot,reset_generation,operation_id",
+                0, TypedCheckoutReceiptRecords.CommandKind, TypedCheckoutReceiptRecords.PreparedEngineSwapCommandKind);
             if (db.Scalar("SELECT COUNT(*) FROM cart_checkout_intents") != parents.Count.ToString(CultureInfo.InvariantCulture) ||
                 db.Scalar("SELECT COUNT(*) FROM cart_checkout_results") != parents.Count.ToString(CultureInfo.InvariantCulture))
                 throw new InvalidDataException("Checkout history has missing or unparented bodies.");
@@ -187,17 +194,20 @@ namespace DragLab.Infrastructure
                 var record = TypedCheckoutReceiptRecords.Materialize(TypedCheckoutReceiptRecords.OperationTable, identity, parent);
                 VerifyIntegrity(db, record);
                 var envelope = TypedCheckoutReceiptRecords.ReadOperation(record);
-                if (reset != generation || envelope.CommitAfter > storageCommit || envelope.LedgerAfter > ledgerRevision ||
-                    envelope.AcceptedTick > economyTick)
+                if (reset != generation || envelope.CommitAfter > storageCommit || envelope.LedgerAfter > ledgerRevision)
                     throw new InvalidDataException("Checkout receipt is outside the durable owner clocks.");
                 var intent = ReadChild(db, TypedCheckoutReceiptRecords.IntentTable, identity, CheckoutReceiptIntentCodec.MaximumBytes);
                 var result = ReadChild(db, TypedCheckoutReceiptRecords.ResultTable, identity, CheckoutReceiptResultCodec.MaximumBytes);
                 if (intent == null || result == null)
                     throw new InvalidDataException("Checkout operation is missing its required bodies.");
-                TypedCheckoutReceiptRecords.VerifyCheckoutBodies(envelope, intent, result);
+                TypedCheckoutReceiptRecords.VerifyCanonicalCheckoutBodies(envelope, intent, result);
+                CheckoutReceiptIntentBody accepted = CheckoutReceiptIntentCodec.Decode(TypedCheckoutReceiptRecords.Body(intent));
+                if (accepted.Rows.Count != 0 && envelope.AcceptedTick > economyTick)
+                    throw new InvalidDataException("Paid checkout receipt is ahead of the durable economy clock.");
                 ValidateCanonicalBodies(db, envelope, intent, result);
-                hashes.Add(new CheckoutReceiptDigest(intent, envelope.ReceiptId, envelope.AcceptedTick));
-                hashes.Add(new CheckoutReceiptDigest(result, envelope.ReceiptId, envelope.AcceptedTick));
+                long? paidTick = accepted.Rows.Count == 0 ? (long?)null : envelope.AcceptedTick;
+                hashes.Add(new CheckoutReceiptDigest(intent, envelope.ReceiptId, paidTick));
+                hashes.Add(new CheckoutReceiptDigest(result, envelope.ReceiptId, paidTick));
             }
             return hashes.ToArray();
         }
@@ -207,6 +217,8 @@ namespace DragLab.Infrastructure
             var accepted = CheckoutReceiptIntentCodec.Decode(TypedCheckoutReceiptRecords.Body(intent));
             var outcome = CheckoutReceiptResultCodec.Decode(TypedCheckoutReceiptRecords.Body(result));
             ValidateCanonicalPair(accepted, outcome, envelope.Versions, envelope.AcceptedTick, envelope.ReceiptId);
+            if (envelope.LedgerAfter != outcome.LedgerAfter || envelope.CommitAfter != outcome.CommitAfter)
+                throw new InvalidDataException("Checkout operation envelope clocks differ from its canonical result.");
             ValidatePresentEconomyReceipt(db, accepted, outcome, envelope.AcceptedTick);
         }
 
@@ -214,6 +226,11 @@ namespace DragLab.Infrastructure
             CheckoutReceiptResultBody result, long tick)
         {
             var rows = db.QueryValues("SELECT operation,target,revision,utc_ticks,cash_before,cash_after FROM economy_receipts WHERE id=? LIMIT 2", 0, result.ReceiptId);
+            if (intent.Swap != null && intent.Rows.Count == 0)
+            {
+                if (rows.Count != 0) throw new InvalidDataException("No-cart prepared-engine swap reuses a paid economy receipt ID.");
+                return;
+            }
             if (rows.Count == 0) return; // The shorter economy window can evict this receipt.
             var row = rows[0];
             if (rows.Count != 1 || !Equals(row[0], "Parts cart") || !Equals(row[1], result.CarId) ||
@@ -234,12 +251,23 @@ namespace DragLab.Infrastructure
         internal static void ValidateCanonicalPair(CheckoutReceiptIntentBody intent, CheckoutReceiptResultBody result,
             StateCommandVersionFence versions, long acceptedTick, string receiptId)
         {
+            bool noCartSwap = intent.Swap != null && intent.Rows.Count == 0;
             if (acceptedTick < intent.IssuedTick || acceptedTick >= intent.ExpiresTick ||
                 intent.CarId != result.CarId || intent.QuoteId != receiptId || result.ReceiptId != receiptId ||
-                result.LedgerBefore != versions.ExpectedLedgerRevision || result.LedgerAfter != result.LedgerBefore + 1 ||
+                result.LedgerBefore != versions.ExpectedLedgerRevision ||
+                result.LedgerAfter != result.LedgerBefore + 1 ||
                 result.CommitBefore != versions.ExpectedStorageCommit || result.CommitAfter != result.CommitBefore + 1 ||
-                (long)result.CashBefore - result.CashAfter != intent.NetTotal || intent.Rows.Count != result.Lines.Count)
+                (long)result.CashBefore - result.CashAfter != intent.NetTotal || intent.Rows.Count != result.Lines.Count ||
+                (intent.Swap == null) != (result.Swap == null) || intent.Swap != null &&
+                (intent.Swap.EngineId != result.Swap.EngineId || intent.Swap.TargetCarId != result.Swap.TargetCarId ||
+                 intent.Swap.ExpectedOutgoingEngineId != result.Swap.ExpectedOutgoingEngineId ||
+                 noCartSwap && intent.Swap.ExpectedOutgoingEngineId != result.Swap.OutgoingEngineId))
                 throw new InvalidDataException("Checkout receipt disagrees with the confirmed quote or durable versions.");
+            if (result.Swap?.OutgoingEngineId != null && result.Swap.OutgoingEngineId != intent.Swap.ExpectedOutgoingEngineId &&
+                !Enumerable.Range(0, intent.Rows.Count).Select(intent.Rows.GetRow).Any(row =>
+                    row.Action == CartAction.Move && row.AssetId == result.Swap.OutgoingEngineId &&
+                    row.Destination == InventoryKind.Car && row.DestinationId == intent.Swap.TargetCarId))
+                throw new InvalidDataException("Prepared engine swap retained an engine outside the accepted cart.");
             for (int i = 0; i < intent.Rows.Count; i++)
             {
                 var line = intent.Rows.GetRow(i);

@@ -36,7 +36,8 @@ namespace DragLab.Infrastructure
             var newIds = changes.Identities.Select(id => payment.ResolveIdentity(CartApplyIdentityRef.Virtual(id.TokenOrdinal)));
             var owners = changes.Cars.Cast<CartApplyRecordSnapshot>().Concat(changes.Engines).Concat(changes.Owners)
                 .Select(row => payment.ResolveIdentity(row.Identity));
-            return new CheckoutBaselineRequest(carId, assets.Concat(newIds), owners,
+            var swapParts = payment.Swap?.AffectedPartIds ?? Array.Empty<string>();
+            return new CheckoutBaselineRequest(carId, assets.Concat(newIds).Concat(swapParts), owners,
                 payment.Supply.Where(row => row.StockSourceOrdinal >= 0).Select(row => row.StockSourceOrdinal));
         }
 

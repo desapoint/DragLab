@@ -57,6 +57,8 @@ namespace DragLab.Infrastructure
         internal readonly int ReceiptCount;
         internal readonly string OldestReceiptId;
         internal readonly long LatestReceiptOrder;
+        internal readonly bool HasPayment;
+        internal readonly CheckoutEngineSwap Swap;
         internal IReadOnlyList<CheckoutRowDelta> Rows { get; }
         internal IReadOnlyList<CheckoutStockAllocation> StockAllocations { get; }
 
@@ -74,16 +76,20 @@ namespace DragLab.Infrastructure
                 throw new ArgumentException("Checkout intent identity does not match the expected save binding.", nameof(intent));
 
             SqliteEconomyState economy = SqliteEconomyState.FromStateRecord(expectedEconomy);
+            CheckoutReceiptIntentBody accepted = CheckoutReceiptIntentCodec.Decode(TypedCheckoutReceiptRecords.Body(intent.IntentRecord));
+            HasPayment = accepted.Rows.Count != 0;
+            Swap = accepted.Swap;
             if (economy.Revision != intent.Versions.ExpectedLedgerRevision ||
                 economy.Revision != result.LedgerBefore || economy.Cash != result.CashBefore ||
-                intent.AcceptedTick < economy.LastEconomyUtcTicks || result.CommitBefore != intent.Versions.ExpectedStorageCommit)
+                result.CommitBefore != intent.Versions.ExpectedStorageCommit ||
+                HasPayment && intent.AcceptedTick < economy.LastEconomyUtcTicks ||
+                !HasPayment && (Swap == null || result.CashAfter != economy.Cash))
                 throw new ArgumentException("Expected economy row disagrees with checkout intent or result versions.", nameof(expectedEconomy));
             if (receiptCount < 0 || receiptCount > 256 || latestReceiptOrder < -1 ||
                 (receiptCount == 0 && (oldestReceiptId != null || latestReceiptOrder != -1)) ||
                 (receiptCount > 0 && (string.IsNullOrWhiteSpace(oldestReceiptId) || latestReceiptOrder < 0)))
                 throw new ArgumentException("Checkout receipt window observations are inconsistent.", nameof(receiptCount));
 
-            CheckoutReceiptIntentBody accepted = CheckoutReceiptIntentCodec.Decode(TypedCheckoutReceiptRecords.Body(intent.IntentRecord));
             TypedCheckoutReceiptStorage.ValidateCanonicalPair(accepted, result, intent.Versions, intent.AcceptedTick, result.ReceiptId);
 
             if (rows == null) throw new ArgumentNullException(nameof(rows));
@@ -93,12 +99,15 @@ namespace DragLab.Infrastructure
             {
                 if (delta == null) throw new ArgumentException("Checkout row deltas cannot contain null.", nameof(rows));
                 TypedStateRecord key = delta.Key;
+                if (!HasPayment && !IsSwapStateTable(key.TableName))
+                    throw new InvalidDataException("A standalone engine swap can only change bindings, placement, tuning and fluids.");
                 if (!keys.Add((key.TableName, key.RecordKey))) throw new ArgumentException("Checkout row deltas contain duplicate table and record keys.", nameof(rows));
                 if (delta.Before != null) Schema4CheckoutTables.ValidateScopedRow(delta.Before);
                 if (delta.After != null) Schema4CheckoutTables.ValidateScopedRow(delta.After);
                 owned.Add(delta);
             }
             Rows = owned.AsReadOnly();
+            if (result.Swap != null) VerifySwapDeltas(result.Swap, Rows);
             var allocations = new List<CheckoutStockAllocation>();
             var allocationLines = new HashSet<int>();
             foreach (var allocation in stockAllocations ?? Array.Empty<CheckoutStockAllocation>())
@@ -122,8 +131,49 @@ namespace DragLab.Infrastructure
             LatestReceiptOrder = latestReceiptOrder;
         }
 
+        static bool IsSwapStateTable(string table) => table == TypedOwnerPlacementRecords.BindingTable ||
+            table == TypedOwnerPlacementRecords.CarLinkTable || table == TypedOwnerPlacementRecords.EnginePlacementTable ||
+            table == TypedActiveTuneRecord.Table || table == TypedFluidStateRecord.Table ||
+            table == "installed_slots";
+
+        static void VerifySwapDeltas(CheckoutEngineSwap swap, IReadOnlyList<CheckoutRowDelta> rows)
+        {
+            CheckoutRowDelta Find(string table, string id)
+                => rows.SingleOrDefault(delta => delta.Key.TableName == table && delta.Key.RecordKey == id);
+            string Reference(TypedStateRecord row, string column)
+            {
+                var field = row.Fields().Single(value => value.Name == column);
+                return string.IsNullOrEmpty(field.TextValue) ? null : field.TextValue;
+            }
+
+            const string carLink = TypedOwnerPlacementRecords.CarLinkTable;
+            const string enginePlacement = TypedOwnerPlacementRecords.EnginePlacementTable;
+            var target = Find(carLink, swap.TargetCarId);
+            var donor = Find(enginePlacement, swap.EngineId);
+            if (target?.Before == null || target.After == null ||
+                Reference(target.Before, "engine_assembly_id") != swap.ExpectedOutgoingEngineId ||
+                Reference(target.After, "engine_assembly_id") != swap.EngineId ||
+                donor?.Before == null || donor.After == null || Reference(donor.Before, "parent_vehicle_id") != null ||
+                Reference(donor.After, "parent_vehicle_id") != swap.TargetCarId)
+                throw new InvalidDataException("Prepared engine swap rows do not match the reviewed chassis and donor.");
+
+            if (swap.ExpectedOutgoingEngineId == null) return;
+            var prior = Find(enginePlacement, swap.ExpectedOutgoingEngineId);
+            if (prior?.Before == null || prior.After == null ||
+                Reference(prior.Before, "parent_vehicle_id") != swap.TargetCarId ||
+                Reference(prior.After, "parent_vehicle_id") == swap.TargetCarId)
+                throw new InvalidDataException("Prepared engine swap rows do not move the reviewed outgoing engine.");
+        }
+
+        internal TypedStateRecord CaptureEconomyAfter()
+        {
+            long tick = HasPayment ? Intent.AcceptedTick : SqliteEconomyState.FromStateRecord(ExpectedEconomy).LastEconomyUtcTicks;
+            return new SqliteEconomyState(Result.CashAfter, Result.LedgerAfter, tick).AsStateRecord();
+        }
+
         internal SqliteEconomyReceipt CreateEconomyReceipt(CheckoutReceiptIntentBody accepted)
         {
+            if (!HasPayment) throw new InvalidOperationException("A no-cart prepared-engine swap has no economy receipt.");
             var moved = Enumerable.Range(0, accepted.Rows.Count).Select(accepted.Rows.GetRow)
                 .Where(row => row.Action == CartAction.Move).Select(row => row.AssetId);
             return new SqliteEconomyReceipt(Result.ReceiptId, checked(LatestReceiptOrder + 1), "Parts cart",

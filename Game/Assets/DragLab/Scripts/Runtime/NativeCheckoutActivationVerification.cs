@@ -204,10 +204,11 @@ namespace DragLab.Runtime
             try
             {
                 SqliteStateStore.FailureInjection=stage=>{
-                    if(stage=="before-commit"&&System.Threading.Interlocked.Increment(ref injectedFailures)==1)
+                    if(stage=="checkout:before-commit"&&System.Threading.Interlocked.Increment(ref injectedFailures)==1)
                         throw new IOException("S07 combined engine-swap pre-commit failure.");
                 };
                 yield return Click(input,"dialogConfirm");
+                yield return WaitCheckout(()=>game.NativeCheckoutState==NativeCartCheckoutState.Failed,30,"combined swap rollback");
             }
             finally
             {
@@ -230,6 +231,7 @@ namespace DragLab.Runtime
             Check(shell.Root.Q<Button>("dialogConfirm")?.enabledInHierarchy==true&&game.NativeCartTotal()==cartTotal,
                 "Fresh engine-swap preview retains the unchanged reserved cart total.");
             yield return Click(input,"dialogConfirm");
+            yield return WaitCheckout(()=>game.NativeCheckoutState==NativeCartCheckoutState.Succeeded,30,"combined swap publication");
 
             var after=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog);
             var saved=after.LoadedProfile;
@@ -265,9 +267,9 @@ namespace DragLab.Runtime
             var culture=System.Globalization.CultureInfo.InvariantCulture;
             Check(latestReceipt.SequenceEqual(new[]{"Parts cart",receiverId,saved.revision.ToString(culture),
                     cashBeforeSwap.ToString(culture),saved.cash.ToString(culture)})&&
-                proofAfter.EconomyReceipts==proofBefore.EconomyReceipts+1&&proofAfter.TypedReceipts==proofBefore.TypedReceipts&&
+                proofAfter.EconomyReceipts==proofBefore.EconomyReceipts+1&&proofAfter.TypedReceipts==proofBefore.TypedReceipts+1&&
                 firstResultBytes.SequenceEqual(firstBytesAfter),
-                "The bridge adds one ordered economy receipt and preserves the original typed checkout body byte-for-byte.");
+                "The combined command records one typed swap and one ordered economy receipt and preserves the earlier checkout bytes.");
             Check(saved.inventory.cart==null&&game.Profile.inventory.cart==null&&MechanicsOwnership.Validate(saved,saved.catalog)==null,
                 "Reopened combined owner has released all cart holds and valid exclusive engine ownership.");
         }

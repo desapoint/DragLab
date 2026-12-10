@@ -50,6 +50,19 @@ namespace DragLab.Domain.Mechanics
             InstalledPartTransition.ProjectRanks(state,catalog,car);
         }
 
+        internal static string SwapStored(InstalledPartTransitionState state, string engineId, string carId,
+            ICartCatalogRead catalog)
+        {
+            var incoming = InstalledPartTransition.Stored(state, engineId);
+            var car = InstalledPartTransition.MutableCar(state, carId);
+            if (!Fits(incoming.VehicleDefinitionId, car.VehicleId))
+                throw new InvalidOperationException("Engine mounts are incompatible with this chassis.");
+
+            string retainedId = string.IsNullOrEmpty(car.EngineAssemblyId) ? null : Detach(state, carId, catalog);
+            Attach(state, engineId, carId, catalog);
+            return retainedId;
+        }
+
         internal static bool Fits(string engineVehicleDefinitionId,string carVehicleId)
             =>engineVehicleDefinitionId==carVehicleId;
     }

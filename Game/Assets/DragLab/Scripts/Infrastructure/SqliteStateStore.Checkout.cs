@@ -63,32 +63,37 @@ namespace DragLab.Infrastructure
 
                         VerifyCheckoutRows(db, command.Rows);
                         VerifyCheckoutCommerce(db, command);
-                        if (command.Intent.AcceptedTick < SqliteEconomyState.FromStateRecord(economy).LastEconomyUtcTicks)
+                        if (command.HasPayment && command.Intent.AcceptedTick < SqliteEconomyState.FromStateRecord(economy).LastEconomyUtcTicks)
                             throw new InvalidDataException("Checkout was accepted before the economy clock.");
                         VerifyCheckoutReceiptWindow(db, command);
                         byte[] aggregate = ReadCheckoutAggregate(db);
                         verifiedRollbackCommit = commit;
                         verifiedGeneration = generation;
                         var intent = CheckoutReceiptIntentCodec.Decode(TypedCheckoutReceiptRecords.Body(command.Intent.IntentRecord));
-                        long executionTick = executionClock?.Invoke() ?? RuntimeEntropy.UtcNow.Ticks;
-                        if (executionTick < command.Intent.AcceptedTick || executionTick >= intent.ExpiresTick)
+                        long executionTick = command.HasPayment
+                            ? executionClock?.Invoke() ?? RuntimeEntropy.UtcNow.Ticks
+                            : command.Intent.AcceptedTick;
+                        if (command.HasPayment && (executionTick < command.Intent.AcceptedTick || executionTick >= intent.ExpiresTick))
                             throw new InvalidDataException("Checkout quote is outside its accepted execution window.");
                         FailureInjection?.Invoke("checkout:after-verify");
 
                         Schema4CheckoutTables.ApplyScopedRows(db, command.Rows);
                         ApplyCheckoutIntegrity(db, command.Rows, aggregate);
                         VerifyCheckoutProjections(db, command.Rows);
+                        VerifyPreparedSwapRetainedEngine(db, command.Result.Swap);
                         VerifyCheckoutHoldState(db);
                         VerifyCheckoutAssets(db, command);
-                        var nextEconomy = new SqliteEconomyState(command.Result.CashAfter, command.Result.LedgerAfter,
-                            command.Intent.AcceptedTick).AsStateRecord();
+                        var nextEconomy = command.CaptureEconomyAfter();
                         UpsertTypedRecord(db, nextEconomy);
                         ReplaceCheckoutIntegrity(db, economy, nextEconomy, aggregate);
                         FailureInjection?.Invoke("checkout:after-state-rows");
 
-                        if (command.ReceiptCount == FluidReceiptLimit)
-                            EvictCheckoutEconomyReceipt(db, command.OldestReceiptId, aggregate);
-                        InsertCheckoutEconomyReceipt(db, command.CreateEconomyReceipt(intent), aggregate);
+                        if (command.HasPayment)
+                        {
+                            if (command.ReceiptCount == FluidReceiptLimit)
+                                EvictCheckoutEconomyReceipt(db, command.OldestReceiptId, aggregate);
+                            InsertCheckoutEconomyReceipt(db, command.CreateEconomyReceipt(intent), aggregate);
+                        }
                         aggregate = TypedCheckoutReceiptStorage.InsertCanonical(db, command.Intent, command.Result, aggregate);
                         SetMeta(db, "records_digest", Hex(aggregate));
                         SetMeta(db, "commit_id", command.Result.CommitAfter.ToString(CultureInfo.InvariantCulture));
@@ -152,34 +157,54 @@ namespace DragLab.Infrastructure
                 !TypedCheckoutReceiptRecords.Body(observed.Result).SequenceEqual(CheckoutReceiptResultCodec.Encode(command.Result)))
                 throw new InvalidDataException("The recovery save does not contain the exact checkout receipt.");
 
-            var expected = command.CreateEconomyReceipt(CheckoutReceiptIntentCodec.Decode(
-                TypedCheckoutReceiptRecords.Body(command.Intent.IntentRecord)));
             var receipts = state.TypedData.Receipts;
-            var saved = receipts.SingleOrDefault(value => value.Id == expected.Id);
-            if (saved == null)
+            if (command.HasPayment)
             {
-                if (state.Commit == command.Result.CommitAfter || receipts.Length != FluidReceiptLimit ||
-                    receipts[0].ReceiptOrder <= expected.ReceiptOrder)
-                    throw new InvalidDataException("The recovery save is missing checkout economy evidence.");
+                var expected = command.CreateEconomyReceipt(CheckoutReceiptIntentCodec.Decode(
+                    TypedCheckoutReceiptRecords.Body(command.Intent.IntentRecord)));
+                var saved = receipts.SingleOrDefault(value => value.Id == expected.Id);
+                if (saved == null)
+                {
+                    if (state.Commit == command.Result.CommitAfter || receipts.Length != FluidReceiptLimit ||
+                        receipts[0].ReceiptOrder <= expected.ReceiptOrder)
+                        throw new InvalidDataException("The recovery save is missing checkout economy evidence.");
+                }
+                else
+                {
+                    var expectedItems = expected.ItemStateRecords().ToArray();
+                    var actualItems = saved.ItemStateRecords().ToArray();
+                    if (!CheckoutRowsEqual(expected.AsStateRecord(), saved.AsStateRecord()) || expectedItems.Length != actualItems.Length)
+                        throw new InvalidDataException("The recovery save has different checkout economy evidence.");
+                    for (int i = 0; i < expectedItems.Length; i++)
+                        if (!CheckoutRowsEqual(expectedItems[i], actualItems[i]))
+                            throw new InvalidDataException("The recovery save has different checkout receipt items.");
+                }
             }
-            else
+            else if (receipts.Any(value => value.Id == command.Result.ReceiptId))
             {
-                var expectedItems = expected.ItemStateRecords().ToArray();
-                var actualItems = saved.ItemStateRecords().ToArray();
-                if (!CheckoutRowsEqual(expected.AsStateRecord(), saved.AsStateRecord()) || expectedItems.Length != actualItems.Length)
-                    throw new InvalidDataException("The recovery save has different checkout economy evidence.");
-                for (int i = 0; i < expectedItems.Length; i++)
-                    if (!CheckoutRowsEqual(expectedItems[i], actualItems[i]))
-                        throw new InvalidDataException("The recovery save has different checkout receipt items.");
+                throw new InvalidDataException("The no-cart swap unexpectedly changed paid receipt history.");
+            }
+            else if (state.Commit == command.Result.CommitAfter)
+            {
+                VerifyCheckoutReceiptWindow(db, command);
             }
 
             if (state.Commit != command.Result.CommitAfter) return;
-            var expectedEconomy = new SqliteEconomyState(command.Result.CashAfter, command.Result.LedgerAfter,
-                command.Intent.AcceptedTick).AsStateRecord();
+            VerifyPreparedSwapRetainedEngine(db, command.Result.Swap);
+            var expectedEconomy = command.CaptureEconomyAfter();
             VerifyCheckoutRow(db, expectedEconomy, ReadCheckoutEconomy(db), true);
             foreach (var delta in command.Rows)
                 VerifyCheckoutRow(db, delta.Key, Schema4CheckoutTables.ReadScopedRow(db, delta.Key),
                     Schema4CheckoutTables.TracksIntegrity(delta.Key.TableName), delta.After);
+        }
+
+        static void VerifyPreparedSwapRetainedEngine(SqliteNative db, CheckoutEngineSwap swap)
+        {
+            if (swap?.OutgoingEngineId == null) return;
+            var row = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.EnginePlacementTable, swap.OutgoingEngineId);
+            if (row == null || !string.IsNullOrEmpty(row.Fields().Single(field => field.Name == "parent_vehicle_id").TextValue))
+                throw new InvalidDataException("Prepared engine swap did not retain the outgoing engine in storage.");
+            VerifyCheckoutRow(db, row, row, true);
         }
 
         static TypedStateRecord ReadVerifiedCheckoutAbsence(SqliteNative db, TypedCheckoutWriteCommand command, long commit)

@@ -22,6 +22,7 @@ namespace DragLab.Runtime
         readonly CheckoutValuationPolicySnapshot policyValues;
         readonly MarketCatalogLayout.ReadyContentToken readyCatalog;
         readonly PartDefinition[] coldCatalog;
+        readonly PreparedEngineSwap preparedSwap;
         internal readonly CheckoutReceiptIntentBody Terms;
         internal readonly TypedSaveSlotBinding Binding;
         internal readonly SqliteStateOwnerReceipt OwnerReceipt;
@@ -31,7 +32,8 @@ namespace DragLab.Runtime
         TypedCheckoutQuote(CheckoutReceiptIntentBody terms, TypedSaveSlotBinding binding,
             SqliteStateOwnerReceipt receipt, long ownerEpoch, CartQueryInput input, CartQueryTotalResult quoted,
             PrototypeGame.CartPreviewSources sources, CheckoutValuationPolicySnapshot policyValues,
-            MarketCatalogLayout.ReadyContentToken readyCatalog, PartDefinition[] coldCatalog)
+            MarketCatalogLayout.ReadyContentToken readyCatalog, PartDefinition[] coldCatalog,
+            PreparedEngineSwap preparedSwap)
         {
             Terms = terms;
             Binding = binding;
@@ -43,11 +45,12 @@ namespace DragLab.Runtime
             this.policyValues = policyValues;
             this.readyCatalog = readyCatalog;
             this.coldCatalog = coldCatalog;
+            this.preparedSwap = preparedSwap;
             DeliveryFee = quoted.PurchaseRows?.Sum(row => row.Fee) ?? 0;
         }
 
         internal static TypedCheckoutQuote Issue(PlayerProfile owner, IReadOnlyList<PartCartLine> draft,
-            long nowTicks, int quoteSeconds, ValuationPolicy policy)
+            long nowTicks, int quoteSeconds, ValuationPolicy policy, PreparedEngineSwap preparedSwap = null)
         {
             if (!ProfileStore.TryGetCommandOwner(owner, out var binding, out var receipt))
                 throw new InvalidOperationException("The selected profile has no current typed owner proof.");
@@ -56,10 +59,23 @@ namespace DragLab.Runtime
                 owner.runCheckpoints.Any(run => run == null || !run.settled) || quoteSeconds < 1 ||
                 quoteSeconds > (DateTime.MaxValue.Ticks - nowTicks) / TimeSpan.TicksPerSecond)
                 throw new InvalidOperationException("Close the run and use a valid saved clock before checkout.");
-            if (draft == null || draft.Count < 1 || draft.Count > 100)
+            if (draft == null || draft.Count > 100 || (draft.Count == 0 && preparedSwap == null))
                 throw new InvalidOperationException("Cart needs 1–100 distinct offers.");
+            preparedSwap?.VerifyOwner(owner);
             var input = CartQueryInput.Capture(draft);
             var rows = input.ToOwnedLines();
+            var capturedRows = CartRowsSnapshot.Capture(rows);
+            long expiry = checked(nowTicks + quoteSeconds * TimeSpan.TicksPerSecond);
+            var swap = preparedSwap == null ? null : new CheckoutEngineSwap(preparedSwap.EngineId,
+                preparedSwap.TargetCarId, preparedSwap.ExpectedOutgoingId);
+            var quoteId = MechanicsOwnership.NewId("cart");
+            if (draft.Count == 0)
+            {
+                var swapTerms = new CheckoutReceiptIntentBody(car.instanceId, quoteId, nowTicks, expiry, 0, capturedRows, swap);
+                CheckoutReceiptIntentCodec.Validate(swapTerms);
+                return new TypedCheckoutQuote(swapTerms, binding, receipt, ProfileStore.OwnerEpoch, input,
+                    new CartQueryTotalResult(total: 0, effectiveNowTicks: nowTicks), null, null, null, null, preparedSwap);
+            }
             policy ??= ValuationPolicy.Defaults();
             var policyValues = CheckoutValuationPolicySnapshot.Capture(policy);
             using var aliases = new ScopedMarketReadSet.CheckoutAliasRead(owner);
@@ -75,12 +91,10 @@ namespace DragLab.Runtime
                 cold = catalog.parts.Select(MarketCatalogLayout.CopyAuthoredDefinition).ToArray();
             }
 
-            long expiry = checked(nowTicks + quoteSeconds * TimeSpan.TicksPerSecond);
-            var terms = new CheckoutReceiptIntentBody(car.instanceId, MechanicsOwnership.NewId("cart"), nowTicks, expiry,
-                quoted.Total, CartRowsSnapshot.Capture(rows));
+            var terms = new CheckoutReceiptIntentBody(car.instanceId, quoteId, nowTicks, expiry, quoted.Total, capturedRows, swap);
             CheckoutReceiptIntentCodec.Validate(terms);
             return new TypedCheckoutQuote(terms, binding, receipt, ProfileStore.OwnerEpoch, input, quoted,
-                sources, policyValues, ready, cold);
+                sources, policyValues, ready, cold, preparedSwap);
         }
 
         internal ScopedCartPayment Accept(PlayerProfile owner, IReadOnlyList<PartCartLine> currentDraft,
@@ -107,7 +121,8 @@ namespace DragLab.Runtime
                 !Binding.Equals(binding) || OwnerEpoch != ProfileStore.OwnerEpoch || !SameReceipt(OwnerReceipt, receipt))
                 throw new InvalidOperationException(Stale);
             var owner = lease.Profile;
-            if (!sources.Matches(owner) || !CatalogMatches(owner.catalog) ||
+            preparedSwap?.VerifyOwner(owner);
+            if ((sources != null && (!sources.Matches(owner) || !CatalogMatches(owner.catalog))) ||
                 owner.economyReceipts.Any(row => row == null || row.id == Terms.QuoteId))
                 throw new InvalidOperationException(Changed);
         }
@@ -116,7 +131,7 @@ namespace DragLab.Runtime
             IReadOnlyList<PartCartLine> currentDraft,
             long nowTicks, ValuationPolicy policy)
         {
-            using var aliases = new ScopedMarketReadSet.CheckoutAliasRead(owner);
+            using var aliases = Terms.Rows.Count > 0 ? new ScopedMarketReadSet.CheckoutAliasRead(owner) : null;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             using (var freshnessTiming = FramePacingProbe.MeasureCheckoutWork(0, FramePacingProbe.CheckoutPhase.AcceptFreshness))
             {
@@ -131,15 +146,19 @@ namespace DragLab.Runtime
 
             // The same-revision dependency check catches equal-price asset or shelf changes.
             // A fresh total also checks the complete ordered cart and sale authorization.
-            if (!sources.Matches(owner, aliases) || !CatalogMatches(owner.catalog))
+            if (sources != null && (!sources.Matches(owner, aliases) || !CatalogMatches(owner.catalog)))
                 throw new InvalidOperationException(Changed);
             policy ??= ValuationPolicy.Defaults();
-            if (!policyValues.Matches(policy))
+            if (sources != null && !policyValues.Matches(policy))
                 throw new InvalidOperationException("Pricing policy changed; review the cart again.");
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
                 freshnessTiming?.Complete();
             }
 #endif
+
+            if (Terms.Rows.Count == 0)
+                return ScopedCartPayment.Apply(owner, Terms.CarId, input, quoted, policy, Terms.IssuedTick, nowTicks,
+                    swap: preparedSwap);
 
             // Share the read-only lookups for this owner turn. Pricing and payment
             // keep independent ledgers and resolve product fallback separately.
@@ -159,7 +178,7 @@ namespace DragLab.Runtime
 #endif
 
             var payment = ScopedCartPayment.Apply(owner, Terms.CarId, input, current, policy, Terms.IssuedTick, nowTicks,
-                scope.GetCatalog(), checkoutAliases: aliases);
+                scope.GetCatalog(), checkoutAliases: aliases, swap: preparedSwap);
             if (!MatchesPaymentSupply(payment, current.PurchaseRows)) throw new InvalidOperationException(Changed);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             paymentTiming?.Complete();
