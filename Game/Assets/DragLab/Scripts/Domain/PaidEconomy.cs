@@ -70,7 +70,7 @@ namespace DragLab.Domain.Mechanics
             var w = p.recoveryWork; if (w != null && (string.IsNullOrEmpty(w.id) || w.startedUtcTicks <= 0 || w.readyUtcTicks <= w.startedUtcTicks || w.readyUtcTicks > DateTime.MaxValue.Ticks || w.reward < 1 || seen.Contains(w.id))) return "Invalid recovery work.";
             return null;
         }
-        static void Guard(PlayerProfile p, long now, string id)
+        internal static void Guard(PlayerProfile p, long now, string id)
         {
             if (now <= 0 || now > DateTime.MaxValue.Ticks - TimeSpan.TicksPerDay || now < p.lastEconomyUtcTicks) throw new InvalidOperationException("Clock moved backwards or outside supported range. Wait for the saved clock before paying/claiming.");
             if (p.runCheckpoints.Any(r => !r.settled)) throw new InvalidOperationException("Close the active run before changing assets or resources.");

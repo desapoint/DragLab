@@ -83,9 +83,9 @@ namespace DragLab.Domain.Mechanics
         public ReadOnlyCollection<string> Warnings { get; } public ReadOnlyCollection<ValuationLine> Lines { get; }
         internal string Fingerprint { get; }
         internal string ProfileJson { get; }
-        internal ValuationQuote(ValuationKind kind, string asset, string buyer, ValuationPolicy p, PlayerProfile profile, long now, string fingerprint, List<string> included, string[] kept, List<string> warnings, List<ValuationLine> lines, double loose, double core, double total, bool complete, bool faulty, bool reserved,string profileJson)
+        internal ValuationQuote(ValuationKind kind, string asset, string buyer, ValuationPolicy p, PlayerProfile profile, long now, string fingerprint, List<string> included, string[] kept, List<string> warnings, List<ValuationLine> lines, double loose, double core, double total, bool complete, bool faulty, bool reserved,string profileJson,string id=null)
         {
-            Id = DragLab.Domain.RuntimeEntropy.NewGuid().ToString("N"); PolicyId = p.id; PolicyVersion = p.version; Kind = kind; AssetId = asset; BuyerId = buyer; BuyerName = p.buyers.Find(b => b.id == buyer).name;
+            Id = string.IsNullOrEmpty(id) ? DragLab.Domain.RuntimeEntropy.NewGuid().ToString("N") : id; PolicyId = p.id; PolicyVersion = p.version; Kind = kind; AssetId = asset; BuyerId = buyer; BuyerName = p.buyers.Find(b => b.id == buyer).name;
             Revision = profile.revision; IssuedUtcTicks = now; ExpiresUtcTicks = checked(now + TimeSpan.FromSeconds(p.quoteSeconds).Ticks); Fingerprint = fingerprint;ProfileJson=profileJson;
             IncludedIds = included.AsReadOnly(); RetainedIds = Array.AsReadOnly((string[])kept.Clone()); Warnings = warnings.AsReadOnly(); Lines = lines.AsReadOnly();
             LoosePartTotal = loose; ChassisCore = core; Total = checked((int)Math.Round(total, MidpointRounding.AwayFromZero)); Complete = complete; Faulty = faulty; Reserved = reserved;
@@ -158,6 +158,20 @@ namespace DragLab.Domain.Mechanics
         }
         public static ValuationQuote Capture(PlayerProfile profile, MechanicalCatalog catalog, ValuationPolicy policy, ValuationKind kind, string assetId, string buyerId, long nowUtcTicks, IEnumerable<string> retain = null)
             =>Calculate(profile,catalog,policy,kind,assetId,buyerId,nowUtcTicks,retain,true,true);
+
+        // Scoped durable sale commands retain typed owner witnesses rather than a
+        // serialized copy of the entire profile. Keep the legacy quote path above
+        // unchanged for the comparison UI and historical oracle.
+        internal static ValuationQuote CaptureInventorySaleTerms(PlayerProfile owner,
+            MechanicalCatalog catalog, ICartCatalogRead reads, ValuationPolicy policy, ValuationKind kind,
+            string assetId, string buyerId, long nowUtcTicks, IEnumerable<string> retain,
+            string quoteId = null)
+        {
+            if (kind != ValuationKind.LoosePart && kind != ValuationKind.LooseElement && kind != ValuationKind.Engine)
+                throw new InvalidOperationException("Inventory sale terms support loose parts, loose elements and engines only.");
+            return Calculate(owner, catalog, policy, kind, assetId, buyerId, nowUtcTicks,
+                retain, false, false, quoteId, reads);
+        }
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         internal static int LoosePriceOracleForChecks(PlayerProfile profile,ValuationPolicy policy,string buyerId,string assetId,bool unit,long nowUtcTicks)
             =>Calculate(profile,profile.catalog,policy,unit?ValuationKind.LooseElement:ValuationKind.LoosePart,assetId,buyerId,nowUtcTicks,null,false,false).Total;
@@ -283,10 +297,11 @@ namespace DragLab.Domain.Mechanics
             }
             return lines==null?Scale(loose,buyer.parts):Change(lines,element.element.id,"Loose-element buyer",loose,buyer.parts,buyer.name);
         }
-        static ValuationQuote Calculate(PlayerProfile profile,MechanicalCatalog catalog,ValuationPolicy policy,ValuationKind kind,string assetId,string buyerId,long nowUtcTicks,IEnumerable<string> retain,bool snapshot,bool validate)
+        static ValuationQuote Calculate(PlayerProfile profile,MechanicalCatalog catalog,ValuationPolicy policy,ValuationKind kind,string assetId,string buyerId,long nowUtcTicks,IEnumerable<string> retain,bool snapshot,bool validate,string quoteId=null,ICartCatalogRead scopedReads=null)
         {
             if (profile == null || catalog == null || policy == null || !Enum.IsDefined(typeof(ValuationKind), kind) || nowUtcTicks <= 0 || nowUtcTicks > DateTime.MaxValue.Ticks - TimeSpan.FromDays(1).Ticks) throw new InvalidOperationException("Invalid valuation request.");
             if(validate){policy.Validate(); string invalid = MechanicsOwnership.ValidateForQuote(profile, catalog); if (invalid != null) throw new InvalidOperationException(invalid);}
+            Func<string, PartDefinition> findDefinition = scopedReads == null ? catalog.Find : scopedReads.FindDefinition;
             var buyer = policy.buyers.Find(b => b.id == buyerId); if (buyer == null) throw new InvalidOperationException("Unknown buyer.");
             string[] kept = (retain ?? Enumerable.Empty<string>()).OrderBy(id => id, StringComparer.Ordinal).ToArray();
             if (kept.Distinct().Count() != kept.Length) throw new InvalidOperationException("Duplicate retained asset.");
@@ -299,7 +314,8 @@ namespace DragLab.Domain.Mechanics
                 var element = profile.looseEngineElements.Find(e => e.element.id == assetId);
                 if (element == null || kept.Length > 0) throw new InvalidOperationException("Quote requires an owned loose engine element without retained descendants.");
                 ids.Add(assetId);
-                loose = LooseElementValue(element,catalog,policy,buyer,lines,out faulty);
+                loose = scopedReads == null ? LooseElementValue(element,catalog,policy,buyer,lines,out faulty) :
+                    LooseElementValue(element,scopedReads,policy,buyer,lines,out faulty);
             } else {
                 if (kind == ValuationKind.Engine) {
                     engine = profile.engines.Find(e => e.instanceId == assetId); if (engine == null) throw new InvalidOperationException("Unknown owned engine.");
@@ -320,13 +336,17 @@ namespace DragLab.Domain.Mechanics
             }
             if (kept.Any(id => !items.Any(i => i.instanceId == id))) throw new InvalidOperationException("Retained IDs must be actual parts inside the quoted asset.");
             foreach (var item in items.Where(i => !kept.Contains(i.instanceId)).OrderBy(i => i.instanceId, StringComparer.Ordinal)) {
-                var d = catalog.Find(item.definitionId); if (d.price < 0) throw new InvalidOperationException("Invalid catalogue price.");
-                loose += PartValue(item, d, policy, buyer, lines,catalog); ids.AddRange(item.ItemIds); faulty |= Fault(item.condition);
+                var d = findDefinition(item.definitionId); if (d.price < 0) throw new InvalidOperationException("Invalid catalogue price.");
+                // Loaded tire packs can populate a typed view when priced. Keep it on a detached pack.
+                var priced = scopedReads != null ? OrderedCartQueryProjection.QueryTirePart(item) : item;
+                loose += scopedReads == null ? PartValue(priced, d, policy, buyer, lines,catalog) :
+                    PartValue(priced, d, policy, buyer, lines,scopedReads);
+                ids.AddRange(item.ItemIds); faulty |= Fault(priced.condition);
             }
             if (spec != null) {
-                var defs = items.Where(i => !kept.Contains(i.instanceId)).ToDictionary(i => catalog.Find(i.definitionId).category, i => i.definitionId);
+                var defs = items.Where(i => !kept.Contains(i.instanceId)).ToDictionary(i => findDefinition(i.definitionId).category, i => i.definitionId);
                 foreach (var category in MechanicalCatalog.Slots(spec).Where(c => kind == ValuationKind.Engine ? MechanicalCatalog.EngineSlot(c) : kind == ValuationKind.Chassis ? !MechanicalCatalog.EngineSlot(c) : true))
-                    if (!defs.ContainsKey(category) && !PartSemantics.Optional(category, spec, defs, catalog)) { complete = false; warnings.Add("Missing required " + PartSemantics.Friendly(category.ToString()) + ": contributes " + DisplayUnits.Money(0) + "."); }
+                    if (!defs.ContainsKey(category) && !PartSemantics.Optional(category, spec, defs, findDefinition)) { complete = false; warnings.Add("Missing required " + PartSemantics.Friendly(category.ToString()) + ": contributes " + DisplayUnits.Money(0) + "."); }
                 if (kind == ValuationKind.Car && kept.Length == 0) { var resolution = MechanicsOwnership.Resolve(profile, car, catalog); if (!resolution.Drivable) { complete = false; warnings.AddRange(resolution.errors); } warnings.AddRange(resolution.warnings); }
             }
             double total = loose + core;
@@ -343,7 +363,7 @@ namespace DragLab.Domain.Mechanics
             if (profile.runCheckpoints.Any(r => !r.settled) && !reserved) { reserved = true; warnings.Add("Unsettled run: inspection only; quote cannot authorize disposal."); }
             if (!MechanicsSchema.Finite(total) || total < 0 || total > int.MaxValue) throw new InvalidOperationException("Quote total outside supported currency range.");
             string profileJson=snapshot?JsonUtility.ToJson(profile):null;
-            return new ValuationQuote(kind, assetId, buyerId, policy, profile, nowUtcTicks, snapshot?Fingerprint(profile,catalog,policy,profileJson):null, ids, kept, warnings, lines, loose, core, total, complete, faulty, reserved,profileJson);
+            return new ValuationQuote(kind, assetId, buyerId, policy, profile, nowUtcTicks, snapshot?Fingerprint(profile,catalog,policy,profileJson):null, ids, kept, warnings, lines, loose, core, total, complete, faulty, reserved,profileJson,quoteId);
         }
         public static string Validate(ValuationQuote quote, PlayerProfile profile, MechanicalCatalog catalog, ValuationPolicy policy, long nowUtcTicks)
         {
