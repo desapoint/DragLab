@@ -15,8 +15,8 @@ namespace DragLab.Runtime
         readonly List<Action> tuningInputUpdates=new List<Action>();
         readonly List<RacingSurface> tuningInputSurfaces=new List<RacingSurface>();
         readonly List<SwitchSurface> tuningInputSwitches=new List<SwitchSurface>();
-        string tuningInputsKey;
-        PlayerProfile tuningInputsProfile;
+        TuningViewContext? tuningInputsContext;
+        AwdMode? tuningInputsMode;
         VisualElement tuningWheelPreview;
         float tuningLastPreview;
         Tune T=>game.DraftValues;
@@ -55,12 +55,12 @@ namespace DragLab.Runtime
         }
         void TuneReadout(string tab,string id,string text)
         {var label=new Label(text){name="tuneReadout:"+id,enableRichText=false};label.AddToClassList("tuning-readout");tuningControls.Q<ScrollView>("tuningArea"+tab).Add(label);}
-        void RefreshTuningInputs(bool available)
+        void RefreshTuningInputs(bool available, TuningViewContext context)
         {
-            var profile=game.Profile;var car=profile.SelectedCar;string mode=available&&T.awdConfigured&&T.awd!=null?T.awd.mode.ToString():"Factory";
-            string key=profile.revision+"/"+car?.instanceId+"/"+car?.engineAssemblyId+"/"+mode+"/"+JsonUtility.ToJson(SharedUnitSettings.Current);
-            if(tuningInputsProfile!=profile||tuningInputsKey!=key){
-                tuningInputsProfile=profile;tuningInputsKey=key;ClearTuningInputs();
+            var profile=game.Profile;var car=profile.SelectedCar;
+            AwdMode? mode=available&&T.awdConfigured?T.awd?.mode:null;
+            if(tuningInputsContext?.Matches(context)!=true||tuningInputsMode!=mode){
+                tuningInputsContext=context;tuningInputsMode=mode;ClearTuningInputs();
                 if(available)BuildTuningInputs(profile.catalog.Resolve(car.vehicleId,MechanicsOwnership.Definitions(profile,car),T),profile.catalog.Spec(car.vehicleId));
                 ExcludeTabTraversal();
             }

@@ -14,9 +14,13 @@ namespace DragLab.Runtime
         internal float WheelTuneWidth(Tune tune)=>(float)(WheelTuneAxle==0?(tune.AxleWidth(true)+tune.AxleWidth(false))*.5:tune.AxleWidth(WheelTuneAxle==1));
         internal float WheelTunePressure(Tune tune)=>(float)(WheelTuneAxle==0?(tune.AxlePressure(true)+tune.AxlePressure(false))*.5:tune.AxlePressure(WheelTuneAxle==1));
         TuneDraft draft;
-        string tuningResolutionKey; BuildResolution tuningResolution;
+        long tuningResolutionRevision;
+        string tuningResolutionCarId;
+        Tune tuningResolutionInputs;
+        BuildResolution tuningResolution;
         internal readonly Dictionary<string, Rect> tuneRects = new Dictionary<string, Rect>();
-        internal bool DraftDirty { get { return draft != null && (JsonUtility.ToJson(draft.values) != JsonUtility.ToJson(draft.saved) || draft.paint != draft.savedPaint); } }
+        internal bool DraftDirty => draft != null && (draft.paint != draft.savedPaint ||
+            !ReservedBuildValues.SameTuneValues(draft.values, draft.saved));
         internal Tune DraftValues { get { return draft == null ? null : draft.values; } }
         internal void ScrollTuningTo(string key) { if (tuneRects.TryGetValue(key, out var rect)) scroll.y = Mathf.Max(0, scroll.y + (rect.center.y - 350) / RaceInputAdapter.Scale(Screen.width, Screen.height)); }
         internal void BeginTuneDraft() { tuneRects.Clear(); draft = new TuneDraft(Build, profile.revision); notice = "Tuning preview: Apply changes to use them in races. Leaving discards edits."; }
@@ -50,8 +54,15 @@ namespace DragLab.Runtime
         {
             if(PartButton("tuning-setups", "Saved configurations / applied tune library")) pendingAction = OpenSetups;
             EnsureTuneDraft();
-            var tune = draft.values; var defaults = Selected.CreateStockTune(); defaults.ClampTo(Selected.spec); string resolvedKey=profile.revision+"/"+Build.instanceId+"/"+JsonUtility.ToJson(tune);
-            if(tuningResolutionKey!=resolvedKey){tuningResolutionKey=resolvedKey;tuningResolution=profile.catalog.Resolve(Build.vehicleId,MechanicsOwnership.Definitions(profile,Build),tune);}
+            var tune = draft.values; var defaults = Selected.CreateStockTune(); defaults.ClampTo(Selected.spec);
+            if (tuningResolution == null || tuningResolutionRevision != profile.revision ||
+                tuningResolutionCarId != Build.instanceId || !ReservedBuildValues.SameTuneValues(tuningResolutionInputs, tune))
+            {
+                tuningResolution = profile.catalog.Resolve(Build.vehicleId, MechanicsOwnership.Definitions(profile, Build), tune);
+                tuningResolutionRevision = profile.revision;
+                tuningResolutionCarId = Build.instanceId;
+                tuningResolutionInputs = tune.Copy();
+            }
             var resolved=tuningResolution;
             GUILayout.Label("TUNING / " + (DraftDirty ? "UNAPPLIED DRAFT" : "saved values"), stat);
             GUILayout.BeginHorizontal();

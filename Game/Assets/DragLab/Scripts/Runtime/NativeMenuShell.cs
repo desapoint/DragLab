@@ -216,7 +216,7 @@ namespace DragLab.Runtime
                 tuningCategory=0;setupLibraryOpen=false;setupSelectedId=null;setupQuery.Search="";setupQuery.Scope="All";setupLibraryKey=null;setupCollapsed.Clear();setupDifferencesOnly=false;
                 setupSearch.SetValueWithoutNotify("");setupSearch.Q(className:"owned-search-hint").RemoveFromClassList("hidden");
                 setupPage.Query<Button>(className:"choice-button").ForEach(b=>b.EnableInClassList("selected",b.name=="setupLibraryScope:All"));
-                tuningCollapsed.Clear();tuningDifferencesOnly=false;tuningKey=tuningInputsKey=null;game.WheelTuneAxle=0;tuningError.text="";ShowTuningCategory();
+                tuningCollapsed.Clear();tuningDifferencesOnly=false;tuningViewContext=tuningInputsContext=null;tuningPreviewInputs=null;game.WheelTuneAxle=0;tuningError.text="";ShowTuningCategory();
                 tuningPage.Query<ScrollView>().ForEach(s=>s.scrollOffset=Vector2.zero);setupListScroll.scrollOffset=setupPreviewScroll.scrollOffset=Vector2.zero;
             }
             else if(route=="Race setup"){

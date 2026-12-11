@@ -16,13 +16,25 @@ namespace DragLab.Runtime
         Button tuningApply,tuningRevert,tuningSaveSetup;
         Button[] tuningTabs;
         int tuningCategory;
-        string tuningKey;
-        PlayerProfile tuningProfile;
+        TuningViewContext? tuningViewContext;
+        Tune tuningPreviewInputs;
         NativeStatsPanel tuningStats;
         readonly Dictionary<string,bool> tuningCollapsed=new Dictionary<string,bool>();
         readonly List<RacingSurface> tuningPreviewSurfaces=new List<RacingSurface>();
         bool tuningDifferencesOnly;
         internal int TuningPreviewCaptureCount {get;private set;}
+
+        readonly struct TuningViewContext
+        {
+            readonly (PlayerProfile Owner, long Revision, string CarId, string EngineId,
+                int UnitsVersion, SpeedUnit Speed, PressureUnit Pressure, TorqueUnit Torque) values;
+
+            internal TuningViewContext(PlayerProfile owner, OwnedCar car, UnitPreferences units)
+                => values = (owner, owner.revision, car?.instanceId, car?.engineAssemblyId,
+                    units.version, units.speed, units.pressure, units.torque);
+
+            internal bool Matches(TuningViewContext other) => values == other.values;
+        }
 
         void InitializeTuning()
         {
@@ -63,31 +75,34 @@ namespace DragLab.Runtime
         {
             RefreshSetupLibrary(route);tuningPage.EnableInClassList("hidden",route!="Tuning"||setupLibraryOpen);if(route!="Tuning"||setupLibraryOpen)return;
             var profile=game.Profile;var car=profile.SelectedCar;game.EnsureTuneDraft();
-            bool available=car!=null&&!string.IsNullOrEmpty(car.engineAssemblyId),dirty=available&&game.DraftDirty;
-            RefreshTuningInputs(available);
+            var units = SharedUnitSettings.Current;
+            var context = new TuningViewContext(profile, car, units);
+            var inputs = game.DraftValues;
+            bool available=car!=null&&!string.IsNullOrEmpty(car.engineAssemblyId);
+            bool draftDirty=game.DraftDirty,dirty=available&&draftDirty;
+            RefreshTuningInputs(available, context);
             tuningName.text=car==null?"No car":VehicleCollection.DisplayName(profile.catalog,car);
             foreach(var tab in tuningTabs)tab.SetEnabled(available);
             tuningControls.EnableInClassList("tuning-unavailable",!available);
             tuningApply.SetEnabled(dirty&&car.engineRebuild==null);tuningRevert.SetEnabled(dirty);
-            tuningSaveSetup.SetEnabled(car!=null&&!game.DraftDirty&&car.engineRebuild==null&&string.IsNullOrEmpty(car.garageJobId)&&!profile.runCheckpoints.Any(r=>!r.settled));
-            tuningSaveSetup.tooltip=game.DraftDirty?"Apply or revert tuning before saving a setup.":"Save the applied configuration as a named blueprint.";
+            tuningSaveSetup.SetEnabled(car!=null&&!draftDirty&&car.engineRebuild==null&&string.IsNullOrEmpty(car.garageJobId)&&!profile.runCheckpoints.Any(r=>!r.settled));
+            tuningSaveSetup.tooltip=draftDirty?"Apply or revert tuning before saving a setup.":"Save the applied configuration as a named blueprint.";
             tuningState.text=dirty?"Unapplied changes":"";tuningEmpty.text=car==null?"Select a car in Garage.":"Attach an engine to preview tuning.";tuningEmpty.EnableInClassList("hidden",available);
-            string key=profile.revision+"/"+car?.instanceId+"/"+car?.engineAssemblyId+"/"+JsonUtility.ToJson(game.DraftValues)+"/"+JsonUtility.ToJson(SharedUnitSettings.Current);
-            if(tuningProfile==profile&&tuningKey==key)return;
+            if(tuningViewContext?.Matches(context)==true&&ReservedBuildValues.SameTuneValues(tuningPreviewInputs,inputs))return;
             if(tuningRanges.Any(r=>r.Dragging)&&Time.unscaledTime-tuningLastPreview<.1f)return;
             tuningLastPreview=Time.unscaledTime;
-            tuningProfile=profile;tuningKey=key;ClearTuningPreview();
+            tuningViewContext=context;tuningPreviewInputs=inputs?.Copy();ClearTuningPreview();
             if(!available)return;
             try{
                 var current=InspectOwned(car)?.Stats;if(current==null)throw new InvalidOperationException("Inspection unavailable.");
                 var proposed=current;
-                if(dirty){var source=InspectionBuild.Capture(profile,car,game.DraftValues);proposed=NativePartBrowser.Inspect(source,partPreviewCache);TuningPreviewCaptureCount++;}
+                if(dirty){var source=InspectionBuild.Capture(profile,car,inputs);proposed=NativePartBrowser.Inspect(source,partPreviewCache);TuningPreviewCaptureCount++;}
                 RefreshTuningWheelPreview(proposed.source.build);
-                tuningPreviewContent.Add(new NativeDynoPanel(new[]{new NativeDynoSeries("Current","Current",current,NativeDynoStyle.Primary),new NativeDynoSeries("Proposed","Proposed",proposed,NativeDynoStyle.Alternative),new NativeDynoSeries("NoWear","No wear",OwnedHealthy(car),NativeDynoStyle.Reference)},SharedUnitSettings.Current.torque,"tuningDynoPlot"));
+                tuningPreviewContent.Add(new NativeDynoPanel(new[]{new NativeDynoSeries("Current","Current",current,NativeDynoStyle.Primary),new NativeDynoSeries("Proposed","Proposed",proposed,NativeDynoStyle.Alternative),new NativeDynoSeries("NoWear","No wear",OwnedHealthy(car),NativeDynoStyle.Reference)},units.torque,"tuningDynoPlot"));
                 var groups=new List<NativeStatGroup>{NativeStatCatalog.TuningSummary()};
                 foreach(var group in NativeStatCatalog.Groups(current,proposed))groups.Add(new NativeStatGroup(group.Id,group.Title,group.Definitions.ToArray()){InitiallyCollapsed=true,Children=group.Children});
                 void Info(NativeStatDefinition definition)=>OpenDialog(definition.Label,definition.InfoExplanation(tuningStats.Current,tuningStats.Proposed),new[]{new DialogAction("Close",CloseDialog)});
-                tuningStats=new NativeStatsPanel(current,SharedUnitSettings.Current,groups,tuningCollapsed,Info,DecorateTuningPreview,proposed,tuningDifferencesOnly){name="tuningStats"};
+                tuningStats=new NativeStatsPanel(current,units,groups,tuningCollapsed,Info,DecorateTuningPreview,proposed,tuningDifferencesOnly){name="tuningStats"};
                 tuningStats.Q("statsBody:TuneSummary").AddToClassList("tuning-summary");
                 tuningStats.DifferencesOnlyChanged=value=>tuningDifferencesOnly=value;tuningPreviewContent.Add(tuningStats);ExcludeTabTraversal();
             }catch(Exception error){var message=new Label(error.Message){name="tuningPreviewError",enableRichText=false};message.AddToClassList("car-critical");tuningPreviewContent.Add(message);tuningApply.SetEnabled(false);}
