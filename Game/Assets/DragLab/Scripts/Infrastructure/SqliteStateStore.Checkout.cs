@@ -338,14 +338,18 @@ namespace DragLab.Infrastructure
         }
 
         static bool VerifyCheckoutHoldState(SqliteNative db, IReadOnlyList<TypedStateRecord> holdRows = null)
+            => VerifyCheckoutHoldState(db, holdRows, out _);
+
+        static bool VerifyCheckoutHoldState(SqliteNative db, IReadOnlyList<TypedStateRecord> holdRows, out CartReservationState hold)
         {
+            hold = null;
             holdRows ??= ReadCartHoldRows(db);
             if (holdRows.Count == 0) return false;
             var epoch = Schema4CheckoutTables.ReadScopedGroup(db, "parts_commerce_epoch", ("singleton", 1L)).Single();
             VerifyCheckoutRow(db, epoch, epoch, true);
             var generation = checked((int)epoch.ReadInt64("market_generation"));
             var completedRuns = checked((int)epoch.ReadInt64("completed_runs"));
-            var hold = TypedCartHoldRecords.Restore(holdRows, generation, completedRuns);
+            hold = TypedCartHoldRecords.Restore(holdRows, generation, completedRuns);
             foreach (var row in holdRows) VerifyCheckoutRow(db, row, row, true);
             bool active = completedRuns <= hold.expiresRun;
             if (active && db.Scalar("SELECT 1 FROM parts_cart_supply h " +

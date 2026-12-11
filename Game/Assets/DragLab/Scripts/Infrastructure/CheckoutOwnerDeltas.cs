@@ -259,7 +259,7 @@ namespace DragLab.Infrastructure
                 coolantLeakLps = value.CoolantLeakLps, coolantVentLps = value.CoolantVentLps
             }).AsStateRecord();
 
-        static Tune RestoreTune(CartApplyTuneSnapshot v)
+        internal static Tune RestoreTune(CartApplyTuneSnapshot v)
         {
             var t = new Tune
             {

@@ -12,7 +12,6 @@ namespace DragLab.Infrastructure
     internal sealed class TypedInventorySaleReceipt
     {
         internal const string CommandKind = "InventorySale";
-        readonly string intentHex;
         static readonly HashSet<string> RowTables = new HashSet<string>(StringComparer.Ordinal)
         {
             "owners", "components", "installed_slots", "fluid_states", "part_hardware", "part_conditions",
@@ -32,7 +31,6 @@ namespace DragLab.Infrastructure
         internal readonly TypedStateRecord OperationReceipt;
         internal readonly SqliteStateOwnerReceipt NextOwner;
         internal readonly string RetiredEngineShellHash;
-        internal string IntentHex => intentHex;
 
         internal static TypedInventorySaleReceipt Prepare(InventorySaleTransition transition,
             CheckoutDurableBaseline baseline, string operationId)
@@ -130,7 +128,7 @@ namespace DragLab.Infrastructure
             using (var sha = SHA256.Create())
             {
                 byte[] digest = sha.ComputeHash(CanonicalIntent(identity));
-                intentHex = TypedStateEncoding.ToLowerHex(digest);
+                string intentHex = TypedStateEncoding.ToLowerHex(digest);
                 OperationReceipt = new TypedStateRecord(TypedCheckoutReceiptRecords.OperationTable,
                     TypedCheckoutReceiptRecords.Key(identity), new[]
                     {
@@ -162,9 +160,6 @@ namespace DragLab.Infrastructure
                 receipt.DisposedIds().SequenceEqual(EconomyReceipt.DisposedIds(), StringComparer.Ordinal) &&
                 receipt.RetainedIds().SequenceEqual(EconomyReceipt.RetainedIds(), StringComparer.Ordinal) &&
                 receipt.ReceiptOrder == EconomyReceipt.ReceiptOrder;
-
-        internal bool MatchesIntent(string candidateHex) =>
-            string.Equals(intentHex, candidateHex, StringComparison.Ordinal);
 
         byte[] CanonicalIntent(StateCommandIdentity identity)
         {

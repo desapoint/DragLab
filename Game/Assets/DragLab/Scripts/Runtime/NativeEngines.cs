@@ -136,6 +136,7 @@ namespace DragLab.Runtime
             var actions=engineActions;
             if(stored){EngineButton(actions,"enginePrepare","Prepare parts",()=>OpenEnginePartPicker(id));EngineButton(actions,"engineSwap","Swap / install",()=>OpenEngineSwap(id),true).SetEnabled(p.cars.Any(c=>AssemblyOperations.Fits(engine,c)));}
             else EngineButton(actions,"engineDetach","Detach",()=>ConfirmEngineAction("Detach engine",id,q=>AssemblyOperations.Detach(q,engine.parentVehicleId),"The car cannot run until an engine is installed. Parts, wear and fluids stay with this engine."));
+            if (game.UsesTypedNativeCheckout) EngineButton(actions,"engineDirectSale","Sell engine",()=>OpenInventorySale(ValuationKind.Engine,id,id));
             if(workshopTarget!=null)engineContent.Add(new Label("Preview in "+VehicleCollection.DisplayName(p.catalog,workshopTarget)){enableRichText=false});
             if(error!=null){var unavailable=new Label(error){enableRichText=false};unavailable.AddToClassList("car-critical");engineContent.Add(unavailable);}else{AddEngineTypedStats(engineContent,workshop?.Stats);AddEngineTypedDyno(engineContent,"engineWorkshop",workshop?.Current,workshop?.Proposed,workshop?.Healthy,"With engine");}
             if(workshop?.Proposed!=null){var warningRows=workshop.Proposed.Inspection.Warnings;if(warningRows.Length>0)EngineButton(actions,"engineWarnings","Warnings · "+warningRows.Length,()=>OpenDialog("Engine warnings",string.Join("\n\n",warningRows.Select(w=>w.Title+" · "+w.Explanation+"\n"+w.Suggestion)),new[]{new DialogAction("Close",CloseDialog)}));}
@@ -153,7 +154,7 @@ namespace DragLab.Runtime
         internal void UpdateEngineInventoryMoveDialog() => updateEngineInventoryMove?.Invoke();
 
         void WatchInventorySaveDialog(Label feedback, string buttonId, string idleCaption,
-            Action<bool> holdChoices = null, Action onSaved = null)
+            Action<bool> holdChoices = null, Action onSaved = null, VisualElement dialogOwner = null)
         {
             var primary = root.Q<Button>(buttonId);
             var cancel = root.Q<Button>("dialogCancel");
@@ -162,7 +163,7 @@ namespace DragLab.Runtime
             string renderedStatus = null;
             updateEngineInventoryMove = () =>
             {
-                if (!IsPartDialogOwner(feedback))
+                if (!IsPartDialogOwner(dialogOwner ?? feedback))
                 {
                     updateEngineInventoryMove = null;
                     return;

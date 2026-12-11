@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -155,17 +154,18 @@ namespace DragLab.Infrastructure
         static void VerifyInventorySaleHold(SqliteNative db, TypedInventorySaleReceipt command)
         {
             var rows = ReadCartHoldRows(db);
-            if (!VerifyCheckoutHoldState(db, rows)) return;
-            var affected = new HashSet<string>(command.Transition.DisposedIds, StringComparer.Ordinal);
-            affected.UnionWith(command.Transition.RetainedIds);
-            foreach (var row in rows)
+            if (!VerifyCheckoutHoldState(db, rows, out var hold)) return;
+            if (command.Transition.ConflictsWithCart(hold.carId, hold.lines, Definition))
+                throw new InvalidDataException("The sale affects an asset reserved in a cart. Remove its cart row first.");
+
+            string Definition(string id)
             {
-                if (row.TableName == TypedCartHoldRecords.LinesTable &&
-                    (affected.Contains(OptionalInventoryMoveText(row, "asset_id")) ||
-                    affected.Contains(OptionalInventoryMoveText(row, "destination_id"))) ||
-                    row.TableName == TypedCartHoldRecords.PositionsTable &&
-                    affected.Contains(OptionalInventoryMoveText(row, "position_id")))
-                    throw new InvalidDataException("The sale affects an asset reserved in a cart. Remove its cart row first.");
+                if (string.IsNullOrEmpty(id)) return null;
+                var row = Schema4CheckoutTables.ReadScopedTextKey(db, "part_hardware", id) ??
+                    Schema4CheckoutTables.ReadScopedTextKey(db, "loose_part_units", id);
+                if (row == null) return null;
+                VerifyCheckoutRow(db, row, row, true);
+                return row.ReadText("definition_id");
             }
         }
 

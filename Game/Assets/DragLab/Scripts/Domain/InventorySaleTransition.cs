@@ -7,6 +7,7 @@ namespace DragLab.Domain.Mechanics
     /// <summary>Detached changes for a confirmed sale of an inventory item or engine.</summary>
     internal sealed class InventorySaleTransition
     {
+        readonly HashSet<string> engineDefinitions;
         internal ValuationKind Kind { get; }
         internal string AssetId { get; }
         internal string ReceiptId { get; }
@@ -26,7 +27,7 @@ namespace DragLab.Domain.Mechanics
         internal EngineRebuildCarState MountedCarBefore { get; }
         internal OrderedCartApplyResult Changes { get; }
 
-        InventorySaleTransition(PlayerProfile owner, InventorySaleQuote quote, long acceptedTicks,
+        InventorySaleTransition(PlayerProfile owner, MechanicalCatalog catalog, InventorySaleQuote quote, long acceptedTicks,
             string mountedCarId, IReadOnlyList<string> retainedIds, OrderedCartApplyResult changes)
         {
             Kind = quote.Kind;
@@ -34,6 +35,9 @@ namespace DragLab.Domain.Mechanics
             ReceiptId = quote.Id;
             BuyerId = quote.BuyerId;
             MountedCarId = mountedCarId;
+            if (mountedCarId != null)
+                engineDefinitions = catalog.parts.Where(definition => MechanicalCatalog.EngineSlot(definition.category))
+                    .Select(definition => definition.id).ToHashSet(StringComparer.Ordinal);
             OwnerRevision = owner.revision;
             StorageCommit = owner.storageCommit;
             OwnerLastEconomyUtcTicks = quote.OwnerLastEconomyUtcTicks;
@@ -81,7 +85,28 @@ namespace DragLab.Domain.Mechanics
             }
 
             if (state.Cash != after) throw new InvalidOperationException("Sale proceeds differ from the accepted quote.");
-            return new InventorySaleTransition(owner, quote, acceptedTicks, mountedCarId, retainedIds, state.CaptureChanges());
+            return new InventorySaleTransition(owner, catalog, quote, acceptedTicks, mountedCarId, retainedIds, state.CaptureChanges());
+        }
+
+        internal bool ConflictsWithCart(string cartCarId, IEnumerable<PartCartLine> rows, Func<string, string> assetDefinition)
+        {
+            var affected = DisposedIds.Concat(RetainedIds).ToHashSet(StringComparer.Ordinal);
+            foreach (var line in rows)
+            {
+                if (affected.Contains(line.assetId) || affected.Contains(line.destinationId) ||
+                    line.positions != null && line.positions.Any(affected.Contains))
+                    return true;
+                if (engineDefinitions == null) continue;
+                if (line.action == CartAction.Move && line.destination == InventoryKind.Car &&
+                    line.destinationId == MountedCarId && engineDefinitions.Contains(assetDefinition(line.assetId)))
+                    return true;
+                if (cartCarId == MountedCarId && line.install &&
+                    (line.action == CartAction.NewSet || line.action == CartAction.NewUnits || line.action == CartAction.BuyUsed) &&
+                    engineDefinitions.Contains(line.action == CartAction.BuyUsed
+                        ? assetDefinition(line.assetId) ?? line.definitionId : line.definitionId))
+                    return true;
+            }
+            return false;
         }
 
         static IReadOnlyList<string> StageEngineSale(CartApplyWorkingSet state, ICartCatalogRead catalog,

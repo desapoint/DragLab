@@ -88,7 +88,7 @@ namespace DragLab.Runtime
         }
 
         static Case PrepareCase(string root, string name, MechanicalCatalog catalog, ValuationKind kind,
-            bool noCar = false, bool conflictingHold = false, bool unrelatedHold = false)
+            bool noCar = false, bool conflictingHold = false, bool unrelatedHold = false, bool? holdEngineInstall = null)
         {
             string save = Path.Combine(root, name + ".sqlite3");
             CartPreviewCharacterizationFixtures.CreateNormalized(out var owner, out string carId, 20261215u);
@@ -133,16 +133,17 @@ namespace DragLab.Runtime
             }
             if (conflictingHold)
                 CartReservations.Capture(owner, carId, new[] { new PartCartLine { action = CartAction.SellPart, assetId = asset, quantity = 1 } });
-            if (unrelatedHold)
+            if (unrelatedHold || holdEngineInstall.HasValue)
             {
                 var car = owner.SelectedCar;
                 var offer = owner.inventory.market.parts.SelectMany(stock => stock.definitions
                     .Select(id => (Stock: stock, Definition: catalog.Find(id))))
                     .First(entry => entry.Definition != null && entry.Stock.units > 0 &&
                         catalog.Fits(catalog.Spec(car.vehicleId), entry.Definition) &&
+                        (!holdEngineInstall.HasValue || MechanicalCatalog.EngineSlot(entry.Definition.category) == holdEngineInstall.Value) &&
                         PartsMarket.Count(owner, car, entry.Definition) == 1);
                 CartReservations.Capture(owner, carId, new[] { new PartCartLine
-                    { action = CartAction.NewSet, definitionId = offer.Definition.id, quantity = 1 } });
+                    { action = CartAction.NewSet, definitionId = offer.Definition.id, quantity = 1, install = holdEngineInstall.HasValue } });
             }
             SqliteStateStore.PrepareSelectedSchema5();
             SqliteStateStore.WriteSelectedSchema4(save, SqliteStateStore.CaptureSchema4Legacy(owner, Application.version,
@@ -175,6 +176,8 @@ namespace DragLab.Runtime
 
         static void VerifyCommitAndCopies(Case item, MechanicalCatalog catalog, Action<bool,string> check, string label)
         {
+            var prepared = new InventorySaleOwnerPublication(item.Owner, item.Transition);
+            check(prepared.MatchesLive(item.Owner), label + " can prepare a matching in-memory publication");
             var outcome = SqliteStateStore.CommitInventorySale(item.Command, () => item.Accepted);
             check(outcome.Status == TypedCheckoutCommitStatus.Committed && outcome.DurableCommit == item.Loaded.Commit + 1,
                 label + " commits exactly one durable owner revision / " + outcome.Error);
@@ -229,6 +232,43 @@ namespace DragLab.Runtime
             using (var db = new SqliteNative(item.Save, true))
                 check(db.Scalar("PRAGMA integrity_check") == "ok" && db.Query("PRAGMA foreign_key_check").Count == 0,
                     label + " primary passes SQLite structural and ownership checks");
+            VerifyPublishedOwner(item, prepared, SqliteStateStore.ReadSelectedAuthority(item.Save, catalog).LoadedProfile, check, label);
+        }
+
+        static void VerifyPublishedOwner(Case item, InventorySaleOwnerPublication prepared, PlayerProfile durable,
+            Action<bool, string> check, string label)
+        {
+            var owner = item.Owner;
+            var unrelated = owner.parts.FirstOrDefault(part => !item.Transition.DisposedIds.Contains(part.instanceId) &&
+                !item.Transition.RetainedIds.Contains(part.instanceId));
+            var liveParts = owner.parts;
+            var liveCars = owner.cars;
+            var priorRevision = owner.revision;
+            var priorCommit = owner.storageCommit;
+            if (item.Transition.PartsBefore.Count > 0)
+            {
+                string affectedId = item.Transition.PartsBefore[0].InstanceId.ExistingId;
+                var condition = owner.parts.Single(part => part.instanceId == affectedId).condition;
+                var original = condition.distanceM;
+                condition.distanceM += 20;
+                check(!prepared.MatchesLive(owner), label + " rejects same-revision condition drift before publication");
+                condition.distanceM = original;
+            }
+
+            prepared.Apply();
+            check(ReferenceEquals(liveParts, owner.parts) && ReferenceEquals(liveCars, owner.cars) &&
+                (unrelated == null || owner.parts.Contains(unrelated)) && owner.revision == priorRevision &&
+                owner.storageCommit == priorCommit, label + " publishes narrowly and leaves version clocks to the owner lease");
+            var receipt = owner.economyReceipts.Single(row => row.id == item.Transition.ReceiptId);
+            var savedReceipt = durable.economyReceipts.Single(row => row.id == receipt.id);
+            check(owner.cash == durable.cash && owner.lastEconomyUtcTicks == durable.lastEconomyUtcTicks &&
+                receipt.disposed.SequenceEqual(savedReceipt.disposed) && receipt.retained.SequenceEqual(savedReceipt.retained) &&
+                owner.parts.SelectMany(part => part.ItemIds).SequenceEqual(durable.parts.SelectMany(part => part.ItemIds)) &&
+                owner.looseEngineElements.Select(unit => unit.element.id).SequenceEqual(durable.looseEngineElements.Select(unit => unit.element.id)) &&
+                owner.inventory.dealer.Select(stock => stock.Id).SequenceEqual(durable.inventory.dealer.Select(stock => stock.Id)) &&
+                owner.engines.Select(engine => engine.instanceId).SequenceEqual(durable.engines.Select(engine => engine.instanceId)) &&
+                owner.cars.Select(car => car.engineAssemblyId ?? "").SequenceEqual(durable.cars.Select(car => car.engineAssemblyId ?? "")),
+                label + " publishes the same assets and payout as the authenticated save");
         }
 
         static void VerifyRollbackAndRecovery(string root, MechanicalCatalog catalog, Action<bool,string> check)
@@ -291,6 +331,30 @@ namespace DragLab.Runtime
                         .SequenceEqual(independent.Owner.inventory.market.parts.Select(row => row.units)),
                     "unrelated hold and stock quantities survive the sale in " + Path.GetFileName(path));
             }
+
+            var engineFit = PrepareCase(root, "held-engine-install", catalog, ValuationKind.Engine, holdEngineInstall: true);
+            var blocked = SqliteStateStore.CommitInventorySale(engineFit.Command, () => engineFit.Accepted);
+            check(blocked.Status == TypedCheckoutCommitStatus.Rejected && blocked.OwnerUnchanged &&
+                blocked.Error.Contains("reserved in a cart"),
+                "a saved install targeting the mounted engine blocks disposal without naming an owned part");
+            var pendingFit = engineFit.Owner.inventory.cart;
+            check(engineFit.Transition.ConflictsWithCart(pendingFit.carId, pendingFit.lines, _ => null) &&
+                !engineFit.Transition.ConflictsWithCart("another-car", pendingFit.lines, _ => null),
+                "a live install only conflicts when its destination car would lose the engine");
+
+            var engineProduct = pendingFit.lines.Single().definitionId;
+            var move = new PartCartLine { action = CartAction.Move, assetId = "loose-engine-part",
+                destination = InventoryKind.Car, destinationId = engineFit.Car };
+            check(engineFit.Transition.ConflictsWithCart("another-car", new[] { move }, _ => engineProduct),
+                "a planned move to the mounted engine blocks disposal even from another car's cart");
+
+            var chassisFit = PrepareCase(root, "held-chassis-install", catalog, ValuationKind.Engine, holdEngineInstall: false);
+            var allowed = SqliteStateStore.CommitInventorySale(chassisFit.Command, () => chassisFit.Accepted);
+            check(allowed.Status == TypedCheckoutCommitStatus.Committed, "a chassis-only installation does not block an engine sale / " + allowed.Error);
+            var reopened = SqliteStateStore.ReadSelectedAuthority(chassisFit.Save, catalog).LoadedProfile;
+            var chassisHold = chassisFit.Owner.inventory.cart;
+            check(CartReservations.Matches(reopened, chassisHold.carId, chassisHold.lines),
+                "the chassis installation remains reserved after engine sale");
         }
 
         static void VerifyDuplicateAndFence(string root, MechanicalCatalog catalog, Action<bool,string> check)

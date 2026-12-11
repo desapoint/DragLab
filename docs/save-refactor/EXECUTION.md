@@ -2406,7 +2406,7 @@ The Windows build `reports/save-refactor/S09D/scoped-windows-20261207-022631142`
 
 Independent `gpt-6.2-sol` high review approved the source, package, tests and both primary and backup pairs. The reviewer checked schema 5, foreign keys, SQLite integrity, matching record digests and independently recomputed receipt hashes. In the scoped fixture the paid swap debited $1,248 once and moved commit 6 to 7. The standalone swap advanced commit 8 to 9 and ledger revision 4 to 5, with zero cart lines, no payment receipt, a retained hold in the transaction and an unchanged paid clock. The inherited quit handler clears the artificial same-car hold from this fixture because its live draft was empty. The transaction checks verified the hold on both copies before quit. The terminal pair matches at commit 11. This closes the Windows technical gate. Android device and human interface acceptance remain separate. S09e sale is next.
 
-## S09e inventory and workshop sales in progress
+## S09e inventory and workshop sales
 
 Baseline `ee31b39`. The native Build cart already settles wholesale sales of loose packs and individual parts through scoped checkout. The direct valuation confirmation can also sell those items and quote and sell a stored or mounted engine. It still authorizes the direct sale through a serialized profile and executes it through the whole-profile transaction. The native Garage’s complete-car sale and chassis salvage are the vehicle sale planned in S10.
 
@@ -2426,4 +2426,20 @@ The final Unity Editor run `reports/save-refactor/S09E/inventory-sale-storage-20
 
 Independent high review approved the storage checkpoint and recomputed the typed and residual row hashes and aggregate digests across six primary and backup pairs. Both copies of each pair matched and passed SQLite integrity and foreign-key checks. The engine cases each disposed of 114 exact identities, retained five, and credited $2,754 once. An earlier test attempt called the update-only API for a new fixture. The final suite uses the production selected-save creation path.
 
-The writer is ready for native activation. The selected-owner worker handoff, in-game confirmation and packaged replay are still pending.
+The storage checkpoint left the selected-owner worker handoff, in-game confirmation and packaged replay to native activation.
+
+### S09e native direct inventory sales
+
+Baseline `0ce1a61`. Build exposes direct sales for loose packs, individual units, and mounted or stored engines. The confirmation shows the source, buyer, exact payout and resulting balance. The engine dialog lets the player retain parts in inventory with their fitted condition and physical members. The payout and save status stay above the confirmation buttons while retained components and quote notes scroll. Cart sales remain available through their existing checkout. Complete-car sales and chassis salvage remain in S10.
+
+The selected-owner lease sends the typed sale command to the SQLite worker. The main thread publishes the affected objects after durable acknowledgement and checks their exact before-images. The pending confirmation guards the selected owner and current cart. Uncertain outcomes reconcile the operation receipt and can explicitly recover the validated owner if an affected live row changed. The mounted-engine guard protects a planned engine install on that car even when the reservation does not name the engine. An unrelated chassis install and the rest of the cart keep their existing reservations.
+
+The final Editor run passed 79 assertions in `reports/save-refactor/S09E/inventory-sale-publication-20261211-064020-841`. Independent review recomputed the canonical row hashes and aggregate digests for 12 primary and backup pairs and verified the exact sale receipts, conditions, dispositions, and cart holds. An earlier packaged replay verified rollback and one payout with real input. The retained pistons matched their original ID, wear and fault in garage inventory, and the fixture was corrected to assert that default container.
+
+The final Windows build in `reports/save-refactor/S09E/inventory-sale-windows-20261211-065912-974` captured 2,328 authored project paths with identical hashes before and after the build. Manifest SHA-256 `7EE32D174A73B0F087C94E28EF3BF05BE4755B3B0D3117A995C3E0CBAB2E20B9`. Managed assembly SHA-256 `BF76FD46A7A3FB8FEDE68A65C26BF544D51DE4FDFB5B85966579832CD7C5D283`.
+
+The real-input replay in `reports/player-fixtures/s09e-native-sale-20261211-065912-974` passed 160 checks with zero runtime errors. It covers buyer selection, visible retention and payout, cancellation, rollback and retry, an unrelated active cart, mounted and stored engine ownership, and exact loose-asset identities. Following a lost acknowledgement and a same-revision edit to the live unit, Check save kept the old owner fenced and Recover save reopened the verified owner with one payout. The fixture records the four confirmation screenshots and matches the primary and backup after each sale.
+
+Independent `gpt-6.2-sol` high review approved the frozen source, package and sale replay. Both schema-5 save copies passed SQLite integrity and foreign-key checks. At commit 8 and ledger revision 6, the reviewer recomputed all 16,340 record hashes and the matching aggregate digest `b96184c06782cfe9c3b1b2f0e1695aa5619683f87cdec9b23730fb4e5c22aebd`. The four sales paid $706, $706, $52 and $20 once each. Both engine roots are retired, the retained members remain in garage inventory, the two loose assets entered dealer stock, and the original Aster Controls hold survived the final save.
+
+The same package passed 70 shared checkout and workshop checks in `reports/player-fixtures/s09e-checkout-workshop-20261211-065912-974` and 144 individual member installation and swap checks in `reports/player-fixtures/s09e-member-install-20261211-065912-974`, both with zero runtime errors. This completes the S09 Windows technical gate. The next ordered command is Tune Apply under S10. Android device tests, human interface acceptance and scaled performance measurements remain separate gates.

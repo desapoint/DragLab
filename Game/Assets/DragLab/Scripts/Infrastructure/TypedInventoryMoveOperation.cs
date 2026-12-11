@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using DragLab.Domain;
+using DragLab.Domain.Mechanics;
 using TypedOwnerLease = DragLab.Infrastructure.ProfileStore.TypedOwnerLease;
 
 namespace DragLab.Infrastructure
@@ -10,11 +11,14 @@ namespace DragLab.Infrastructure
         TypedInventoryMoveWrite command;
         TypedMemberInstallationWrite memberCommand;
         TypedEngineRebuildWrite rebuildCommand;
+        TypedInventorySaleReceipt saleCommand;
+        SqliteStateOwnerReceipt saleExpectedOwner;
+        Task<(TypedInventorySaleReceipt Command, TypedInventoryMoveOutcome Outcome)> pendingSale;
         Task<TypedInventoryMoveOutcome> pending;
         internal TypedOwnerLease Lease { get; private set; }
         internal TypedInventoryMoveOutcome Outcome { get; private set; }
-        internal bool IsRunning => pending != null;
-        public bool HasPending => command != null || memberCommand != null || rebuildCommand != null;
+        internal bool IsRunning => pending != null || pendingSale != null;
+        public bool HasPending => command != null || memberCommand != null || rebuildCommand != null || saleExpectedOwner != null;
         public bool HasCommittedOutcome => !IsRunning && Outcome?.Status == TypedInventoryMoveStatus.Committed;
 
         internal bool TryBegin(PlayerProfile profile,
@@ -115,8 +119,44 @@ namespace DragLab.Infrastructure
             return began;
         }
 
+        internal bool TryBeginInventorySale(PlayerProfile profile, InventorySaleTransition transition, out string error)
+        {
+            if (HasPending || transition == null)
+            {
+                error = "An inventory sale is already awaiting its save result or has no accepted quote.";
+                return false;
+            }
+            bool began = ProfileStore.TryBeginTypedOperation(profile, this,
+                (TypedOwnerLease lease, TypedSaveSlotBinding binding, out string reason) =>
+                {
+                    if (!ProfileStore.TryGetPreparingCommandOwner(profile, lease, out var exact, out var receipt) ||
+                        !binding.Matches(exact) || transition.OwnerRevision != receipt.LedgerRevision ||
+                        transition.StorageCommit != receipt.CommitId)
+                    {
+                        reason = "The selected save changed. Review the sale again.";
+                        return false;
+                    }
+                    reason = null;
+                    string operationId = Guid.NewGuid().ToString("N");
+                    pendingSale = Task.Run(() => PrepareAndCommitSale(binding, receipt, transition, operationId));
+                    saleExpectedOwner = receipt;
+                    return true;
+                }, out var acquired, out error);
+            Lease = acquired;
+            return began;
+        }
+
         internal void Poll()
         {
+            if (pendingSale != null)
+            {
+                if (!pendingSale.IsCompleted) return;
+                var completed = pendingSale;
+                pendingSale = null;
+                try { (saleCommand, Outcome) = completed.GetAwaiter().GetResult(); }
+                catch (Exception error) { Outcome = Unknown(error.Message, Outcome); }
+                return;
+            }
             if (pending == null || !pending.IsCompleted) return;
             var prior = Outcome;
             try { Outcome = pending.GetAwaiter().GetResult(); }
@@ -135,7 +175,10 @@ namespace DragLab.Infrastructure
             }
             var request = command;
             var prior = Outcome;
-            try { pending = rebuildCommand != null
+            var sale = saleCommand;
+            try { pending = sale != null
+                    ? Task.Run(() => ReconcileSale(sale))
+                    : rebuildCommand != null
                     ? Task.Run(() => SqliteStateStore.ReconcileEngineRebuild(rebuildCommand, prior))
                     : memberCommand != null
                         ? Task.Run(() => SqliteStateStore.ReconcileMemberInstallation(memberCommand, prior))
@@ -149,6 +192,18 @@ namespace DragLab.Infrastructure
             return rebuildCommand != null && HasCommittedOutcome &&
                 Outcome.NextOwner != null && recovered != null &&
                 SqliteStateStore.VerifyRecoveredEngineRebuild(rebuildCommand, Outcome, recovered);
+        }
+
+        internal bool VerifyRecoveredInventorySale(SqliteStateOwnerReceipt recovered)
+        {
+            if (saleCommand == null || !HasCommittedOutcome || recovered == null) return false;
+            var next = saleCommand.NextOwner;
+            if (recovered.Generation != next.Generation || recovered.CommitId < next.CommitId ||
+                recovered.LedgerRevision < next.LedgerRevision || recovered.ContentRevision != next.ContentRevision ||
+                recovered.PhysicsIdentity != next.PhysicsIdentity)
+                return false;
+            var replay = SqliteStateStore.ReconcileInventorySale(saleCommand);
+            return replay.Status == TypedCheckoutCommitStatus.Replayed && replay.DurableCommit == recovered.CommitId;
         }
 
         internal bool TryDismiss(out string error)
@@ -176,14 +231,64 @@ namespace DragLab.Infrastructure
             command = null;
             memberCommand = null;
             rebuildCommand = null;
+            saleCommand = null;
+            saleExpectedOwner = null;
             Outcome = null;
             Lease = null;
             return true;
         }
 
         TypedInventoryMoveOutcome Unknown(string error, TypedInventoryMoveOutcome prior)
-            => new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, rebuildCommand?.ExpectedOwner ?? memberCommand?.ExpectedOwner ?? command.ExpectedOwner,
+            => new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown,
+                saleExpectedOwner ?? rebuildCommand?.ExpectedOwner ?? memberCommand?.ExpectedOwner ?? command?.ExpectedOwner,
                 prior?.NextOwner, error, prior?.BeforeDigest, prior?.AfterDigest);
+
+        static (TypedInventorySaleReceipt Command, TypedInventoryMoveOutcome Outcome) PrepareAndCommitSale(
+            TypedSaveSlotBinding binding, SqliteStateOwnerReceipt owner, InventorySaleTransition sale, string operationId)
+        {
+            TypedInventorySaleReceipt request;
+            try
+            {
+                var baseline = SqliteStateStore.ReadCheckoutBaseline(binding, owner, CheckoutBaselineRequest.FromInventorySale(sale));
+                request = TypedInventorySaleReceipt.Prepare(sale, baseline, operationId);
+            }
+            catch (Exception error)
+            {
+                return (null, new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Stale, owner, null, error.Message));
+            }
+            try { return (request, SaleOutcome(request, SqliteStateStore.CommitInventorySale(request))); }
+            catch (Exception error)
+            {
+                return (request, new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, owner, null, error.Message));
+            }
+        }
+
+        static TypedInventoryMoveOutcome ReconcileSale(TypedInventorySaleReceipt sale)
+        {
+            var observed = SqliteStateStore.ReconcileInventorySale(sale);
+            // An advanced owner without an authenticated sale needs a fresh
+            // validated reload before another sale can be reviewed.
+            if (observed.Status == TypedCheckoutCommitStatus.OutcomeUnknown &&
+                observed.DurableCommit > sale.ExpectedOwner.CommitId)
+                return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Stale, sale.ExpectedOwner, null, observed.Error);
+            return SaleOutcome(sale, observed);
+        }
+
+        static TypedInventoryMoveOutcome SaleOutcome(TypedInventorySaleReceipt sale, TypedCheckoutWriteOutcome result)
+        {
+            switch (result.Status)
+            {
+                case TypedCheckoutCommitStatus.Committed:
+                case TypedCheckoutCommitStatus.Replayed:
+                    return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Committed, sale.ExpectedOwner, sale.NextOwner,
+                        null, requiresRecovery: result.DurableCommit != sale.NextOwner.CommitId);
+                case TypedCheckoutCommitStatus.OutcomeUnknown:
+                    return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, sale.ExpectedOwner, null, result.Error);
+                default:
+                    return new TypedInventoryMoveOutcome(result.OwnerUnchanged ? TypedInventoryMoveStatus.RolledBack :
+                        TypedInventoryMoveStatus.Stale, sale.ExpectedOwner, null, result.Error);
+            }
+        }
 
         static Task<TypedInventoryMoveOutcome> StartCommit(TypedInventoryMoveWrite command)
             => Task.Run(() => SqliteStateStore.CommitInventoryMove(command));

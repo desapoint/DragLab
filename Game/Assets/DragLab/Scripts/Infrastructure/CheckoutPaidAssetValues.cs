@@ -224,7 +224,7 @@ namespace DragLab.Infrastructure
             if (!values.ContainsKey(id)) values.Add(id, value);
         }
 
-        static PartInstance RestorePart(CartApplyPartSnapshot source, Func<CartApplyIdentityRef, string> resolve)
+        internal static PartInstance RestorePart(CartApplyPartSnapshot source, Func<CartApplyIdentityRef, string> resolve)
         {
             if (source == null || source.Condition == null) throw Invalid("Paid part has no surviving condition snapshot.");
             string id = resolve(source.InstanceId);
@@ -255,7 +255,7 @@ namespace DragLab.Infrastructure
             };
         }
 
-        static LooseEngineElement RestoreUnit(CartApplyUnitSnapshot source, Func<CartApplyIdentityRef, string> resolve)
+        internal static LooseEngineElement RestoreUnit(CartApplyUnitSnapshot source, Func<CartApplyIdentityRef, string> resolve)
         {
             if (source == null || source.Element == null) throw Invalid("Paid loose unit has no surviving member snapshot.");
             return new LooseEngineElement
@@ -265,7 +265,7 @@ namespace DragLab.Infrastructure
             };
         }
 
-        static EngineElement RestoreElement(CartApplyElementSnapshot source, Func<CartApplyIdentityRef, string> resolve)
+        internal static EngineElement RestoreElement(CartApplyElementSnapshot source, Func<CartApplyIdentityRef, string> resolve)
         {
             if (source == null) throw Invalid("Paid physical member is missing.");
             EngineElement value;

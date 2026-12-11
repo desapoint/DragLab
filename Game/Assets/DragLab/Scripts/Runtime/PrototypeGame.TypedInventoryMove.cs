@@ -254,6 +254,14 @@ namespace DragLab.Runtime
 
         void CompleteInventoryMove(string message)
         {
+            if (inventoryMovePublication is SalePublication && screen == "Valuation")
+            {
+                EndNativeInventorySaleReview(valuationSaleQuote);
+                valuationQuote = null;
+                valuationSaleQuote = null;
+                saleConfirmation = null;
+                valuationStatus = message;
+            }
             inventoryMovePublication = null;
             inventoryMoveCart = null;
             inventoryMoveCartOwner = null;

@@ -5,11 +5,13 @@ using System.Linq;
 using UnityEngine;
 using DragLab.Data;
 using DragLab.Domain.Mechanics;
+using DragLab.Infrastructure;
 namespace DragLab.Runtime
 {
     public sealed partial class PrototypeGame
     {
         internal ValuationQuote valuationQuote;
+        InventorySaleQuote valuationSaleQuote;
         internal ValuationKind valuationKind = ValuationKind.Car;
         internal string valuationAsset, valuationBuyer = "enthusiast", valuationStatus;
         internal readonly HashSet<string> valuationKept = new HashSet<string>();
@@ -22,14 +24,40 @@ namespace DragLab.Runtime
         }
         internal void OpenValuation(ValuationKind kind, string id)
         {
+            if (BlockForPendingSave()) return;
             DiscardPreviews(); screen = "Valuation"; scroll = Vector2.zero; partRects.Clear(); valuationKind = kind; valuationAsset = id; valuationKept.Clear(); RefreshValuation();
         }
         internal void RefreshValuation()
         {
-            try { valuationQuote = InventoryPricing.Sell(profile, valuationKind, valuationAsset, PricingPolicy, valuationBuyer, DragLab.Domain.RuntimeEntropy.UtcNow.Ticks, valuationKept); CheckValuation(); }
-            catch (Exception e) { valuationQuote = null; valuationStatus = e.Message; }
+            if (BlockForPendingSave()) return;
+            EndNativeInventorySaleReview(valuationSaleQuote);
+            valuationSaleQuote = null;
+            try
+            {
+                if (UsesTypedNativeCheckout && !ProfileStore.LegacyFixture &&
+                    (valuationKind == ValuationKind.Engine || valuationKind == ValuationKind.LoosePart ||
+                     valuationKind == ValuationKind.LooseElement))
+                {
+                    valuationSaleQuote = CaptureNativeInventorySaleQuote(valuationKind, valuationAsset, valuationBuyer, valuationKept);
+                    valuationQuote = valuationSaleQuote.Terms;
+                }
+                else
+                {
+                    valuationQuote = InventoryPricing.Sell(profile, valuationKind, valuationAsset, PricingPolicy, valuationBuyer,
+                        RuntimeEntropy.UtcNow.Ticks, valuationKept);
+                }
+                CheckValuation();
+            }
+            catch (Exception error) { valuationQuote = null; valuationSaleQuote = null; valuationStatus = error.Message; }
         }
-        internal void CheckValuation() { valuationStatus = Valuations.Validate(valuationQuote, profile, profile.catalog, PricingPolicy, DragLab.Domain.RuntimeEntropy.UtcNow.Ticks); valuationCheckAt = Time.realtimeSinceStartup + 1; }
+        internal void CheckValuation()
+        {
+            long now = RuntimeEntropy.UtcNow.Ticks;
+            valuationStatus = valuationSaleQuote == null
+                ? Valuations.Validate(valuationQuote, profile, profile.catalog, PricingPolicy, now)
+                : valuationSaleQuote.VerifyOwner(profile, profile.catalog, PricingPolicy, now);
+            valuationCheckAt = Time.realtimeSinceStartup + 1;
+        }
         void ValuationGUI()
         {
             bool previous = GUI.skin.label.wordWrap;
@@ -39,6 +67,16 @@ namespace DragLab.Runtime
         void DrawValuation()
         {
             GUILayout.Label("VALUATION / captured owned assets / priced sale & salvage", stat);
+            if (NativeInventoryMoveBlocksMutation)
+            {
+                GUILayout.Label(NativeInventoryMoveStatus);
+                var state = NativeInventoryMoveState;
+                if (state != NativeInventoryMoveState.Pending &&
+                    PartButton("quote-resolve-sale", state == NativeInventoryMoveState.CheckSave ? "Check save" :
+                        state == NativeInventoryMoveState.Reload ? "Reload garage" : "Recover save"))
+                    pendingAction = ResolveNativeInventoryMove;
+                return;
+            }
             GUILayout.Label("Compare offers first. Confirm disposal explicitly; cash and included ownership save together. Kept components remain owned.");
             var policy = PricingPolicy;
             if (policy == null) { GUILayout.Label("Missing valuation policy. Run DragLab / Prepare Valuation Policy in Unity."); return; }

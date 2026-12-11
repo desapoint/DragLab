@@ -1185,7 +1185,11 @@ namespace DragLab.Runtime
                     else StagePurchase(offer,true,actionOrigin);
                 }),true,true);fit.tooltip=e.Unit!=null&&e.Source=="Owned"?"Replace the selected unit after confirmation.":"Adds an installation plan to the cart; apply it at checkout.";fit.SetEnabled(fitting&&actualPosition&&(e.Unit==null||e.Position!=null)&&game.Profile.reputation>=e.Definition.reputationRequired);}
             }else PartButton(actions,"partPlanRemove","Remove via cart",Guarded(()=>{game.StageInventory(new PartCartLine{action=CartAction.Move,assetId=e.AssetId,definitionId=e.Definition.id,destination=InventoryKind.Storage,destinationId=SharedInventory.Garage});partsStateKey=null;}),detail:true);
-            if(e.Source=="Owned"&&(e.Unit!=null||e.Part?.location==PartLocation.Inventory))PartButton(actions,"partPlanSale","Add sale to cart",Guarded(()=>{game.StageInventory(new PartCartLine{action=e.Unit==null?CartAction.SellPart:CartAction.SellUnit,assetId=e.AssetId,definitionId=e.Definition.id});partsStateKey=null;}),detail:true);
+            if(e.Source=="Owned"&&(e.Unit!=null||e.Part?.location==PartLocation.Inventory))
+            {
+                PartButton(actions,"partPlanSale","Add sale to cart",Guarded(()=>{game.StageInventory(new PartCartLine{action=e.Unit==null?CartAction.SellPart:CartAction.SellUnit,assetId=e.AssetId,definitionId=e.Definition.id});partsStateKey=null;}),detail:true);
+                if(game.UsesTypedNativeCheckout)PartButton(actions,"partDirectSale","Sell directly",Guarded(()=>OpenInventorySale(e.Unit==null?ValuationKind.LoosePart:ValuationKind.LooseElement,e.AssetId)),detail:true);
+            }
             if(e.Source=="Owned"||e.Source=="Installed"){
                 PartDetailFact(facts,"Location",InventoryLocation(e.Location));
                 PartButton(actions,"partMove","Move",Guarded(()=>OpenInventoryMove(e,actionOrigin)),detail:true).SetEnabled(game.Profile.SelectedCar!=null);
@@ -1419,7 +1423,11 @@ namespace DragLab.Runtime
             if(e.Source=="New"||e.Source=="Used"){work.PurchaseAction=Guarded(()=>StagePurchase(offer,false,actionOrigin));PartButton(actions,"partAdd","Choose purchase",work.PurchaseAction,true,true).SetEnabled(game.Profile.reputation>=e.Definition.reputationRequired&&PartsMarket.FitsAny(game.Profile,e.Definition));}
                 if(e.Source!="New"&&e.Source!="Used"){var fit=PartButton(actions,"partPlanInstall",e.Unit!=null&&e.Source=="Owned"?"Install unit":"Plan install",Guarded(()=>{if(game.NativeBlockPreparationPending(e.Definition)){OpenBlockPreparation(e,origin:actionOrigin);return;}if(e.Unit!=null&&e.Source=="Owned")ConfirmOwnedUnitInstall(e,actionOrigin);else StagePurchase(offer,true,actionOrigin);}),true,true);fit.tooltip=e.Unit!=null&&e.Source=="Owned"?"Replace the selected unit after confirmation.":"Adds an installation plan to the cart; apply it at checkout.";fit.SetEnabled(fitting&&actualPosition&&(e.Unit==null||e.Position!=null)&&game.Profile.reputation>=e.Definition.reputationRequired);}
             }else PartButton(actions,"partPlanRemove","Remove via cart",Guarded(()=>{game.StageInventory(new PartCartLine{action=CartAction.Move,assetId=e.AssetId,definitionId=e.Definition.id,destination=InventoryKind.Storage,destinationId=SharedInventory.Garage});partsStateKey=null;}),detail:true);
-            if(e.Source=="Owned"&&(e.Unit!=null||e.Part?.location==PartLocation.Inventory))PartButton(actions,"partPlanSale","Add sale to cart",Guarded(()=>{game.StageInventory(new PartCartLine{action=e.Unit==null?CartAction.SellPart:CartAction.SellUnit,assetId=e.AssetId,definitionId=e.Definition.id});partsStateKey=null;}),detail:true);
+            if(e.Source=="Owned"&&(e.Unit!=null||e.Part?.location==PartLocation.Inventory))
+            {
+                PartButton(actions,"partPlanSale","Add sale to cart",Guarded(()=>{game.StageInventory(new PartCartLine{action=e.Unit==null?CartAction.SellPart:CartAction.SellUnit,assetId=e.AssetId,definitionId=e.Definition.id});partsStateKey=null;}),detail:true);
+                if(game.UsesTypedNativeCheckout)PartButton(actions,"partDirectSale","Sell directly",Guarded(()=>OpenInventorySale(e.Unit==null?ValuationKind.LoosePart:ValuationKind.LooseElement,e.AssetId)),detail:true);
+            }
             if(e.Source=="Owned"||e.Source=="Installed"){PartDetailFact(work.Facts,"Location",InventoryLocation(e.Location));PartButton(actions,"partMove","Move",Guarded(()=>OpenInventoryMove(e,actionOrigin)),detail:true).SetEnabled(game.Profile.SelectedCar!=null);}
         }
         void ConfirmOwnedUnitInstall(NativePartEntry entry, PartActionOrigin origin)

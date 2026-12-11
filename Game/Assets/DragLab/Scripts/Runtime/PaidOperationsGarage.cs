@@ -156,7 +156,20 @@ namespace DragLab.Runtime
             if (saleConfirmation == quote.Id) {
                 GUILayout.Label("CONFIRM: dispose of " + quote.IncludedIds.Count + " captured identities for " + DisplayUnits.Money(quote.Total) + ". " + quote.RetainedIds.Count + " selected kept packs go to inventory. " + (quote.Kind == ValuationKind.Chassis ? "Attached engine and fluids remain stored." : "Use Chassis / keep engine to retain the full engine."));
                 if (PartButton("quote-sell-confirm", "Confirm disposal / save cash and ownership together")) {
-                    long revision = quote.Revision; pendingAction = () => { if (CommitParts(revision, p => PaidEconomy.Sell(p, p.catalog, PricingPolicy, quote, DragLab.Domain.RuntimeEntropy.UtcNow.Ticks))) { saleConfirmation = null; valuationStatus = "Disposed once; request a quote for another asset."; } };
+                    var typedQuote = valuationSaleQuote;
+                    pendingAction = () =>
+                    {
+                        if (typedQuote != null)
+                        {
+                            if (!BeginNativeInventorySale(typedQuote)) valuationStatus = notice;
+                        }
+                        else if (CommitParts(quote.Revision, p => PaidEconomy.Sell(p, p.catalog, PricingPolicy, quote,
+                            DragLab.Domain.RuntimeEntropy.UtcNow.Ticks)))
+                        {
+                            saleConfirmation = null;
+                            valuationStatus = "Disposed once; request a quote for another asset.";
+                        }
+                    };
                 }
                 if (PartButton("quote-sell-cancel", "Cancel / keep all assets")) saleConfirmation = null;
             }
