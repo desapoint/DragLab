@@ -62,7 +62,11 @@ GENERATED_DIRS = (
     "reports/copied-run/docs",
     "reports/copied-run/tools",
     "reports/copied-run/art",
+    "reports/copied-run/.git",
+    "reports/copied-run/.agents",
+    "reports/copied-run/.codex",
     "reports/copied-run/.codex-remote-attachments",
+    "reports/copied-run/.aws",
     "reports/condition-afterfire-20261021/reports/audio-previews",
     "reports/runtime-audio-20261020/reports/save-refactor/S07ReceiptProbe",
     "reports/copied-run/Game/Assets",
@@ -94,6 +98,7 @@ GENERATED_DIRS = (
     "reports/save-refactor/S09E/scoped-windows-20261207-022631142",
 )
 VERSIONED_EVIDENCE = "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv"
+MIXTURE_EVIDENCE = "reports/mixture-backfire-20261020/case-summary.csv"
 NESTED_EVIDENCE = (
     "reports/condition-afterfire-20261021/reports/audio-verification.txt",
     "reports/runtime-audio-20261020/reports/audio-verification.txt",
@@ -126,6 +131,16 @@ GENERATED_FILES = (
     "reports/copied-run/DragLab.exe",
     "reports/copied-run/UnityPlayer.dll",
     "reports/copied-run/Assembly-CSharp.pdb",
+    "reports/copied-run/verification-progress.txt",
+    "reports/copied-run/integration-progress.txt",
+    "reports/copied-run/resume-progress.txt",
+    "reports/axle-failures/trace.csv",
+    "reports/axle-failures/free-shaft-trace.csv",
+    "reports/mixture-backfire-20261020/26-launch-hard-ignition-events.json",
+    "reports/mixture-backfire-20261020/manifest.json",
+    "reports/phases/3g/quote-before.json",
+    "reports/phases/3g/quote-normalized.json",
+    "reports/phases/3g/repeated-loss-loss-profile.json",
 )
 ROSTER = Path("Game/Assets/DragLab/Resources/Sprites/Vehicles/roster")
 ROSTER_ASSET = ROSTER / "model/body-paint.png"
@@ -139,6 +154,7 @@ REQUIRED_PATHS = (
     "docs/objective.md",
     "tools/Test-Example.ps1",
     "reports/phases/2a/before/legacy-earned-profile-v1.json",
+    "reports/phases/3g/repeated-loss-loss-diagnostic.txt",
     "reports/save-refactor/fixtures/cart-preview-legacy-trace-v1.txt",
     VERSIONED_EVIDENCE,
     "reports/audio-previews/README.md",
@@ -156,6 +172,8 @@ REQUIRED_PATHS = (
     "reports/tempest-envelope-sequence-20261021/independent-verification.txt",
     "reports/roster-cel-v1/build-manifest.txt",
     "reports/afterfire-lab-v3-20261021/javascript-reference.txt",
+    "reports/axle-failures/verification.txt",
+    MIXTURE_EVIDENCE,
     "reports/shop-responsive-20261019/CHANGES.md",
     "reports/shop-responsive-20261019/before-timings.txt",
     "reports/shop-responsive-20261019/after-timings.txt",
@@ -269,7 +287,7 @@ def main():
         ignored_folder.mkdir(parents=True)
         (ignored_folder / "Generated.cs").write_text("Generated C# source\n", encoding="utf-8")
         ignored_source.write_text("Generated C# source\n", encoding="utf-8")
-        subprocess.run(["git", "add", "--force", "--", VERSIONED_EVIDENCE, *NESTED_EVIDENCE],
+        subprocess.run(["git", "add", "--force", "--", VERSIONED_EVIDENCE, MIXTURE_EVIDENCE, *NESTED_EVIDENCE],
                        cwd=fixture, check=True)
         extra_receipt = Path(VERSIONED_EVIDENCE).with_name("pre-query-domain-sha256.txt")
         (fixture / extra_receipt).write_text("Untracked local evidence\n", encoding="utf-8")
@@ -291,8 +309,12 @@ def main():
         if (direct != [assets / "TestFixture.cs"] or nested != expected_nested
                 or vehicles != [assets / "Vehicle.asset"] or ignored):
             raise SystemExit("Scoped source discovery ignored the repository rules or included the wrong paths.")
-        if snapshot_paths != expected | {config.name}:
-            raise SystemExit("Checkpoint inputs lost required evidence or included ignored source/output.")
+        expected_snapshot = expected | {config.name}
+        if snapshot_paths != expected_snapshot:
+            raise SystemExit(
+                "Missing checkpoint paths:\n" + "\n".join(sorted(expected_snapshot - snapshot_paths))
+                + "\nUnexpected checkpoint paths:\n" + "\n".join(sorted(snapshot_paths - expected_snapshot))
+            )
         if small_snapshot_paths != {path for path in REQUIRED_PATHS
                                     if path.startswith(("Game/", "docs/", "tools/"))}:
             raise SystemExit("Small checkpoint inputs included paths outside its approved roots.")

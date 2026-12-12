@@ -111,7 +111,11 @@ __pycache__/
 /reports/**/docs/
 /reports/**/tools/
 /reports/**/art/
+/reports/**/.git/
+/reports/**/.agents/
+/reports/**/.codex/
 /reports/**/.codex-remote-attachments/
+/reports/**/.aws/
 !/reports/condition-afterfire-20261021/reports/
 !/reports/runtime-audio-20261020/reports/
 /reports/condition-afterfire-20261021/reports/*
@@ -271,6 +275,17 @@ __pycache__/
 /reports/**/parts-frame-work.csv
 /reports/**/cart-query-work.csv
 /reports/**/capture-inputs.jsonl
+/reports/**/verification-progress.txt
+/reports/**/integration-progress.txt
+/reports/**/resume-progress.txt
+
+# Raw traces and save snapshots generated alongside historical review receipts.
+/reports/axle-failures/*trace.csv
+/reports/mixture-backfire-20261020/*-events.json
+/reports/mixture-backfire-20261020/manifest.json
+/reports/phases/3g/quote-before.json
+/reports/phases/3g/quote-normalized.json
+/reports/phases/3g/*-loss-profile.json
 
 # Versioned receipts in report paths otherwise excluded by .gitignore.
 !/reports/audio-corrected-stats-20261021/*/verification.txt
