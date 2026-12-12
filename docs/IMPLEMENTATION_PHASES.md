@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10a selected schema 6 validated on Windows.** Existing cars migrate to exact typed paint rows on the same save path. The Editor passed 58 migration and 490 rebuild storage checks. The Windows build passed 3,369 checks covering the current Tuning bridge, shared save operations and recovery. Scoped Tune Apply is the next increment. [S10a evidence](save-refactor/EXECUTION.md#s10a-selected-schema-6-paint-authority).
+
 **S09e direct inventory sales validated on Windows.** Build now saves direct sales of mounted or stored engines, loose parts and individual units through scoped SQLite transactions. The Windows replay passed 160 checks, and independent review verified both save copies, the exact retained parts and dealer stock, one payout per sale, and the unrelated cart reservation. S10 begins with Tune Apply. [S09e evidence](save-refactor/EXECUTION.md#s09e-native-direct-inventory-sales).
 
 **S09d prepared-engine swaps validated on Windows.** Standalone swaps and swaps with an accepted cart use a scoped SQLite transaction. The Windows build passed 103 prepared-swap and 70 shared checkout checks. Independent review verified both save copies, one debit for the paid swap, the exact retained assemblies and the unchanged paid clock for the standalone swap. [S09d evidence](save-refactor/EXECUTION.md#s09d-scoped-prepared-engine-swaps).

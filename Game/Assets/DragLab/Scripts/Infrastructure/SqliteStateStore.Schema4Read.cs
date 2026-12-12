@@ -62,7 +62,8 @@ namespace DragLab.Infrastructure
             int version = verifiedVersion ?? VerifySelectedAuthorityIdentity(db);
             if (schema4Only && version != CheckoutSchema)
                 throw new InvalidDataException("Expected the exact schema 4 predecessor.");
-            bool typedRebuilds = version == SelectedSchema5Version;
+            bool typedRebuilds = version >= SelectedSchema5Version;
+            bool typedPaints = version == SelectedSchema6Version;
             bool empty = db.Scalar("SELECT COUNT(*) FROM profile_economy") == "0";
             if (!empty && !verifiedVersion.HasValue) ValidateSelectedLogicalContract(db);
 
@@ -70,6 +71,8 @@ namespace DragLab.Infrastructure
             var coldRows = Rows(db);
             Schema4ColdProjection.VerifyCold(coldRows.Values);
             if (typedRebuilds) Schema4ColdProjection.VerifyNoRebuilds(coldRows.Values);
+            if (typedPaints) Schema4ColdProjection.VerifyNoCarPaint(coldRows.Values);
+            if (typedPaints) TypedCarPaintProjection.VerifyOwners(db, checkoutRows);
             long generation = VerifyMigrationClock(db, "reset_generation", !empty);
             long commit = VerifyMigrationClock(db, "commit_id", !empty);
             long revision = VerifyMigrationClock(db, "ledger_revision", !empty);
@@ -86,6 +89,7 @@ namespace DragLab.Infrastructure
                 // Restore placement/physical authority before v3 fluid/economy payloads.
                 Schema4CheckoutProfile.Restore(cold, checkoutRows);
                 if (typedRebuilds) TypedEngineRebuildRecords.Restore(cold, checkoutRows, catalog);
+                if (typedPaints) TypedCarPaintProjection.Restore(cold, checkoutRows);
                 loaded.TypedData.ApplyTo(cold);
                 LegacyProfileDecoder.ValidateLoadedV12(cold, catalog);
                 return cold;
@@ -109,10 +113,14 @@ namespace DragLab.Infrastructure
                 {
                     SqliteStateLoadResult state;
                     if (IsSelectedAuthorityVersion(db.Scalar("PRAGMA user_version")))
+                    {
+                        VerifySelectedCommandAuthority(db, path);
                         state = ReadSupportedSelectedSnapshot(db, catalog);
+                    }
                     else
                     {
                         VerifySchema3Identity(db);
+                        RequireStableSelectedAuthority(path, SchemaVersion);
                         state = ReadStateSnapshot(db, null, input => MaterializeSchema3ForMigration(input, catalog),
                             out _, verifyV3Relations: true);
                     }
@@ -145,7 +153,7 @@ namespace DragLab.Infrastructure
             return profile;
         }
 
-        static bool IsSelectedAuthorityVersion(string version) => version == "4" || version == "5";
+        static bool IsSelectedAuthorityVersion(string version) => version == "4" || version == "5" || version == "6";
 
         static void VerifySchema4Identity(SqliteNative db)
         {
@@ -167,10 +175,14 @@ namespace DragLab.Infrastructure
                     throw new NotSupportedException("Selected save predecessor migration history does not match this build.");
             if (history[3][0] != "4" || history[3][1] != Schema4MigrationName || history[3][2] != Schema4MigrationChecksum)
                 throw new NotSupportedException("Schema 4 checkout-authority migration history does not match this build.");
-            if (version == SelectedSchema5Version &&
+            if (version >= SelectedSchema5Version &&
                 (history[4][0] != "5" || history[4][1] != TypedEngineRebuildRecords.Schema5MigrationName ||
                     history[4][2] != TypedEngineRebuildRecords.Schema5MigrationChecksum))
                 throw new NotSupportedException("Schema 5 engine rebuild migration history does not match this build.");
+            if (version == SelectedSchema6Version &&
+                (history[5][0] != "6" || history[5][1] != TypedCarPaintRecord.Schema6MigrationName ||
+                    history[5][2] != TypedCarPaintRecord.Schema6MigrationChecksum))
+                throw new NotSupportedException("Schema 6 car paint migration history does not match this build.");
             RequireTriggerFreeMigrationSchema(db);
             return version;
         }

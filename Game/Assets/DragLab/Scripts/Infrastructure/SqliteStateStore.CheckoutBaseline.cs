@@ -122,7 +122,7 @@ namespace DragLab.Infrastructure
                 db.Exec("BEGIN");
                 try
                 {
-                    VerifySelectedAuthorityIdentity(db);
+                    VerifySelectedCommandAuthority(db, path);
                     VerifyCheckoutBaselineFence(db, binding, expected, request.CarId, request.AllowNoCar);
                     var reader = new CheckoutBaselineReader(db);
                     var result = reader.Read(binding, expected, request);

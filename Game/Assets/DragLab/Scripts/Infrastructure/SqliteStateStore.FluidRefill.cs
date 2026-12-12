@@ -42,7 +42,7 @@ namespace DragLab.Infrastructure
                         bool receiptChecked = false;
                         try
                         {
-                        int schema = VerifyAuxiliarySchema(db);
+                        int schema = VerifyAuxiliarySchema(db, actualBinding.CanonicalPath);
                         FailureInjection?.Invoke("fluid-refill:after-begin");
                         long generation = ReadNonnegativeMeta(db, "reset_generation");
                         long commit = ReadNonnegativeMeta(db, "commit_id");
@@ -228,7 +228,7 @@ namespace DragLab.Infrastructure
                         bool finished = false;
                         try
                         {
-                            VerifyAuxiliarySchema(db);
+                            VerifyAuxiliarySchema(db, actualBinding.CanonicalPath);
                             long generation = ReadNonnegativeMeta(db, "reset_generation");
                             long commit = ReadNonnegativeMeta(db, "commit_id");
                             ResolveResetIntent(actualBinding.CanonicalPath, generation, commit);

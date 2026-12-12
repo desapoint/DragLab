@@ -33,7 +33,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke(write ? "inventory-sale:after-begin" : "inventory-sale:reconcile");
-                        int schema = VerifySelectedAuthorityIdentity(db);
+                        int schema = VerifySelectedCommandAuthority(db, path);
                         generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);

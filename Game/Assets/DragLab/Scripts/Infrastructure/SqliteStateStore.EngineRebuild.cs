@@ -28,8 +28,8 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke(EngineRebuildStage(command, "after-begin"));
-                        int schema = VerifySelectedAuthorityIdentity(db);
-                        if (schema != 5) throw new InvalidDataException("Scoped engine rebuild requires selected schema 5.");
+                        int schema = VerifySelectedCommandAuthority(db, path);
+                        if (schema < SelectedSchema5Version) throw new InvalidDataException("Scoped engine rebuild requires typed rebuild storage.");
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -130,7 +130,8 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("engine-rebuild:reconcile");
-                        int schema = VerifySelectedAuthorityIdentity(db);
+                        int schema = VerifySelectedCommandAuthority(db, path);
+                        if (schema < SelectedSchema5Version) throw new InvalidDataException("Engine rebuild recovery requires typed rebuild storage.");
                         long generation = VerifyMigrationClock(db, "reset_generation", true), commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true), content = VerifyMigrationClock(db, "content_revision", true);
                         var current = new SqliteStateOwnerReceipt(commit, generation, ledger, content, Meta(db, "physics_identity"));
@@ -183,7 +184,7 @@ namespace DragLab.Infrastructure
                     db.Exec("BEGIN DEFERRED");
                     try
                     {
-                        if (VerifySelectedAuthorityIdentity(db) != 5 || !SameEngineRebuildOwner(ReadEngineOwner(db), recovered) ||
+                        if (VerifySelectedCommandAuthority(db, path) < SelectedSchema5Version || !SameEngineRebuildOwner(ReadEngineOwner(db), recovered) ||
                             !HasExactEngineRebuildReceipt(db, command)) return false;
                         var verified = ConfirmEngineRebuildReceipt(db, command, recovered, outcome);
                         db.Exec("COMMIT");

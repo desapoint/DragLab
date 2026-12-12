@@ -32,7 +32,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("inventory-move:after-begin");
-                        int schema = VerifySelectedAuthorityIdentity(db);
+                        int schema = VerifySelectedCommandAuthority(db, path);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -157,7 +157,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("inventory-move:reconcile");
-                        int schema = VerifySelectedAuthorityIdentity(db);
+                        int schema = VerifySelectedCommandAuthority(db, path);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);

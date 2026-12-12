@@ -21,8 +21,8 @@ namespace DragLab.Runtime
             if (!File.Exists(ProfileStore.FilePath))
                 throw new InvalidOperationException("S09c requires the isolated current-save fixture.");
             using (var db = new SqliteNative(ProfileStore.FilePath, true, create: false))
-                Check(db.Scalar("PRAGMA user_version") == SqliteStateStore.SelectedSchema5Version.ToString(),
-                    "The scoped native fixture opens the selected schema-5 current save.");
+                Check(db.Scalar("PRAGMA user_version") == SqliteStateStore.SelectedSchema6Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "The scoped native fixture opens the current selected save schema.");
 
             using var clock = RuntimeEntropy.BeginScopedRebuildClock();
             var initial = game.Profile;
@@ -251,7 +251,7 @@ namespace DragLab.Runtime
                       committedStart.LoadedProfile.cash == cashBefore - quotedPrice &&
                       RebuildReceiptCount("EngineRebuildStart") == startReceiptsBefore + 1 &&
                       (shell.Root.Q<Button>("maintenanceFuel") == null || !shell.Root.Q<Button>("maintenanceFuel").enabledInHierarchy),
-                    "Lost Start acknowledgement contains exactly one paid job and one receipt in schema-5 storage.");
+                    "Lost Start acknowledgement contains exactly one paid job and one receipt in the selected save.");
 
                 SqliteStateStore.FailureInjection = stage =>
                 {

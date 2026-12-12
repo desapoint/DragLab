@@ -16,6 +16,7 @@ namespace DragLab.Infrastructure
             new Table("owners", "id,kind,definition_id", "TTT", 0),
             new Table("components", "id,definition_id,owner_id,location", "TTtI", 0),
             new Table("installed_slots", "owner_id,slot,part_id", "TTT", 0, 1),
+            new Table(TypedCarPaintRecord.Table, "car_id,paint_hex", "Tt", 0),
             new Table("fluid_states", "owner_kind,owner_id,value_version,oil_litres_bits,coolant_litres_bits,oil_temperature_c_bits,oil_pressure_bar_bits,coolant_pressure_bar_bits,oil_condition_bits,oil_consumed_litres_bits,oil_leaked_litres_bits,coolant_lost_litres_bits,service_elapsed_seconds_bits,oil_burn_lps_bits,oil_leak_lps_bits,coolant_leak_lps_bits,coolant_vent_lps_bits", "TTIIIIIIIIIIIIIII", 0, 1)
         };
 
@@ -37,6 +38,7 @@ namespace DragLab.Infrastructure
             Validate(ScopedTable(row.TableName), row);
             if (row.TableName == TypedFluidStateRecord.Table) TypedFluidStateRecord.FromStateRecord(row);
             if (row.TableName == TypedActiveTuneRecord.Table) TypedActiveTuneRecord.Restore(row);
+            if (row.TableName == TypedCarPaintRecord.Table) TypedCarPaintRecord.Restore(row);
         }
 
         internal static TypedStateRecord ReadScopedRow(SqliteNative db, TypedStateRecord key)

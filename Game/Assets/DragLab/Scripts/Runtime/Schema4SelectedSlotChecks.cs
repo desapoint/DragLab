@@ -274,7 +274,7 @@ namespace DragLab.Runtime
                     "explicit incompatible reset archives and replaces future schema: " + (resetError ?? "ok"));
                 string resetSchema;
                 using (var db = new SqliteNative(selectedPath, true)) resetSchema = db.Scalar("PRAGMA user_version");
-                Check(File.Exists(selectedPath) && resetSchema == SqliteStateStore.SelectedSchema5Version.ToString(CultureInfo.InvariantCulture), "explicit incompatible reset creates a fresh current-format selected database");
+                Check(File.Exists(selectedPath) && resetSchema == SqliteStateStore.SelectedSchema6Version.ToString(CultureInfo.InvariantCulture), "explicit incompatible reset creates a fresh current-format selected database");
                 Check(!File.Exists(archiveMarker) && Sha256(interruptedArchive) == futureHash &&
                     File.ReadAllText(preferencePath, Encoding.UTF8) == preferenceBytes,
                     "completed incompatible reset retires its fence and retains the archived future file and preferences");

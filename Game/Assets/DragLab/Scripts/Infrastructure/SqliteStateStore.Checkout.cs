@@ -32,7 +32,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("checkout:after-begin");
-                        int schema = VerifySelectedAuthorityIdentity(db);
+                        int schema = VerifySelectedCommandAuthority(db, path);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         ResolveResetIntent(path, generation, commit);
@@ -244,7 +244,7 @@ namespace DragLab.Infrastructure
                     db.Exec("BEGIN DEFERRED");
                     try
                     {
-                        VerifySelectedAuthorityIdentity(db);
+                        VerifySelectedCommandAuthority(db, path);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         if (generation != binding.ResetGeneration || generation < initialFloor)

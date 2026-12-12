@@ -64,6 +64,7 @@ namespace DragLab.Infrastructure
             new Table("car_engine_links", "car_id,engine_assembly_id", "Tt", 0),
             new Table("engine_placements", "engine_id,parent_vehicle_id,storage_id", "Ttt", 0),
             new Table("owner_active_tunes", "owner_id,value_version,value_blob", "TIB", 0),
+            new Table(TypedCarPaintRecord.Table, "car_id,paint_hex", "Tt", 0),
             new Table("parts_commerce_epoch", "singleton,market_version,market_seed,market_generation,guarantee_at_refresh,completed_runs", "IIIIII", 0),
             new Table("new_part_stock", "market_generation,stock_order,units,initial_units,delivery_percent,discovered", "IIIIII", 0, 1),
             new Table("new_part_aliases", "market_generation,stock_order,alias_order,definition_id", "IIIT", 0, 1, 2),
@@ -74,9 +75,15 @@ namespace DragLab.Infrastructure
         };
 
         static readonly Dictionary<string, Table> ByName = Tables.ToDictionary(table => table.Name, StringComparer.Ordinal);
-        static readonly Table[] PredecessorTables = Tables.Where(table => !TypedEngineRebuildRecords.IsEngineRebuildTable(table.Name)).ToArray();
+        static readonly Table[] Schema4Tables = Tables.Where(table => !TypedEngineRebuildRecords.IsEngineRebuildTable(table.Name) && table.Name != TypedCarPaintRecord.Table).ToArray();
+        static readonly Table[] Schema5Tables = Tables.Where(table => table.Name != TypedCarPaintRecord.Table).ToArray();
 
-        static Table[] TablesFor(SqliteNative db) => db.Scalar("PRAGMA user_version") == "5" ? Tables : PredecessorTables;
+        static Table[] TablesFor(SqliteNative db)
+        {
+            int version = int.TryParse(db.Scalar("PRAGMA user_version"), NumberStyles.None, CultureInfo.InvariantCulture, out int parsed) ? parsed : 0;
+            if (version == SqliteStateStore.SelectedSchema6Version) return Tables;
+            return version == SqliteStateStore.SelectedSchema5Version ? Schema5Tables : Schema4Tables;
+        }
 
         internal static bool Contains(string table) => table != null && ByName.ContainsKey(table);
 

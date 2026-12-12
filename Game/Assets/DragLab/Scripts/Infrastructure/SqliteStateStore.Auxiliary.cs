@@ -17,16 +17,17 @@ namespace DragLab.Infrastructure
             return new SqliteNative(path, readOnly, create: false);
         }
 
-        static int VerifyAuxiliarySchema(SqliteNative db)
+        static int VerifyAuxiliarySchema(SqliteNative db, string path)
         {
             if (!db.IsInTransaction) throw new InvalidOperationException("Save identity requires a pinned SQLite transaction.");
             string version = db.Scalar("PRAGMA user_version");
             if (version == SchemaVersion.ToString(CultureInfo.InvariantCulture))
             {
                 VerifySchema3Identity(db);
+                RequireStableSelectedAuthority(path, SchemaVersion);
                 return SchemaVersion;
             }
-            if (IsSelectedAuthorityVersion(version)) return VerifySelectedAuthorityIdentity(db);
+            if (IsSelectedAuthorityVersion(version)) return VerifySelectedCommandAuthority(db, path);
             throw new NotSupportedException("This save schema cannot service an auxiliary transaction.");
         }
 
@@ -39,7 +40,7 @@ namespace DragLab.Infrastructure
                 db.Exec("BEGIN IMMEDIATE");
                 try
                 {
-                    VerifyAuxiliarySchema(db);
+                    VerifyAuxiliarySchema(db, path);
                     long generation = VerifyCheckpointGeneration(path, db);
                     if ((storageCommit.HasValue && storageCommit.Value != VerifyMigrationClock(db, "commit_id", true)) ||
                         (ledgerRevision.HasValue && ledgerRevision.Value != VerifyMigrationClock(db, "ledger_revision", true)))
@@ -64,7 +65,7 @@ namespace DragLab.Infrastructure
                 db.Exec("BEGIN");
                 try
                 {
-                    VerifyAuxiliarySchema(db);
+                    VerifyAuxiliarySchema(db, path);
                     long generation = VerifyCheckpointGeneration(path, db);
                     var payloads = db.Query("SELECT payload FROM pending_checkpoints ORDER BY run_id").Select(row => row[0]).ToArray();
                     if (generation < ResetFloor(path))
@@ -85,7 +86,7 @@ namespace DragLab.Infrastructure
                 db.Exec("BEGIN IMMEDIATE");
                 try
                 {
-                    VerifyAuxiliarySchema(db);
+                    VerifyAuxiliarySchema(db, path);
                     long generation = VerifyCheckpointGeneration(path, db);
                     db.Exec("DELETE FROM pending_checkpoints");
                     if (generation < ResetFloor(path))

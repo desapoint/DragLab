@@ -29,7 +29,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("cart-hold:after-begin");
-                        int schema = VerifySelectedAuthorityIdentity(db);
+                        int schema = VerifySelectedCommandAuthority(db, path);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -150,7 +150,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("cart-hold:reconcile");
-                        VerifySelectedPrimaryRows(db);
+                        VerifySelectedPrimaryRows(db, VerifySelectedCommandAuthority(db, path));
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -371,6 +371,7 @@ namespace DragLab.Infrastructure
             {
                 using var db = new SqliteNative(path, true, create: false);
                 db.Exec("BEGIN");
+                VerifySelectedCommandAuthority(db, path);
                 return SameHoldOwner(HoldOwner(VerifyMigrationClock(db, "reset_generation", true),
                     VerifyMigrationClock(db, "commit_id", true), VerifyMigrationClock(db, "ledger_revision", true),
                     VerifyMigrationClock(db, "content_revision", true), Meta(db, "physics_identity")), expected) &&

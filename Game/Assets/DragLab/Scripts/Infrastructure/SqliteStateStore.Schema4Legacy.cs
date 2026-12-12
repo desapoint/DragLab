@@ -15,17 +15,22 @@ namespace DragLab.Infrastructure
             int selectedAuthorityVersion = CheckoutSchema)
         {
             if (profile == null) throw new ArgumentNullException(nameof(profile));
-            if (selectedAuthorityVersion != CheckoutSchema && selectedAuthorityVersion != SelectedSchema5Version)
+            if (selectedAuthorityVersion != CheckoutSchema && selectedAuthorityVersion != SelectedSchema5Version && selectedAuthorityVersion != SelectedSchema6Version)
                 throw new ArgumentOutOfRangeException(nameof(selectedAuthorityVersion));
             Prepare();
             var snapshot = LegacyCaptureManaged(profile, build, trace);
             snapshot.SelectedAuthorityVersion = selectedAuthorityVersion;
             snapshot.Schema4Rows = Schema4CheckoutProfile.Capture(profile);
             snapshot.rows = Schema4ColdProjection.Strip(snapshot.rows);
-            if (selectedAuthorityVersion == SelectedSchema5Version)
+            if (selectedAuthorityVersion >= SelectedSchema5Version)
             {
                 snapshot.Schema4Rows = snapshot.Schema4Rows.Concat(TypedEngineRebuildRecords.Capture(profile)).ToArray();
                 snapshot.rows = Schema4ColdProjection.StripRebuilds(snapshot.rows);
+            }
+            if (selectedAuthorityVersion == SelectedSchema6Version)
+            {
+                snapshot.Schema4Rows = snapshot.Schema4Rows.Concat(TypedCarPaintProjection.Capture(profile)).ToArray();
+                snapshot.rows = Schema4ColdProjection.StripCarPaint(snapshot.rows);
             }
             return snapshot;
         }
@@ -63,8 +68,14 @@ namespace DragLab.Infrastructure
                         throw new InvalidDataException("Selected save recovery copy has invalid structure or ownership references.");
                     var history = TypedCheckoutReceiptStorage.ReadCanonicalHistory(copy, generation, commit, revision);
                     var residual = Rows(copy);
-                    if (expectedSchema == SelectedSchema5Version) Schema4ColdProjection.VerifyNoRebuilds(residual.Values);
-                    VerifySchema4LegacyIntegrity(copy, residual, Schema4CheckoutTables.Read(copy), commit, generation, revision, history);
+                    if (expectedSchema >= SelectedSchema5Version) Schema4ColdProjection.VerifyNoRebuilds(residual.Values);
+                    var checkoutRows = Schema4CheckoutTables.Read(copy);
+                    if (expectedSchema == SelectedSchema6Version)
+                    {
+                        Schema4ColdProjection.VerifyNoCarPaint(residual.Values);
+                        TypedCarPaintProjection.VerifyOwners(copy, checkoutRows);
+                    }
+                    VerifySchema4LegacyIntegrity(copy, residual, checkoutRows, commit, generation, revision, history);
                     copy.Exec("COMMIT");
                 }
                 lock (gate)
@@ -78,6 +89,7 @@ namespace DragLab.Infrastructure
                             generation != VerifyMigrationClock(current, "reset_generation", true) ||
                             generation < ResetFloor(path))
                             return;
+                        RequireStableSelectedAuthority(path, expectedSchema);
                         string recovery = path + ".bak";
                         if (File.Exists(recovery) && IsSelfContainedBackup(recovery))
                         {

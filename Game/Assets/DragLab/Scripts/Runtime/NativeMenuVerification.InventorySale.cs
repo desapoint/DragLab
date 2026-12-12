@@ -28,13 +28,14 @@ namespace DragLab.Runtime
         IEnumerator InventorySaleOnlyChecks(WindowsKeyboardProbe input)
         {
             if (!game.UsesTypedNativeCheckout || game.Profile?.SelectedCar == null)
-                throw new InvalidOperationException("S09e direct sale requires the selected schema-5 save.");
+                throw new InvalidOperationException("S09e direct sale requires the selected current-format save.");
 
             var fixture = PrepareInventorySaleFixture();
             Check(ProfileStore.FilePath == Path.Combine(folder, "save-slot-1.v4.sqlite3"),
                 "Direct inventory sale uses the isolated current save slot.");
             using (var db = new SqliteNative(ProfileStore.FilePath, true))
-                Check(db.Scalar("PRAGMA user_version") == "5", "Direct inventory sale fixture is current schema 5.");
+                Check(db.Scalar("PRAGMA user_version") == SqliteStateStore.SelectedSchema6Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "Direct inventory sale fixture uses the current selected schema.");
 
             yield return InventorySaleCancelAndCommitEngine(input, fixture, fixture.MountedEngineId, true);
             yield return InventorySaleCancelAndCommitEngine(input, fixture, fixture.StoredEngineId, false);

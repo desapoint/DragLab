@@ -11,6 +11,7 @@ namespace DragLab.Infrastructure
     {
         const int MaxDepth = 80;
         static readonly string[] CarFields = { "engineAssemblyId", "tune", "installed/slots" };
+        static readonly string[] PaintFields = { "paintHex" };
         static readonly string[] RebuildFields = { "engineRebuild" };
         static readonly string[] EngineFields = { "parentVehicleId", "storageId", "tune", "slots" };
         static readonly string[] MarketFields = { "version", "seed", "generation", "guaranteeAtRefresh", "parts" };
@@ -76,6 +77,49 @@ namespace DragLab.Infrastructure
                 if (row.path == "$/cars" && Object(row.json).Any(field => field.Key == "engineRebuild"))
                     throw Invalid("Typed rebuild state also exists in the cold car row.");
             }
+        }
+
+        internal static List<StateRows.Row> StripCarPaint(IEnumerable<StateRows.Row> source)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var rows = new List<StateRows.Row>();
+            foreach (var row in source)
+            {
+                VerifyCarPaintLocation(row);
+                string payload = row.path == "$/cars" ? Rewrite(row.json, field => field == "paintHex") : row.json;
+                rows.Add(payload == row.json ? row : new StateRows.Row
+                {
+                    path = row.path, key = row.key, order = row.order, json = payload
+                });
+            }
+            return rows;
+        }
+
+        internal static void VerifyNoCarPaint(IEnumerable<StateRows.Row> source)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            foreach (var row in source)
+            {
+                VerifyCarPaintLocation(row);
+                if (row.path == "$/cars" && Object(row.json).Any(field => field.Key == "paintHex"))
+                    throw Invalid("Typed car paint also exists in the cold car row.");
+            }
+        }
+
+        static void VerifyCarPaintLocation(StateRows.Row row)
+        {
+            // Selected saves write a single canonical cars collection. An inline
+            // array or an aliased reference could bypass the per-car paint check.
+            if (row.path == "$" && row.key == "cars")
+            {
+                if (!row.json.StartsWith("{", StringComparison.Ordinal))
+                    throw Invalid("Car paint authority requires the canonical cold cars collection.");
+                var fields = Object(row.json);
+                if (fields.Count != 1 || fields[0].Key != "$draglabRows" || StateRows.Unquote(fields[0].Value) != "$/cars")
+                    throw Invalid("Car paint authority requires the canonical cold cars collection.");
+            }
+            if (ForbiddenOwnerPath(row.path, "$/cars/", PaintFields))
+                throw Invalid("Unexpected split paint state in the cold profile.");
         }
 
         static void RejectSplitRebuild(StateRows.Row row)

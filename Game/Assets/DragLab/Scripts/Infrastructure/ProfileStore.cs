@@ -31,7 +31,11 @@ namespace DragLab.Infrastructure
             string[] suffixes = {"",".bak",".run",".run.bak",".run.tmp",".tmp","-wal","-shm","-journal",".reset-generation",".reset-intent",".reset-generation.tmp",".reset-intent.tmp",".backup-next",".schema-3.bak",".schema-4.bak",
                 SqliteStateStore.SelectedSchema5HandoffSuffix, SqliteStateStore.SelectedSchema5HandoffSuffix + ".tmp",
                 SqliteStateStore.SelectedSchema5CandidateSuffix, SqliteStateStore.SelectedSchema5CandidateSuffix + ".next",
-                SqliteStateStore.SelectedSchema5AuthoritySuffix, SqliteStateStore.SelectedSchema5AuthoritySuffix + ".tmp"};
+                SqliteStateStore.SelectedSchema5AuthoritySuffix, SqliteStateStore.SelectedSchema5AuthoritySuffix + ".tmp", ".schema-5.bak",
+                SqliteStateStore.SelectedSchema6HandoffSuffix, SqliteStateStore.SelectedSchema6HandoffSuffix + ".tmp",
+                SqliteStateStore.SelectedSchema6CandidateSuffix, SqliteStateStore.SelectedSchema6CandidateSuffix + ".next", SqliteStateStore.SelectedSchema6CandidateSuffix + ".repair",
+                SqliteStateStore.SelectedSchema6AuthoritySuffix, SqliteStateStore.SelectedSchema6AuthoritySuffix + ".tmp",
+                ".schema-5.bak.next", ".schema-6-restore", ".bak.schema-6-next"};
             string archiveMarker=FilePath+IncompatibleResetMarker;
             bool replacementCommitted=false;
             try
@@ -139,13 +143,13 @@ namespace DragLab.Infrastructure
             if(!TryAcquireSelectedStorage(out string storageError))throw new IOException(storageError);
             bool schema4=SelectedUsesSchema4(loadPath);
             RaceCheckpointStore.Drain();MarkSelectedCheckpointVerifiedClean();SqliteStateStore.DrainBackups();SqliteStateStore.Prepare();SqliteStateStore.Invalidate();writeBlocked=false;Status=null;long now=DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;var catalog=MechanicsTransactions.Catalog();
-            if(schema4)SqliteStateStore.PrepareSelectedSchema5();
+            if(schema4)SqliteStateStore.PrepareSelectedSchema6();
             if(schema4&&HasInterruptedIncompatibleReset(loadPath))
             {
                 writeBlocked=true;
                 Status="An interrupted save reset needs to be completed.";
             }
-            bool resumeMigration = schema4 && File.Exists(loadPath + SqliteStateStore.SelectedSchema5HandoffSuffix);
+            bool resumeMigration = schema4 && SqliteStateStore.HasSelectedMigrationHandoff(loadPath);
             foreach(string path in new[]{loadPath,loadPath+".bak"}){
                 if(schema4&&writeBlocked)break;
                 if(!File.Exists(path) && !(resumeMigration && path == loadPath))continue;

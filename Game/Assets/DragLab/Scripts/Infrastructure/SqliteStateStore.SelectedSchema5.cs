@@ -149,11 +149,8 @@ namespace DragLab.Infrastructure
                 if (v4.Generation < ResetFloor(path))
                     throw new InvalidDataException("Schema 4 primary predates the committed reset floor.");
                 var source = Identity(v4, path);
-                CopySelfContained(path, archiveStage);
-                VerifyV4Copy(archiveStage, catalog, source);
-                if (File.Exists(archive)) File.Replace(archiveStage, archive, null);
-                else File.Move(archiveStage, archive);
-                FailureInjection?.Invoke("selected-schema5:v4-archive-durable");
+                PublishSelectedHandoffArchive(path, archive, archiveStage,
+                    staged => VerifyV4Copy(staged, catalog, source), "selected-schema5:v4-archive-durable");
 
                 CopySelfContained(path, candidateStage);
                 MigrateSchema4Copy(candidateStage, catalog, "selected-schema5:candidate");

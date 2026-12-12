@@ -32,13 +32,14 @@ namespace DragLab.Runtime
         IEnumerator PreparedEngineSwapChecks(WindowsKeyboardProbe input)
         {
             if (!game.UsesTypedNativeCheckout || game.Profile?.SelectedCar == null)
-                throw new InvalidOperationException("S09d prepared-engine swap requires the selected current schema-5 save.");
+                throw new InvalidOperationException("S09d prepared-engine swap requires the selected current-format save.");
 
             var fixture = PreparePreparedEngineSwapFixture();
             Check(ProfileStore.FilePath == Path.Combine(folder, "save-slot-1.v4.sqlite3"),
                 "Prepared engine swap uses the isolated current-save slot.");
             using (var db = new SqliteNative(ProfileStore.FilePath, true))
-                Check(db.Scalar("PRAGMA user_version") == "5", "Prepared engine swap fixture is selected schema 5.");
+                Check(db.Scalar("PRAGMA user_version") == SqliteStateStore.SelectedSchema6Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "Prepared engine swap fixture uses the current selected schema.");
 
             yield return PreparedSwapRollbackAndRecovery(input, fixture);
             yield return PreparedSwapNoCartAndIncompleteEngine(input, fixture);
@@ -464,11 +465,12 @@ namespace DragLab.Runtime
                 Check(primary.Scalar("PRAGMA integrity_check") == "ok" && backup.Scalar("PRAGMA integrity_check") == "ok" &&
                     primary.Query("PRAGMA foreign_key_check").Count == 0 && backup.Query("PRAGMA foreign_key_check").Count == 0,
                     label + " both pass SQLite integrity and foreign-key checks.");
-                Check(primary.Scalar("PRAGMA user_version") == "5" && backup.Scalar("PRAGMA user_version") == "5" &&
+                string currentSchema = SqliteStateStore.SelectedSchema6Version.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                Check(primary.Scalar("PRAGMA user_version") == currentSchema && backup.Scalar("PRAGMA user_version") == currentSchema &&
                     primary.Scalar("SELECT value FROM state_meta WHERE name='commit_id'") == expectedCommit.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
                     backup.Scalar("SELECT value FROM state_meta WHERE name='commit_id'") == expectedCommit.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
                     primary.Scalar("SELECT value FROM state_meta WHERE name='records_digest'") == backup.Scalar("SELECT value FROM state_meta WHERE name='records_digest'"),
-                    label + " primary and recovery copy share schema-5 commit and authenticated record digest.");
+                    label + " primary and recovery copy share the current schema, commit and authenticated record digest.");
                 Check(primary.Scalar("SELECT parent_vehicle_id FROM engine_placements WHERE engine_id=?", engineId) == targetCarId &&
                     backup.Scalar("SELECT parent_vehicle_id FROM engine_placements WHERE engine_id=?", engineId) == targetCarId &&
                     expected.engines.Any(engine => engine.instanceId == engineId && engine.parentVehicleId == targetCarId),
