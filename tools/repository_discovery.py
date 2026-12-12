@@ -22,7 +22,13 @@ def _repository_files(root, *, prune_artifacts=False):
         [*command, "--", "."],
         cwd=root,
         stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
+    # Ripgrep can emit a partial list and still return success after an ignore
+    # parse error. Reject the inventory before it becomes test or archive input.
+    if result.stderr:
+        diagnostic = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Repository discovery failed in {root}:\n{diagnostic}")
     if result.returncode == 1:
         return []
     result.check_returncode()

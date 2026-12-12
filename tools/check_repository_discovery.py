@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from repository_discovery import CHECKPOINT_RECEIPT, checkpoint_files, source_files
+from repository_discovery import CHECKPOINT_RECEIPT, _repository_files, checkpoint_files, source_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,9 +22,13 @@ GENERATED_DIRS = (
     "Game/TestResults",
     "Game/.dotnet",
     "Game/.cxx",
+    "Game/.vscode",
     "tools/audio-workbench/node_modules",
     "tools/audio-workbench/.test-bin",
     "tools/audio-audition-matrix/.venv",
+    "tools/audio-audition-matrix/bin",
+    "tools/audio-audition-matrix/obj",
+    "tools/audio-audition-matrix/TestResults",
     "tools/.pytest_cache",
     "reports/branch-audit/pricing",
     "reports/audio-previews/one-run",
@@ -99,6 +103,10 @@ GENERATED_DIRS = (
 )
 VERSIONED_EVIDENCE = "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv"
 MIXTURE_EVIDENCE = "reports/mixture-backfire-20261020/case-summary.csv"
+CORRECTED_AUDIO_EVIDENCE = (
+    "reports/audio-corrected-stats-20261021/reference/rebased-inputs-matrix.csv",
+    "reports/audio-corrected-stats-20261021/diagnostics/verification.txt",
+)
 NESTED_EVIDENCE = (
     "reports/condition-afterfire-20261021/reports/audio-verification.txt",
     "reports/runtime-audio-20261020/reports/audio-verification.txt",
@@ -108,6 +116,9 @@ GENERATED_FILES = (
     "Game/Assets/Resources/PerformanceTestRunInfo.json.meta",
     "Game/Assets/Resources/PerformanceTestRunSettings.json",
     "Game/Assets/Resources/PerformanceTestRunSettings.json.meta",
+    "Game/sysinfo.txt",
+    "Game/local-ide-settings.csproj.user",
+    "Game/local-ide-settings.suo",
     "reports/unity-suite-results.csv",
     "reports/audio-matrix-20261015/CurrentDsp.cs",
     "reports/audio-matrix-20261015/cases.json",
@@ -117,6 +128,11 @@ GENERATED_FILES = (
     "reports/audio-replay-modes-20261021/03-i4-turbo-hiss.html",
     "reports/audio-signal-diagnostics-20261021/03-i4-turbo-hiss.browser-controls.json",
     "reports/audio-signal-diagnostics-20261021/03-i4-turbo-hiss.diagnostic-manifest.json",
+    "reports/audio-corrected-stats-20261021/index.html",
+    "reports/audio-corrected-stats-20261021/reference/03-i4-turbo-hiss.audio-trace.json",
+    "reports/audio-corrected-stats-20261021/modes/03-i4-turbo-hiss.html",
+    "reports/audio-corrected-stats-20261021/diagnostics/03-i4-turbo-hiss.browser-controls.json",
+    "reports/audio-corrected-stats-20261021/diagnostics/03-i4-turbo-hiss.diagnostic-manifest.json",
     "reports/afterfire-lab-v3-20261021/reference-48000-0.f32",
     "reports/afterfire-lab-v3-20261021/pressure-48000-0.f32",
     "reports/afterfire-lab-v3-20261021/reference-manifest.json",
@@ -166,6 +182,9 @@ REQUIRED_PATHS = (
     "reports/unity-audio-reference-20261021/comparison-matrix.csv",
     "reports/audio-replay-modes-20261021/verification.txt",
     "reports/audio-signal-diagnostics-20261021/measurement-matrix.csv",
+    "reports/audio-corrected-stats-20261021/CHANGES.md",
+    "reports/audio-corrected-stats-20261021/modes/README.md",
+    *CORRECTED_AUDIO_EVIDENCE,
     "reports/race-audio-audition/wav-manifest.csv",
     "reports/shared-backfire-audition-20261020/coverage-matrix.csv",
     "reports/afterfire-envelope-preview-20261021/selected-reactions-matrix.csv",
@@ -188,11 +207,11 @@ def listed_paths(output):
 
 
 def discover(root, *, debug=False):
+    if not debug:
+        return {path.as_posix() for path in _repository_files(root)}, ""
     # Start from a visible parent so rg can prune ignored directory entries.
-    command = ["rg", "--no-config", "--files", "--hidden", "--null"]
-    if debug:
-        command.append("--debug")
-    run = subprocess.run([*command, "."], cwd=root, capture_output=True, check=True)
+    command = ["rg", "--no-config", "--files", "--hidden", "--null", "--debug", "--", "."]
+    run = subprocess.run(command, cwd=root, capture_output=True, check=True)
     return listed_paths(run.stdout), run.stderr.decode("utf-8").replace("\\", "/")
 
 
@@ -287,8 +306,11 @@ def main():
         ignored_folder.mkdir(parents=True)
         (ignored_folder / "Generated.cs").write_text("Generated C# source\n", encoding="utf-8")
         ignored_source.write_text("Generated C# source\n", encoding="utf-8")
-        subprocess.run(["git", "add", "--force", "--", VERSIONED_EVIDENCE, MIXTURE_EVIDENCE, *NESTED_EVIDENCE],
-                       cwd=fixture, check=True)
+        subprocess.run(
+            ["git", "add", "--force", "--", VERSIONED_EVIDENCE, MIXTURE_EVIDENCE,
+             *NESTED_EVIDENCE, *CORRECTED_AUDIO_EVIDENCE],
+            cwd=fixture, check=True,
+        )
         extra_receipt = Path(VERSIONED_EVIDENCE).with_name("pre-query-domain-sha256.txt")
         (fixture / extra_receipt).write_text("Untracked local evidence\n", encoding="utf-8")
         receipt = fixture / CHECKPOINT_RECEIPT
@@ -337,6 +359,18 @@ def main():
 
         shutil.copyfile(rules_path, fixture / ".rgignore")
         check_unity_input_manifest(fixture)
+
+        # A bad glob must stop both consumers even if rg finds valid source.
+        with (fixture / ".rgignore").open("a", encoding="utf-8") as rules:
+            rules.write("\n[broken-bracket\n")
+        for collect in (lambda: source_files(fixture, assets, ".cs"), lambda: checkpoint_files(fixture)):
+            try:
+                collect()
+            except RuntimeError as error:
+                if ".rgignore" not in str(error) or "[broken-bracket" not in str(error):
+                    raise
+            else:
+                raise SystemExit("Source discovery accepted a partial inventory after an ignore error.")
 
     print(f"PASS: {len(tracked)} tracked paths visible, "
           f"{len(GENERATED_DIRS)} generated directories pruned, {len(GENERATED_FILES)} generated files excluded")

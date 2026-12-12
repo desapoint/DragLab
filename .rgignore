@@ -23,6 +23,7 @@
 /Game/*.booproj
 /Game/*.opendb
 /Game/*.VC.db
+/Game/sysinfo.txt
 # Temporary resources from the Unity performance test package on player builds.
 /Game/Assets/Resources/PerformanceTestRunInfo.json
 /Game/Assets/Resources/PerformanceTestRunInfo.json.meta
@@ -30,6 +31,9 @@
 /Game/Assets/Resources/PerformanceTestRunSettings.json.meta
 .vs/
 .idea/
+.vscode/
+*.user
+*.suo
 
 # Tool caches can also be created beside a script or in copied projects.
 .gradle/
@@ -40,6 +44,9 @@ node_modules/
 __pycache__/
 .pytest_cache/
 /tools/backfire-v8-preview/
+/tools/**/[Bb]in/
+/tools/**/[Oo]bj/
+/tools/**/TestResults/
 
 # Local metadata, attachments and duplicate art exports.
 /.git/
@@ -229,7 +236,12 @@ __pycache__/
 /reports/slice-2-audit/changed-cases-*/
 /reports/slice-2-audit/baseline/
 /reports/slice-2-audit/pre-2j/
+# Corrected-stat workbench pages and machine-generated captures, beside receipts.
 /reports/audio-corrected-stats-20261021/reference/inputs/
+/reports/audio-corrected-stats-20261021/**/*.html
+/reports/audio-corrected-stats-20261021/**/*.audio-trace.json
+/reports/audio-corrected-stats-20261021/**/*.browser-controls.json
+/reports/audio-corrected-stats-20261021/**/*.diagnostic-manifest.json
 # Copied Unity projects can sit at any depth inside a validation run. Prune
 # their source as well as their caches. Test manifests come from the live tree.
 /reports/**/Game/
