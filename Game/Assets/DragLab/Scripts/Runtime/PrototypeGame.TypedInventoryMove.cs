@@ -17,8 +17,10 @@ namespace DragLab.Runtime
         string inventoryMoveCartOwner;
         TypedSaveSlotBinding inventoryMoveReloadBinding;
         long inventoryMoveReloadEpoch;
+        bool tuneApplyStatusVisible;
         internal NativeInventoryMoveState NativeInventoryMoveState { get; private set; }
         internal string NativeInventoryMoveStatus { get; private set; }
+        internal bool NativeTuneApplyStatusVisible => tuneApplyStatusVisible;
         internal bool NativeInventoryMoveBlocksMutation => NativeInventoryMoveState == NativeInventoryMoveState.Pending ||
             NativeInventoryMoveState == NativeInventoryMoveState.CheckSave || NativeInventoryMoveState == NativeInventoryMoveState.Recover ||
             NativeInventoryMoveState == NativeInventoryMoveState.Reload;
@@ -96,8 +98,12 @@ namespace DragLab.Runtime
                 (!requireEmptyCart || cart.Count == 0) && pendingAction == null && !PreferenceWriteLease.IsHeld &&
                 !ResultSettlementPending && (race == null || liveRunClosed))
                 return true;
-            notice = route == "Garage" ? "The garage changed. Review the rebuild again." :
-                "The workshop or cart changed. Review the move again.";
+            notice = route switch
+            {
+                "Garage" => "The garage changed. Review the rebuild again.",
+                "Tuning" => "Tuning changed or another action is pending. Review the draft again.",
+                _ => "The workshop or cart changed. Review the move again."
+            };
             return false;
         }
 
@@ -111,6 +117,7 @@ namespace DragLab.Runtime
             }
             inventoryMoveCart = CartRowsSnapshot.Capture(cart);
             inventoryMoveCartOwner = cartOwner;
+            tuneApplyStatusVisible = inventoryMovePublication is TuneApplyPublication;
             SetInventoryMoveState(NativeInventoryMoveState.Pending, pendingMessage);
             return true;
         }
@@ -133,7 +140,8 @@ namespace DragLab.Runtime
                             inventoryMovePublication.Apply, out var publishError))
                             CompleteInventoryMove(inventoryMovePublication.SuccessMessage(false));
                         else
-                            SetInventoryMoveState(NativeInventoryMoveState.Recover, publishError);
+                            SetInventoryMoveState(NativeInventoryMoveState.Recover, tuneApplyStatusVisible ?
+                                "Tune and paint were saved. Recover the saved values to continue." : publishError);
                         break;
                     case TypedInventoryMoveStatus.Unknown:
                         SetInventoryMoveState(NativeInventoryMoveState.CheckSave,
@@ -196,13 +204,13 @@ namespace DragLab.Runtime
             catch (Exception problem)
             {
                 ProfileStore.AbandonControlledRecoveryLoad(lease);
-                NativeInventoryMoveStatus = "Could not verify the recovered part move: " + problem.Message;
+                NativeInventoryMoveStatus = "Could not verify the saved " + inventoryMovePublication.OperationLabel + ". " + problem.Message;
                 return;
             }
             if (!matches)
             {
                 ProfileStore.AbandonControlledRecoveryLoad(lease);
-                NativeInventoryMoveStatus = "The recovered engine or parts differ from the saved " + inventoryMovePublication.OperationLabel + ".";
+                NativeInventoryMoveStatus = "The recovered save does not contain the verified " + inventoryMovePublication.OperationLabel + ".";
                 return;
             }
             if (!ProfileStore.TryCompleteControlledRecovery(lease, recovered, receipt, committed.Generation,
@@ -239,7 +247,7 @@ namespace DragLab.Runtime
                 return;
             }
             UseRecoveredInventoryMoveOwner(refreshed);
-            CompleteInventoryMove("Garage reloaded. Review the move again.");
+            CompleteInventoryMove(tuneApplyStatusVisible ? "Garage reloaded. Review the tune again." : "Garage reloaded. Review the move again.");
         }
 
         void UseRecoveredInventoryMoveOwner(PlayerProfile recovered, bool retainDraft = false)
@@ -268,12 +276,22 @@ namespace DragLab.Runtime
             inventoryMoveReloadBinding = null;
             InvalidateCheckoutViews();
             SetInventoryMoveState(NativeInventoryMoveState.Succeeded, message);
+            if (tuneApplyStatusVisible) ResetTuneDraftAfterPublication();
         }
 
         void SetInventoryMoveState(NativeInventoryMoveState state, string status)
         {
             NativeInventoryMoveState = state;
             notice = NativeInventoryMoveStatus = status;
+        }
+
+        void ResetTuneDraftAfterPublication()
+        {
+            settings = profile.driving;
+            saveDelay = 0;
+            ShowGarageCar();
+            var selected = profile.SelectedCar;
+            draft = selected == null ? null : new TuneDraft(selected, profile.revision);
         }
 
         abstract class InventoryPublication
@@ -290,6 +308,37 @@ namespace DragLab.Runtime
 
             protected static bool Same(TypedStateRecord expected, TypedStateRecord actual) => ReferenceEquals(expected, actual) ||
                 expected != null && actual != null && expected.CanonicalBytes().AsSpan().SequenceEqual(actual.CanonicalBytes());
+        }
+
+        sealed class TuneApplyPublication : InventoryPublication
+        {
+            readonly PrototypeGame game;
+            readonly TuneDraft acceptedDraft;
+            readonly PreparedTuneApply plan;
+            readonly PlayerProfile owner;
+            readonly Tune acceptedValues;
+            readonly string acceptedPaint;
+            internal override string Route => "Tuning";
+            internal override string OperationLabel => "tune Apply";
+
+            internal TuneApplyPublication(PrototypeGame game, TuneDraft acceptedDraft, PreparedTuneApply plan, PlayerProfile owner)
+                : base(plan.VehicleInstanceId)
+            { this.game = game; this.acceptedDraft = acceptedDraft; this.plan = plan; this.owner = owner;
+              acceptedValues = acceptedDraft.values.Copy(); acceptedPaint = acceptedDraft.paint; }
+
+            internal override bool MatchesLive(PlayerProfile current)
+                => ReferenceEquals(current, owner) && ReferenceEquals(game.draft, acceptedDraft) &&
+                    acceptedDraft.vehicleInstanceId == CarId && acceptedDraft.revision == plan.ExpectedRevision &&
+                    ReservedBuildValues.SameTuneValues(acceptedDraft.values, acceptedValues) &&
+                    acceptedDraft.paint == acceptedPaint && plan.MatchesBefore(current);
+
+            internal override bool MatchesRecovered(PlayerProfile current, TypedInventoryMoveOperation operation,
+                SqliteStateOwnerReceipt receipt) => operation.VerifyRecoveredTuneApply(receipt);
+
+            internal override void Apply() => plan.ApplyTo(owner);
+
+            internal override string SuccessMessage(bool recovered)
+                => recovered ? "Tune and paint recovered." : "Tune and paint saved.";
         }
 
         sealed class EngineRebuildPublication : InventoryPublication

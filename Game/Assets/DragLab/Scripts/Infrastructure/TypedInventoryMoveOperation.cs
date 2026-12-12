@@ -12,13 +12,14 @@ namespace DragLab.Infrastructure
         TypedMemberInstallationWrite memberCommand;
         TypedEngineRebuildWrite rebuildCommand;
         TypedInventorySaleReceipt saleCommand;
+        TypedTuneApplyCommand tuneApplyCommand;
         SqliteStateOwnerReceipt saleExpectedOwner;
         Task<(TypedInventorySaleReceipt Command, TypedInventoryMoveOutcome Outcome)> pendingSale;
         Task<TypedInventoryMoveOutcome> pending;
         internal TypedOwnerLease Lease { get; private set; }
         internal TypedInventoryMoveOutcome Outcome { get; private set; }
         internal bool IsRunning => pending != null || pendingSale != null;
-        public bool HasPending => command != null || memberCommand != null || rebuildCommand != null || saleExpectedOwner != null;
+        public bool HasPending => command != null || memberCommand != null || rebuildCommand != null || saleExpectedOwner != null || tuneApplyCommand != null;
         public bool HasCommittedOutcome => !IsRunning && Outcome?.Status == TypedInventoryMoveStatus.Committed;
 
         internal bool TryBegin(PlayerProfile profile,
@@ -146,6 +147,48 @@ namespace DragLab.Infrastructure
             return began;
         }
 
+        internal bool TryBeginTuneApply(PlayerProfile profile, PreparedTuneApply plan, out string error)
+        {
+            if (HasPending || plan == null)
+            {
+                error = "A Tune Apply is already awaiting its save result or has no accepted draft.";
+                return false;
+            }
+            bool began = ProfileStore.TryBeginTypedOperation(profile, this,
+                (TypedOwnerLease lease, TypedSaveSlotBinding binding, out string reason) =>
+                {
+                    if (!ProfileStore.TryGetPreparingCommandOwner(profile, lease, out var exact, out var receipt) ||
+                        !binding.Matches(exact) || plan.ExpectedRevision != receipt.LedgerRevision)
+                    {
+                        reason = "The selected save changed. Review the tune again.";
+                        return false;
+                    }
+                    reason = null;
+                    try
+                    {
+                        var request = TypedTuneApplyCommand.Prepare(profile, plan, exact, receipt,
+                            Guid.NewGuid().ToString("N"), RuntimeEntropy.UtcNow.Ticks);
+                        if (!request.ExpectedBinding.Matches(exact) || !ReferenceEquals(request.ExpectedOwner, receipt))
+                        {
+                            reason = "Tune Apply could not retain the selected save proof.";
+                            return false;
+                        }
+                        var dispatched = Task.Run(() => TuneApplyOutcome(request,
+                            SqliteStateStore.CommitTuneApply(request), reconciliation: false));
+                        tuneApplyCommand = request;
+                        pending = dispatched;
+                        return true;
+                    }
+                    catch (Exception failure)
+                    {
+                        reason = failure.Message;
+                        return false;
+                    }
+                }, out var acquired, out error);
+            Lease = acquired;
+            return began;
+        }
+
         internal void Poll()
         {
             if (pendingSale != null)
@@ -176,8 +219,11 @@ namespace DragLab.Infrastructure
             var request = command;
             var prior = Outcome;
             var sale = saleCommand;
+            var tune = tuneApplyCommand;
             try { pending = sale != null
                     ? Task.Run(() => ReconcileSale(sale))
+                    : tune != null
+                    ? Task.Run(() => TuneApplyOutcome(tune, SqliteStateStore.ReconcileTuneApply(tune), reconciliation: true))
                     : rebuildCommand != null
                     ? Task.Run(() => SqliteStateStore.ReconcileEngineRebuild(rebuildCommand, prior))
                     : memberCommand != null
@@ -186,6 +232,10 @@ namespace DragLab.Infrastructure
             catch (Exception problem) { error = problem.Message; return false; }
             return true;
         }
+
+        internal bool VerifyRecoveredTuneApply(SqliteStateOwnerReceipt recovered)
+            => tuneApplyCommand != null && HasCommittedOutcome && recovered != null &&
+                SqliteStateStore.VerifyRecoveredTuneApply(tuneApplyCommand, recovered);
 
         internal bool VerifyRecoveredEngineRebuild(SqliteStateOwnerReceipt recovered)
         {
@@ -231,6 +281,7 @@ namespace DragLab.Infrastructure
             command = null;
             memberCommand = null;
             rebuildCommand = null;
+            tuneApplyCommand = null;
             saleCommand = null;
             saleExpectedOwner = null;
             Outcome = null;
@@ -287,6 +338,35 @@ namespace DragLab.Infrastructure
                 default:
                     return new TypedInventoryMoveOutcome(result.OwnerUnchanged ? TypedInventoryMoveStatus.RolledBack :
                         TypedInventoryMoveStatus.Stale, sale.ExpectedOwner, null, result.Error);
+            }
+        }
+
+        TypedInventoryMoveOutcome TuneApplyOutcome(TypedTuneApplyCommand tune, TypedCheckoutWriteOutcome result, bool reconciliation)
+        {
+            switch (result.Status)
+            {
+                case TypedCheckoutCommitStatus.Committed:
+                case TypedCheckoutCommitStatus.Replayed:
+                    return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Committed, tune.ExpectedOwner,
+                        tune.NextOwner, null, requiresRecovery: result.DurableCommit != tune.NextOwner.CommitId);
+                case TypedCheckoutCommitStatus.NotCommitted:
+                    return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.RolledBack, tune.ExpectedOwner,
+                        tune.ExpectedOwner, result.Error);
+                case TypedCheckoutCommitStatus.Rejected:
+                    if (result.OwnerUnchanged)
+                        return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.RolledBack, tune.ExpectedOwner,
+                            tune.ExpectedOwner, result.Error);
+                    return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Stale, tune.ExpectedOwner, null, result.Error);
+                case TypedCheckoutCommitStatus.IntentMismatch:
+                    return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Stale, tune.ExpectedOwner, null, result.Error);
+                case TypedCheckoutCommitStatus.OutcomeUnknown:
+                    if (!reconciliation && result.DurableCommit.HasValue &&
+                        result.DurableCommit.Value != tune.ExpectedOwner.CommitId)
+                        return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Stale, tune.ExpectedOwner, null, result.Error);
+                    return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, tune.ExpectedOwner, null, result.Error);
+                default:
+                    return new TypedInventoryMoveOutcome(reconciliation ? TypedInventoryMoveStatus.Stale : TypedInventoryMoveStatus.RolledBack,
+                        tune.ExpectedOwner, tune.ExpectedOwner, result.Error);
             }
         }
 

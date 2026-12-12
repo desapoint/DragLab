@@ -3,6 +3,7 @@ using System.Collections;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.UIElements;
 using DragLab.Domain;
@@ -45,6 +46,8 @@ namespace DragLab.Runtime
                 Check(shell.TuningPreviewCaptureCount==captures&&baseline==JsonUtility.ToJson(game.Profile)&&File.ReadAllBytes(ProfileStore.FilePath).SequenceEqual(disk),"Category browsing does not recalculate previews, apply tunes or save");
                 yield return TuningGestureChecks(input);
                 yield return AxleTuningChecks(input);
+                original=game.Profile;
+                baseline=JsonUtility.ToJson(original);
                 var current=InspectionBuild.Capture(game.Profile,game.Profile.SelectedCar);string fluids=JsonUtility.ToJson(current.startingFluids),parts=JsonUtility.ToJson(current.components);
                 yield return TogglePresentationForChecks();Check(!shell.Visible&&game.ScreenName=="Tuning","Fixture presentation switch exposes legacy tuning on the same route");
                 game.DraftValues.driverMassKg+=70;game.DraftValues.finalDrive*=.85f;var pending=game.DraftValues;yield return TogglePresentationForChecks();
@@ -61,13 +64,18 @@ namespace DragLab.Runtime
                 Check(help.Contains("\n\nLess: ")&&help.Contains("Drawbacks in this comparison: The compared value is higher.")&&help.Contains("slow acceleration"),"Heavier tuning draft explains both directions and its actual acceleration drawback");
                 yield return Capture("stat-help-tuning-weight");yield return Click(input,"dialogClose");Check(ReferenceEquals(before,game.DraftValues),"Info dialog retains draft ownership");
                 yield return Click(input,"tuningRevert");Check(!game.DraftDirty&&!shell.Root.Q<Button>("tuningApply").enabledSelf&&baseline==JsonUtility.ToJson(game.Profile),"Revert restores applied values without saving");
-                game.DraftValues.driverMassKg+=70;shell.Refresh();yield return new WaitForSecondsRealtime(.1f);string failedBefore=JsonUtility.ToJson(game.Profile);
-                using(var locked=new FileStream(ProfileStore.FilePath,FileMode.Open,FileAccess.Read,FileShare.Read)){
-                    yield return Click(input,"tuningApply");Check(game.DraftDirty&&!string.IsNullOrEmpty(shell.Root.Q<Label>("tuningError").text)&&failedBefore==JsonUtility.ToJson(game.Profile),"Failed durable Apply retains profile and editable draft, displaying the error");
+                game.DraftValues.driverMassKg+=70;shell.Refresh();yield return new WaitForSecondsRealtime(.1f);
+                if(game.UsesTypedNativeCheckout)yield return ScopedTuningApplyChecks(input);
+                else{
+                    string failedBefore=JsonUtility.ToJson(game.Profile);
+                    using(var locked=new FileStream(ProfileStore.FilePath,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                        yield return Click(input,"tuningApply");Check(game.DraftDirty&&!string.IsNullOrEmpty(shell.Root.Q<Label>("tuningError").text)&&failedBefore==JsonUtility.ToJson(game.Profile),"Failed durable Apply retains profile and editable draft, displaying the error");
+                    }
+                    long revision=game.Profile.revision;yield return Click(input,"tuningApply");
+                    Check(!game.DraftDirty&&game.Profile.revision==revision+1&&Math.Abs(game.Profile.SelectedCar.tune.driverMassKg-(original.SelectedCar.tune.driverMassKg+70))<.001,"Explicit Apply commits the existing authoritative transaction once");
                 }
-                long revision=game.Profile.revision;yield return Click(input,"tuningApply");
-                Check(!game.DraftDirty&&game.Profile.revision==revision+1&&Math.Abs(game.Profile.SelectedCar.tune.driverMassKg-(original.SelectedCar.tune.driverMassKg+70))<.001,"Explicit Apply commits the existing authoritative transaction once");
-                var loaded=ProfileStore.Load();Check(loaded.SelectedCar.tune.driverMassKg==game.Profile.SelectedCar.tune.driverMassKg,"Applied tune survives real disk reload");
+                var loaded=game.UsesTypedNativeCheckout?SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog).LoadedProfile:ProfileStore.Load();
+                Check(loaded.SelectedCar.tune.driverMassKg==game.Profile.SelectedCar.tune.driverMassKg,"Applied tune survives real disk reload");
                 Check(shell.Root.Q<Label>("tuningError").text==""&&!shell.Root.Q<Button>("tuningApply").enabledSelf,"Successful Apply clears errors and returns to a clean preview");
                 game.DraftValues.finalDrive*=.85f;shell.Refresh();yield return Click(input,"navGarage");yield return Click(input,"navTuning");Check(!game.DraftDirty&&game.DraftValues.finalDrive==game.Profile.SelectedCar.tune.finalDrive,"Leaving the page discards unapplied changes");
                 yield return Click(input,"tuningTabWheels");yield return Click(input,"settingsButton");yield return Click(input,"cancelSettings");Check(game.ScreenName=="Tuning"&&shell.Root.Q<Button>("tuningTabWheels").ClassListContains("selected"),"Settings Cancel returns to Tuning with its category retained");
@@ -88,6 +96,116 @@ namespace DragLab.Runtime
                 field.SetValue(game,original);game.settings=original.driving;game.DiscardPreviews();ProfileStore.Flush();SqliteStateStore.Invalidate();File.WriteAllBytes(ProfileStore.FilePath,disk);if(backup!=null)File.WriteAllBytes(ProfileStore.FilePath+".bak",backup);else if(File.Exists(ProfileStore.FilePath+".bak"))File.Delete(ProfileStore.FilePath+".bak");shell.InvalidateOwnedGrid();shell.InvalidateDealer();game.QueueNativeNavigation("Garage");
             }
             yield return new WaitForSecondsRealtime(.3f);
+        }
+
+        IEnumerator ScopedTuningApplyChecks(WindowsKeyboardProbe input)
+        {
+            var profile=game.Profile;
+            var catalog=profile.catalog;
+            var draft=(TuneDraft)typeof(PrototypeGame).GetField("draft",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(game);
+            const string paint="#204060";
+            draft.paint=paint;
+            float mass=draft.values.driverMassKg;
+            float liveMass=profile.SelectedCar.tune.driverMassKg;
+            string livePaint=profile.SelectedCar.paintHex;
+            string inventory=JsonUtility.ToJson(profile.inventory);
+            string baseline=JsonUtility.ToJson(profile);
+            long revision=profile.revision;
+            var predecessor=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,catalog);
+            CopyTuneApplyFixture("before-tune-apply");
+            var previous=SqliteStateStore.FailureInjection;
+            using var entered=new ManualResetEventSlim();
+            using var release=new ManualResetEventSlim();
+            try{
+                SqliteStateStore.FailureInjection=stage=>
+                {
+                    if(stage!="tune-apply:after-state-rows")return;
+                    entered.Set();
+                    if(!release.Wait(TimeSpan.FromSeconds(15)))throw new IOException("Tune Apply fixture missed the worker release.");
+                    throw new IOException("Tune Apply fixture injected rollback.");
+                };
+                yield return Click(input,"tuningApply");
+                float deadline=Time.realtimeSinceStartup+8;
+                while(!entered.IsSet&&Time.realtimeSinceStartup<deadline)yield return null;
+                int frame=Time.frameCount;
+                for(int index=0;index<3;index++)yield return null;
+                Check(entered.IsSet&&Time.frameCount>=frame+3&&game.NativeInventoryMoveState==NativeInventoryMoveState.Pending&&
+                      game.PendingSaveBlocksMutation&&game.Profile.SelectedCar.tune.driverMassKg==liveMass&&
+                      game.Profile.SelectedCar.paintHex==livePaint,"Tune Apply continues rendering while the writer holds uncommitted tune and paint rows.");
+                Check(!shell.Root.Q<Button>("tuningApply").enabledInHierarchy&&!shell.Root.Q<Button>("tuningRevert").enabledInHierarchy,
+                    "Pending Tune Apply blocks a second save or draft revert.");
+                game.QueueNativeNavigation("Garage");
+                yield return null;
+                Check(game.ScreenName=="Tuning"&&game.NativeInventoryMoveState==NativeInventoryMoveState.Pending,
+                    "Pending Tune Apply keeps the accepted draft on its owning page.");
+                release.Set();
+                yield return InventoryMoveWaitForState("Failed",15,"Tune Apply reports a definite rollback");
+                var rolledBack=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,catalog);
+                Check(ReferenceEquals(game.Profile,profile)&&ReferenceEquals(game.DraftValues,draft.values)&&
+                      game.DraftDirty&&draft.paint==paint&&baseline==JsonUtility.ToJson(game.Profile)&&
+                      rolledBack.Commit==predecessor.Commit&&shell.Root.Q<Button>("tuningApply").enabledInHierarchy,
+                    "Rollback retains the editable tune and paint and leaves the saved owner unchanged.");
+
+                SqliteStateStore.FailureInjection=stage=>
+                {
+                    if(stage=="tune-apply:after-commit")throw new IOException("Tune Apply fixture lost the commit acknowledgement.");
+                };
+                yield return Click(input,"tuningApply");
+                yield return InventoryMoveWaitForState("CheckSave",15,"Lost Tune Apply acknowledgement exposes Check save");
+                var saved=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,catalog);
+                Check(saved.Commit==predecessor.Commit+1&&saved.LoadedProfile.SelectedCar.tune.driverMassKg==mass&&
+                      saved.LoadedProfile.SelectedCar.paintHex==paint&&game.Profile.SelectedCar.tune.driverMassKg==liveMass,
+                    "Both accepted values commit together once and stay unpublished until acknowledgement is resolved.");
+                Screen.SetResolution(1024,768,false);
+                yield return new WaitForSecondsRealtime(.5f);
+                TuningBounds();
+                var status=shell.Root.Q<Label>("tuningSaveStatus");
+                var recovery=shell.Root.Q<Button>("tuningResolveSave");
+                Check(status.worldBound.height>0&&status.worldBound.yMax<=recovery.worldBound.yMin&&
+                      recovery.worldBound.width>0&&recovery.worldBound.xMax<=shell.Root.worldBound.xMax,
+                    "Tune Apply status and Check save fit together in the compact layout.");
+                SqliteStateStore.FailureInjection=previous;
+                // Deliberately change the live paint without publishing a new revision.
+                profile.SelectedCar.paintHex="#010203";
+                yield return Click(input,"tuningResolveSave");
+                yield return InventoryMoveWaitForState("Recover",15,"Check save fences a same-revision live paint conflict");
+                Check(profile.SelectedCar.paintHex=="#010203","Checking the receipt does not overwrite conflicting live values.");
+                profile.SelectedCar.paintHex=livePaint;
+                yield return Click(input,"tuningResolveSave");
+                yield return InventoryMoveWaitForState("Succeeded",15,"Explicit Tune Apply recovery verifies the durable owner");
+                Check(!game.DraftDirty&&game.Profile.revision==revision+1&&game.Profile.SelectedCar.tune.driverMassKg==mass&&
+                      game.Profile.SelectedCar.paintHex==paint&&game.Profile.cash==profile.cash&&
+                      game.Profile.lastEconomyUtcTicks==profile.lastEconomyUtcTicks&&inventory==JsonUtility.ToJson(game.Profile.inventory),
+                    "Tune Apply recovery publishes one tune and paint revision with exact inventory, cash and paid clock.");
+                Screen.SetResolution(1280,720,false);
+                yield return new WaitForSecondsRealtime(.4f);
+                CopyTuneApplyFixture("recovered-tune-apply");
+
+                var recovered=game.Profile;
+                game.DraftValues.payloadMassKg+=5;
+                float payload=game.DraftValues.payloadMassKg;
+                shell.Refresh();
+                yield return Click(input,"tuningApply");
+                yield return InventoryMoveWaitForState("Succeeded",15,"Ordinary Tune Apply publishes after the writer completes");
+                var applied=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,catalog);
+                Check(ReferenceEquals(game.Profile,recovered)&&!game.DraftDirty&&game.Profile.revision==revision+2&&
+                      game.Profile.SelectedCar.tune.payloadMassKg==payload&&applied.Commit==predecessor.Commit+2&&
+                      applied.LoadedProfile.SelectedCar.tune.payloadMassKg==payload&&applied.LoadedProfile.SelectedCar.paintHex==paint,
+                    "Ordinary Apply publishes into the selected live owner and preserves the saved paint.");
+                CopyTuneApplyFixture("ordinary-tune-apply");
+            }finally{
+                release.Set();
+                SqliteStateStore.FailureInjection=previous;
+            }
+        }
+
+        void CopyTuneApplyFixture(string name)
+        {
+            ProfileStore.Flush();
+            string source=ProfileStore.FilePath;
+            string destination=Path.Combine(folder,name+".sqlite3");
+            using(var current=new SqliteNative(source,true))current.Backup(destination);
+            File.Copy(source+".bak",destination+".bak");
         }
 
         IEnumerator RevealTune(WindowsKeyboardProbe input,string tab,string id)

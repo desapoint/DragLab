@@ -182,6 +182,10 @@ Garage Start commits payment, stock and the timed order together. Collect commit
 
 The scoped worker now handles direct Build sales of mounted and stored engines, loose sets and individual units. The Windows player verified all four routes, cancellation, rollback, one payout on retry, explicit recovery, and preservation of the unrelated cart. The Editor passed 79 assertions and independent review verified both save copies. S10 starts with Tune Apply. [Checkpoint evidence](save-refactor/EXECUTION.md#s09e-native-direct-inventory-sales).
 
+### S10a Windows acceptance
+
+Tuning Apply saves the selected car’s tune and paint together through the existing selected-owner lease and SQLite worker. The Windows replay and independent review verified exact rollback, acknowledgement loss, explicit recovery, one receipt per Apply, and durable reload. Proceed to S10b setup load. [Checkpoint evidence](save-refactor/EXECUTION.md#s10a-scoped-tune-apply-activation).
+
 ## Measurements and correctness gates
 
 S00 fixes disposable workloads at 1/5/20 owned cars and increasing loose-member/stock/history counts. Include fuel/oil/coolant service, stock+express checkout, cart edits, worn replacement, inventory move, rebuild/swap/sale, setup/tune, market-refresh race settlement, business claim, reset/load and recovery. Pin input hashes, content/physics revisions, seed/stream, epoch, reservation clock, settings, hardware and frame cap. Do not assume invented timings.

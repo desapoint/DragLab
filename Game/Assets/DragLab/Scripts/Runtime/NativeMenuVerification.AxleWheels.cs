@@ -16,6 +16,11 @@ namespace DragLab.Runtime
         IEnumerator AxleTuningChecks(WindowsKeyboardProbe input)
         {
             var original=game.Profile;string baseline=JsonUtility.ToJson(original);byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);
+            bool currentSave=game.UsesTypedNativeCheckout;
+            string backupPath=ProfileStore.FilePath+".bak";
+            byte[] backup=currentSave&&File.Exists(backupPath)?File.ReadAllBytes(backupPath):null;
+            var originalTune=original.SelectedCar.tune.Copy();
+            long originalRevision=original.revision,originalCommit=original.storageCommit;
             float radius=original.catalog.Spec(original.SelectedCar.vehicleId).wheelRadiusM/(float)DisplayUnits.MetresPerInch;
             var field=typeof(PrototypeGame).GetField("profile",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
             try{
@@ -49,11 +54,23 @@ namespace DragLab.Runtime
                 panel=shell.Root.Q<NativeStatsPanel>("tuningStats");
                 Check(panel.Q<Label>("statValue:axle:Front:tirePressure").text.Contains(" → ")&&panel.Q<Label>("statValue:axle:Rear:wheelMass").text.Contains(" → "),"Reusable axle disclosures show pressure/mass comparisons with current and proposed values");yield return Capture("tuning-axle-stats");
                 Check(baseline==JsonUtility.ToJson(game.Profile)&&File.ReadAllBytes(ProfileStore.FilePath).SequenceEqual(disk),"Axle selection and all draft edits preserve actual parts, wear, resources and saved bytes");
-                yield return Click(input,"tuningApply");var loaded=ProfileStore.Load();
+                yield return Click(input,"tuningApply");
+                if(currentSave)yield return InventoryMoveWaitForState("Succeeded",15,"Axle adjustments publish from the accepted Apply");
+                var loaded=currentSave?SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,game.Profile.catalog).LoadedProfile:ProfileStore.Load();
                 Check(loaded.SelectedCar.tune.frontWheelWidth==.5f&&loaded.SelectedCar.tune.rearWheelWidth==1.4f&&Math.Abs(loaded.SelectedCar.tune.AxlePressure(false)-rearPsi)<.001,"Explicit Apply durably saves independent front/rear settings");
                 yield return Click(input,"settingsButton");yield return Click(input,"cancelSettings");yield return TogglePresentationForChecks();yield return TogglePresentationForChecks();
                 Check(game.WheelTuneAxle==1&&game.DraftValues.frontWheelWidth==.5f,"Settings Cancel and Fixture presentation switch retain axle selection and the authoritative tune");
-            }finally{field.SetValue(game,original);ProfileStore.Flush();SqliteStateStore.Invalidate();File.WriteAllBytes(ProfileStore.FilePath,disk);game.WheelTuneAxle=0;game.BeginTuneDraft();shell.Refresh();}
+            }finally{
+                ProfileStore.Flush();SqliteStateStore.Invalidate();File.WriteAllBytes(ProfileStore.FilePath,disk);
+                if(currentSave&&backup!=null)File.WriteAllBytes(backupPath,backup);
+                var restored=currentSave?ProfileStore.Load(false):original;
+                field.SetValue(game,restored);game.settings=restored.driving;game.WheelTuneAxle=0;game.BeginTuneDraft();shell.Refresh();
+            }
+            if(currentSave)Check(game.Profile.revision==originalRevision&&game.Profile.storageCommit==originalCommit&&
+                ReservedBuildValues.SameTuneValues(game.Profile.SelectedCar.tune,originalTune)&&
+                File.ReadAllBytes(ProfileStore.FilePath).SequenceEqual(disk)&&
+                (backup==null||File.ReadAllBytes(backupPath).SequenceEqual(backup)),
+                "Axle replay restores the exact save copies and rebinds the original applied tune.");
             shell.Root.Q<ScrollView>("tuningPreviewScroll").scrollOffset=Vector2.zero;
             yield return new WaitForSecondsRealtime(.2f);
         }

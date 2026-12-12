@@ -18,7 +18,14 @@ namespace DragLab.Runtime
             if(!shell.Visible)yield return SetPresentationForChecks(true);var original=game.Profile;byte[] disk=File.ReadAllBytes(ProfileStore.FilePath),backup=File.Exists(ProfileStore.FilePath+".bak")?File.ReadAllBytes(ProfileStore.FilePath+".bak"):null;var profileField=typeof(PrototypeGame).GetField("profile",BindingFlags.Instance|BindingFlags.NonPublic);var catalog=original.catalog;
             try{
                 foreach(var vehicle in game.vehicles.Where(v=>v.spec.drive==DragLab.Domain.DriveType.AWD)){
-                    var p=PlayerProfile.New(DragLab.Domain.RuntimeEntropy.UtcNow.Ticks);p.SelectedCar.vehicleId=p.selectedVehicleId=vehicle.spec.id;MechanicsOwnership.Ensure(p,catalog);p.cash=1000000;p.reputation=1000;profileField.SetValue(game,p);game.settings=p.driving;game.ReturnToGarage();game.ClearNativeCart();game.DiscardPreviews();yield return Click(input,"navTuning");yield return Click(input,"tuningTabDrivetrain");
+                    var p=PlayerProfile.New(DragLab.Domain.RuntimeEntropy.UtcNow.Ticks);p.SelectedCar.vehicleId=p.selectedVehicleId=vehicle.spec.id;MechanicsOwnership.Ensure(p,catalog);p.cash=1000000;p.reputation=1000;
+                    bool currentSave=game.UsesTypedNativeCheckout;
+                    if(currentSave){
+                        var predecessor=SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,catalog);
+                        p.storageCommit=predecessor.Commit;
+                        p.revision=predecessor.OwnerReceipt.LedgerRevision;
+                    }
+                    profileField.SetValue(game,p);game.settings=p.driving;game.ReturnToGarage();game.ClearNativeCart();game.DiscardPreviews();yield return Click(input,"navTuning");yield return Click(input,"tuningTabDrivetrain");
                     Check(shell.Root.Q<Button>("tuneChoice:awdMode:0")==null&&shell.Root.Q("tuneReadout:awdMode")!=null,"OEM center type is an installed specification, not an unrestricted mode picker: "+vehicle.spec.id);
                     Check(shell.Root.Q<Slider>("tuneSlider:shaftInertia")==null&&shell.Root.Q<Toggle>("tuneSwitch:primaryFront")==null&&shell.Root.Q<Toggle>("tuneSwitch:isolateAxle")==null,"Primary axle, free-shaft properties and isolation cannot be changed in physical tuning");
                     PartOperations.Buy(p,catalog,p.SelectedCar.instanceId,catalog.Id(vehicle.spec.id,PartCategory.Controls,1),true);p.revision++;game.BeginTuneDraft();shell.Refresh();yield return null;Check(shell.Root.Q<NativeStatsPanel>("tuningStats").Proposed.Awd.mode==vehicle.spec.awd.mode,"Engine ECU does not change the OEM center system");
@@ -37,7 +44,12 @@ namespace DragLab.Runtime
                     PartOperations.Buy(p,catalog,p.SelectedCar.instanceId,vehicle.spec.id+"/TransferCase/RatioLocked",true);p.revision++;game.BeginTuneDraft();shell.Refresh();yield return new WaitForSecondsRealtime(.15f);shell.Root.Q<FloatField>("tuneNumber:centerRatio").value=1.5f;game.DraftValues.frontWheelDiameter=.8f;game.DraftValues.rearWheelDiameter=1.2f;shell.Refresh();yield return new WaitForSecondsRealtime(.15f);
                     var ratio=shell.Root.Q<NativeStatsPanel>("tuningStats").Proposed;Check(Math.Abs(ratio.Awd.LockedRatio-1.5)<.00001&&ratio.Awd.mode==AwdMode.LockedCenter&&!ratio.Inspection.warnings.Any(w=>w.title=="AWD tire rolling sizes differ"),"Ratio-capable transfer hardware previews matched unequal tire sizes");
                     string draft=JsonUtility.ToJson(game.DraftValues);yield return TogglePresentationForChecks();yield return TogglePresentationForChecks();Check(draft==JsonUtility.ToJson(game.DraftValues),"Fixture presentation switch preserves the exact hardware-bounded AWD draft");
-                    Check(game.ApplyTuneDraftNow()&&Math.Abs(game.Profile.SelectedCar.tune.awd.LockedRatio-1.5)<.00001,"Explicit Apply durably stores supported AWD calibration");Check(Math.Abs(ProfileStore.Load().SelectedCar.tune.awd.LockedRatio-1.5)<.00001,"Saved AWD ratio survives compressed-profile reload");
+                    if(currentSave)Check(ProfileStore.TrySave(p),"The isolated AWD hardware fixture owns its selected save: "+vehicle.spec.id+" · "+ProfileStore.Status);
+                    Check(game.ApplyTuneDraftNow(),"Explicit Apply accepts supported AWD calibration");
+                    if(currentSave)yield return InventoryMoveWaitForState("Succeeded",15,"AWD calibration publishes from the accepted Apply");
+                    Check(Math.Abs(game.Profile.SelectedCar.tune.awd.LockedRatio-1.5)<.00001,"Explicit Apply durably stores supported AWD calibration");
+                    var loaded=currentSave?SqliteStateStore.ReadSelectedAuthority(ProfileStore.FilePath,catalog).LoadedProfile:ProfileStore.Load();
+                    Check(Math.Abs(loaded.SelectedCar.tune.awd.LockedRatio-1.5)<.00001,"Saved AWD ratio survives disk reload");
                     if(vehicle.spec.id=="rally-sedan")yield return Capture("awd-hardware-ratio-applied");
                 }
             }finally{profileField.SetValue(game,original);game.settings=original.driving;game.ClearNativeCart();game.DiscardPreviews();ProfileStore.Flush();SqliteStateStore.Invalidate();File.WriteAllBytes(ProfileStore.FilePath,disk);if(backup!=null)File.WriteAllBytes(ProfileStore.FilePath+".bak",backup);game.QueueNativeNavigation("Garage");}
