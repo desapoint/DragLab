@@ -100,6 +100,8 @@ namespace DragLab.Domain
         internal Tune AfterTune => afterTune.Copy();
         internal string BeforePaint => beforePaint;
         internal string AfterPaint => afterPaint;
+        internal string InstalledId => installedId;
+        internal string GarageJobId => garageJobId;
         internal int BindingCount => bindings.Length;
         internal BindingProof BindingAt(int index) => bindings[index];
 
