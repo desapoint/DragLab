@@ -184,7 +184,7 @@ The scoped worker now handles direct Build sales of mounted and stored engines, 
 
 ### S10a Windows acceptance
 
-Tuning Apply saves the selected car’s tune and paint together through the existing selected-owner lease and SQLite worker. The Windows replay and independent review verified exact rollback, acknowledgement loss, explicit recovery, one receipt per Apply, and durable reload. Proceed to S10b setup load. [Checkpoint evidence](save-refactor/EXECUTION.md#s10a-scoped-tune-apply-activation).
+Tuning Apply saves the selected car’s tune and paint together through the existing selected-owner lease and SQLite worker. The Windows replay and independent review verified exact rollback, acknowledgement loss, explicit recovery, one receipt per Apply, and durable reload. Proceed to the bounded setup comparison projection in S10b. [Checkpoint evidence](save-refactor/EXECUTION.md#s10a-scoped-tune-apply-activation) · [S10b setup-load contract](save-refactor/S10B_SETUP_LOAD.md).
 
 ## Measurements and correctness gates
 
