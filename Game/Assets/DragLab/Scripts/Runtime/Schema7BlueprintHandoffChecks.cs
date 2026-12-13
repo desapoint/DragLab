@@ -21,6 +21,7 @@ namespace DragLab.Runtime
         const string PredecessorFlag = "--draglab-s10b-blueprint-handoff-predecessor";
         const string HandoffSuffix = ".schema-7-handoff";
         const string CandidateSuffix = ".schema-7-candidate";
+        const string RecoveryIntentSuffix = ".schema-7-recovery";
         const string PredecessorArchiveSuffix = ".schema-6.bak";
         const string FutureBackupReason = "cannot replace a recognized future recovery copy";
         static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -71,7 +72,7 @@ namespace DragLab.Runtime
             if (File.Exists(verification) || File.Exists(manifest)) throw new IOException("Use a new run name to retain prior handoff evidence.");
             File.WriteAllText(manifest,
                 "schema6-predecessor=" + Path.GetFullPath(predecessor) + Environment.NewLine +
-                "case-folders=interrupt-before-marker,interrupt-after-marker,interrupt-after-primary-commit,recover-newer-v7-backup,same-commit-different-owner-backup,stale-reset-floor,authority-floor,future-version,future-recovery-copy" + Environment.NewLine,
+                "case-folders=interrupt-before-marker,interrupt-after-marker,interrupt-after-primary-commit,recover-newer-v7-backup,same-commit-different-owner-backup,explicit-recovery-absent,explicit-recovery-corrupt,explicit-recovery-stale-floor,explicit-recovery-wrong-backup-version,explicit-recovery-wrong-version,explicit-recovery-future,recovery-intent-wal-retry,backup-worker-future-update,backup-worker-future-reset,stale-reset-floor,authority-floor,future-version,future-recovery-copy" + Environment.NewLine,
                 Utf8);
             checks = 0;
             report = new StringBuilder();
@@ -86,11 +87,14 @@ namespace DragLab.Runtime
                 var source = SqliteStateStore.ReadSelectedSchema6(predecessor, catalog);
                 Check(source.LoadedProfile != null && source.LoadedProfile.savedSetups.Count > 0,
                     "Pinned source is a populated authenticated schema-6 predecessor");
-                CheckInterruptedBeforeMarker(predecessor, output, catalog, source);
+                string establishedV7 = CheckInterruptedBeforeMarker(predecessor, output, catalog, source);
                 CheckInterruptedAfterMarker(predecessor, output, catalog, source);
                 CheckInterruptedAfterPrimaryCommit(predecessor, output, catalog, source);
-                CheckNewerSchema7BackupRecovery(predecessor, output, catalog, source);
-                CheckGuards(predecessor, output, catalog, sourceHash);
+                CheckNewerSchema7BackupRecovery(predecessor, establishedV7, output, catalog, source);
+                CheckGuards(predecessor, establishedV7, output, catalog, sourceHash);
+                CheckExplicitSchema7Recovery(predecessor, establishedV7, output, catalog, source);
+                CheckRecoveryIntentWalRetry(establishedV7, output, catalog);
+                CheckFutureBackupWorkerPreservation(establishedV7, output, catalog);
                 Check(sourceHash == HashFile(predecessor), "The caller-provided predecessor fixture remains byte-for-byte unchanged");
                 report.AppendLine("S10b schema-7 handoff RESULT PASS count=" + checks.ToString(CultureInfo.InvariantCulture));
                 Debug.Log("S10b schema-7 handoff RESULT PASS count=" + checks.ToString(CultureInfo.InvariantCulture));
@@ -104,7 +108,7 @@ namespace DragLab.Runtime
             finally { File.WriteAllText(verification, report.ToString(), Utf8); }
         }
 
-        static void CheckInterruptedBeforeMarker(string sourcePath, string output, MechanicalCatalog catalog,
+        static string CheckInterruptedBeforeMarker(string sourcePath, string output, MechanicalCatalog catalog,
             SqliteStateLoadResult source)
         {
             string path = CasePath(output, "interrupt-before-marker");
@@ -135,6 +139,7 @@ namespace DragLab.Runtime
                 "Durable staged candidate preserves the exact setup library");
             SqliteStateStore.InstallSelectedSchema7(path, catalog);
             CheckInstalled(path, catalog, source, "Retry after pre-marker interruption");
+            return path;
         }
 
         static void CheckInterruptedAfterPrimaryCommit(string sourcePath, string output, MechanicalCatalog catalog,
@@ -246,13 +251,11 @@ namespace DragLab.Runtime
             CheckInstalled(path, catalog, source, "Restore missing primary after marker interruption");
         }
 
-        static void CheckNewerSchema7BackupRecovery(string sourcePath, string output, MechanicalCatalog catalog,
+        static void CheckNewerSchema7BackupRecovery(string sourcePath, string establishedV7, string output, MechanicalCatalog catalog,
             SqliteStateLoadResult source)
         {
             string path = CasePath(output, "recover-newer-v7-backup");
-            CopyDatabase(sourcePath, path);
-            SqliteStateStore.InstallSelectedSchema7(path, catalog);
-            var installed = SqliteStateStore.ReadSelectedSchema7(path, catalog);
+            var installed = CopyEstablishedV7(establishedV7, path, catalog);
             var changed = installed.LoadedProfile;
             changed.savedSetups[0].name += " recovered";
             changed.revision++;
@@ -277,7 +280,7 @@ namespace DragLab.Runtime
             Check(source.Generation == installed.Generation, "Recovery case uses the same pinned predecessor generation");
         }
 
-        static void CheckGuards(string sourcePath, string output, MechanicalCatalog catalog, string sourceHash)
+        static void CheckGuards(string sourcePath, string establishedV7, string output, MechanicalCatalog catalog, string sourceHash)
         {
             string stale = CasePath(output, "stale-reset-floor");
             CopyDatabase(sourcePath, stale);
@@ -318,8 +321,7 @@ namespace DragLab.Runtime
 
             string differentOwner = CasePath(output, "same-commit-different-owner-backup");
             CopyDatabase(sourcePath, differentOwner);
-            CopyDatabase(sourcePath, differentOwner + ".bak");
-            SqliteStateStore.InstallSelectedSchema7(differentOwner + ".bak", catalog);
+            CopyDatabase(establishedV7 + ".bak", differentOwner + ".bak");
             using (var db = new SqliteNative(differentOwner + ".bak"))
                 db.Exec("UPDATE state_meta SET value=CAST(value AS INTEGER)+1 WHERE name='content_revision'");
             var sameCommitBackup = SqliteStateStore.ReadSelectedSchema7(differentOwner + ".bak", catalog);
@@ -336,6 +338,356 @@ namespace DragLab.Runtime
                 !File.Exists(differentOwner + HandoffSuffix),
                 "Same-commit backup with different owner metadata is preserved without handoff artifacts");
             Check(sourceHash == HashFile(sourcePath), "All guard cases preserve the source fixture bytes");
+        }
+
+        static void CheckExplicitSchema7Recovery(string sourcePath, string establishedV7, string output, MechanicalCatalog catalog,
+            SqliteStateLoadResult predecessor)
+        {
+            CheckRecoveryFromAbsentPrimary(establishedV7, output, catalog);
+            CheckRecoveryFromCorruptPrimary(establishedV7, output, catalog);
+            CheckRecoveryGuards(sourcePath, establishedV7, output, catalog, predecessor);
+        }
+
+        static void CheckRecoveryFromAbsentPrimary(string establishedV7, string output, MechanicalCatalog catalog)
+        {
+            string primary = CasePath(output, "explicit-recovery-absent");
+            var expected = CopyEstablishedV7(establishedV7, primary, catalog);
+            string backup = primary + ".bak";
+            var approved = SqliteStateStore.ReadSelectedSchema7(backup, catalog);
+            Check(SameIdentity(expected, approved) && SameBlueprints(expected.LoadedProfile, approved.LoadedProfile) &&
+                SameDatabaseRows(establishedV7 + ".bak", backup),
+                "Absent-primary recovery starts with the exact authenticated schema-7 backup");
+            string backupHash = HashFile(backup);
+            File.Delete(primary);
+            SqliteStateStore.RecoverSelectedSchema7(primary, backup, catalog);
+            var restored = SqliteStateStore.ReadSelectedSchema7(primary, catalog);
+            Check(restored.Commit == expected.Commit && restored.Generation == expected.Generation &&
+                SameBlueprints(expected.LoadedProfile, restored.LoadedProfile),
+                "Explicit recovery restores an absent v7 primary from its approved backup");
+            Check(HashFile(backup) == backupHash && UserVersion(primary) == 7 &&
+                File.ReadAllText(primary + SqliteStateStore.SelectedSchema7AuthoritySuffix, Utf8) == "7",
+                "Absent-primary recovery preserves the exact backup and established authority marker");
+        }
+
+        static void CheckRecoveryFromCorruptPrimary(string establishedV7, string output, MechanicalCatalog catalog)
+        {
+            string primary = CasePath(output, "explicit-recovery-corrupt");
+            var expected = CopyEstablishedV7(establishedV7, primary, catalog);
+            string backup = primary + ".bak";
+            string backupHash = HashFile(backup);
+            // Destroy the SQLite header so the primary is genuinely unreadable while its v7 authority remains established.
+            File.WriteAllBytes(primary, new byte[] { 0x44, 0x4c, 0x41, 0x42, 0x00, 0x01, 0x02 });
+            string corruptHash = HashFile(primary);
+            SqliteStateStore.RecoverSelectedSchema7(primary, backup, catalog);
+            var restored = SqliteStateStore.ReadSelectedSchema7(primary, catalog);
+            Check(restored.Commit == expected.Commit && restored.Generation == expected.Generation &&
+                SameBlueprints(expected.LoadedProfile, restored.LoadedProfile),
+                "Explicit recovery restores a genuinely corrupt established v7 primary");
+            Check(HashFile(backup) == backupHash && HashFile(primary) != corruptHash && UserVersion(primary) == 7,
+                "Corrupt-primary recovery publishes v7 while preserving the approved backup bytes");
+            Check(ArchivedPrimaryHasHash(primary, corruptHash),
+                "Raw damaged primary header is retained under the scoped corrupt archive name");
+
+            using (var db = new SqliteNative(primary))
+                db.Exec("UPDATE saved_setup_blueprints SET name=name||' unauthenticated' WHERE setup_ordinal=0");
+            string rowCorruptHash = HashFile(primary);
+            SqliteStateStore.RecoverSelectedSchema7(primary, backup, catalog);
+            var rowRestored = SqliteStateStore.ReadSelectedSchema7(primary, catalog);
+            Check(SameBlueprints(expected.LoadedProfile, rowRestored.LoadedProfile) && HashFile(backup) == backupHash,
+                "Explicit recovery restores recognizable schema-7 row damage from the exact backup");
+            Check(ArchivedPrimaryHasHash(primary, rowCorruptHash),
+                "Authenticated-header row damage is preserved under a scoped corrupt archive name");
+        }
+
+        static void CheckRecoveryGuards(string sourcePath, string establishedV7, string output, MechanicalCatalog catalog,
+            SqliteStateLoadResult predecessor)
+        {
+            string stale = CasePath(output, "explicit-recovery-stale-floor");
+            var staleState = CopyEstablishedV7(establishedV7, stale, catalog);
+            string staleBackup = stale + ".bak";
+            long oldGeneration = staleState.Generation;
+            File.Delete(stale);
+            File.WriteAllText(stale + ".reset-generation", checked(oldGeneration + 1).ToString(CultureInfo.InvariantCulture), Utf8);
+            AssertRecoveryRefusedWithoutChanges(stale, staleBackup, catalog, "committed reset floor",
+                "Recovery refuses a stale backup below the committed reset floor");
+
+            string wrongBackupFormat = CasePath(output, "explicit-recovery-wrong-backup-version");
+            CopyEstablishedV7(establishedV7, wrongBackupFormat, catalog);
+            string wrongBackupFile = wrongBackupFormat + ".bak";
+            CopyDatabase(sourcePath, wrongBackupFile);
+            File.Delete(wrongBackupFormat);
+            AssertRecoveryRefusedWithoutChanges(wrongBackupFormat, wrongBackupFile, catalog, "schema 7 candidate has the wrong version",
+                "Recovery refuses a schema-6 backup under the established v7 marker");
+
+            string wrongVersion = CasePath(output, "explicit-recovery-wrong-version");
+            CopyEstablishedV7(establishedV7, wrongVersion, catalog);
+            string wrongBackup = wrongVersion + ".bak";
+            CopyDatabase(sourcePath, wrongVersion);
+            File.WriteAllText(wrongVersion + SqliteStateStore.SelectedSchema7AuthoritySuffix, "7", Utf8);
+            AssertRecoveryRefusedWithoutChanges(wrongVersion, wrongBackup, catalog, "schema 7",
+                "Recovery refuses an older schema primary under the v7 authority floor");
+
+            string future = CasePath(output, "explicit-recovery-future");
+            CopyEstablishedV7(establishedV7, future, catalog);
+            string futureBackup = future + ".bak";
+            using (var db = new SqliteNative(future)) db.Exec("PRAGMA user_version=8");
+            AssertRecoveryRefusedWithoutChanges(future, futureBackup, catalog, "future",
+                "Recovery refuses a recognized future primary");
+            Check(predecessor.Generation >= 0, "Recovery guard cases use the pinned populated predecessor");
+        }
+
+        static void AssertRecoveryRefusedWithoutChanges(string primary, string backup, MechanicalCatalog catalog,
+            string reason, string label)
+        {
+            string before = FileFamilySnapshot(primary);
+            Reject(() => SqliteStateStore.RecoverSelectedSchema7(primary, backup, catalog), reason, label);
+            Check(FileFamilySnapshot(primary) == before, label + " preserves primary, backup, marker and sidecar bytes");
+        }
+
+        static void CheckFutureBackupWorkerPreservation(string establishedV7, string output, MechanicalCatalog catalog)
+        {
+            string updatePath = CasePath(output, "backup-worker-future-update");
+            CopyEstablishedV7(establishedV7, updatePath, catalog);
+            SqliteStateStore.DrainBackups();
+            string updateBackup = updatePath + ".bak";
+            MarkRecognizedFutureDatabase(updateBackup);
+            string updateBackupHash = HashFile(updateBackup);
+            string updateBackupFamily = SidecarFamilySnapshot(updateBackup);
+            var before = SqliteStateStore.ReadSelectedSchema7(updatePath, catalog);
+            var profile = before.LoadedProfile;
+            string id = profile.savedSetups[0].id;
+            SavedSetups.Rename(profile, id, "Handoff update");
+            profile.revision++;
+            WriteSchema7(profile, updatePath, reset: false);
+            Check(HashFile(updateBackup) == updateBackupHash && UserVersion(updateBackup) == 8 &&
+                SidecarFamilySnapshot(updateBackup) == updateBackupFamily,
+                "Ordinary v7 backup worker preserves a known-app future recovery copy byte-for-byte");
+            Check(SameBlueprints(profile, SqliteStateStore.ReadSelectedSchema7(updatePath, catalog).LoadedProfile),
+                "Ordinary update commits the new v7 setup state despite retaining the future backup");
+
+            string resetPath = CasePath(output, "backup-worker-future-reset");
+            CopyEstablishedV7(establishedV7, resetPath, catalog);
+            SqliteStateStore.DrainBackups();
+            string resetBackup = resetPath + ".bak";
+            MarkRecognizedFutureDatabase(resetBackup);
+            string resetBackupHash = HashFile(resetBackup);
+            string resetBackupFamily = SidecarFamilySnapshot(resetBackup);
+            var prior = SqliteStateStore.ReadSelectedSchema7(resetPath, catalog);
+            var reset = prior.LoadedProfile.RestartKeepingPreferences(639301248000000000L + TimeSpan.TicksPerDay);
+            reset.storageCommit = prior.Commit;
+            MechanicsOwnership.Ensure(reset, catalog);
+            WriteSchema7(reset, resetPath, reset: true);
+            var afterReset = SqliteStateStore.ReadSelectedSchema7(resetPath, catalog);
+            Check(HashFile(resetBackup) == resetBackupHash && UserVersion(resetBackup) == 8 &&
+                SidecarFamilySnapshot(resetBackup) == resetBackupFamily,
+                "Synchronous v7 reset backup path preserves a known-app future recovery copy byte-for-byte");
+            Check(afterReset.Generation == prior.Generation + 1 && afterReset.LoadedProfile.savedSetups.Count == 0,
+                "Reset commits the new v7 generation while retaining the future backup");
+        }
+
+        static void CheckRecoveryIntentWalRetry(string establishedV7, string output, MechanicalCatalog catalog)
+        {
+            string primary = CasePath(output, "recovery-intent-wal-retry");
+            var older = CopyEstablishedV7(establishedV7, primary, catalog);
+            byte[] olderMain;
+            using (var db = new SqliteNative(primary))
+            {
+                if (!string.Equals(db.Scalar("PRAGMA journal_mode=WAL"), "wal", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Unable to prepare the disposable v7 WAL recovery fixture.");
+            }
+            olderMain = File.ReadAllBytes(primary);
+            report.AppendLine("recovery-wal-fixture-main=" + primary);
+            report.AppendLine("recovery-wal-fixture-backup=" + primary + ".bak");
+            report.AppendLine("recovery-wal-fixture-intent=" + primary + RecoveryIntentSuffix);
+
+            var newerProfile = SqliteStateStore.ReadSelectedSchema7(primary, catalog).LoadedProfile;
+            SavedSetups.Rename(newerProfile, newerProfile.savedSetups[0].id, "Newer WAL recovery target");
+            newerProfile.revision++;
+            WriteSchema7(newerProfile, primary, reset: false);
+            var target = SqliteStateStore.ReadSelectedSchema7(primary + ".bak", catalog);
+            Check(target.Commit > older.Commit && SameBlueprints(newerProfile, target.LoadedProfile),
+                "Recovery WAL scenario has an exact authenticated backup newer than its primary");
+            string backupHash = HashFile(primary + ".bak");
+            string backupFamily = SidecarFamilySnapshot(primary + ".bak");
+
+            // Regress the main file to a healthy earlier v7 transaction while
+            // retaining the newer authenticated backup and authority marker.
+            foreach (string suffix in new[] { "-wal", "-shm", "-journal" })
+                if (File.Exists(primary + suffix)) File.Delete(primary + suffix);
+            File.WriteAllBytes(primary, olderMain);
+            using (var keeper = new SqliteNative(primary))
+            {
+                if (!string.Equals(keeper.Scalar("PRAGMA journal_mode=WAL"), "wal", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Unable to enable WAL for the recovery intent fixture.");
+                byte[] pinnedMain = ReadSharedBytes(primary);
+                if (!pinnedMain.SequenceEqual(olderMain))
+                    throw new InvalidDataException("WAL setup changed the pinned older main database bytes.");
+
+                keeper.Exec("BEGIN IMMEDIATE");
+                keeper.Exec("UPDATE saved_setup_blueprints SET name=name||' unauthenticated' WHERE setup_ordinal=0");
+                keeper.Exec("COMMIT");
+                string walPath = primary + "-wal";
+                string shmPath = primary + "-shm";
+                if (!File.Exists(walPath)) throw new InvalidDataException("Typed-row corruption did not produce a WAL sidecar.");
+                byte[] originalWal = ReadSharedBytes(walPath);
+                byte[] originalShm = File.Exists(shmPath) ? ReadSharedBytes(shmPath) : null;
+                Check(!File.Exists(primary + "-journal"), "WAL fault fixture has no rollback-journal sidecar");
+                string mainHash = HashBytes(pinnedMain);
+                string walHash = HashBytes(originalWal);
+                var blockedWrite = SqliteStateStore.CaptureSchema4Legacy(older.LoadedProfile, Application.version, null,
+                    SqliteStateStore.SelectedSchema7Version);
+                var previous = SqliteStateStore.FailureInjection;
+                bool reached = false;
+                try
+                {
+                    SqliteStateStore.FailureInjection = step =>
+                    {
+                        if (step != "selected-schema7:recovery-intent-durable") return;
+                        reached = true;
+                        throw new IOException("recovery interrupted after durable intent");
+                    };
+                    Reject(() => SqliteStateStore.RecoverSelectedSchema7(primary, primary + ".bak", catalog),
+                        "recovery interrupted after durable intent", "Recovery intent fault injection");
+                }
+                finally { SqliteStateStore.FailureInjection = previous; }
+
+                string intentPath = primary + RecoveryIntentSuffix;
+                Check(reached && File.Exists(intentPath) && HashFile(primary) == mainHash &&
+                    HashFile(walPath) == walHash && HashFile(primary + ".bak") == backupHash,
+                    "Durable intent interruption retains exact main, effective WAL and approved backup bytes");
+                Reject(() => SqliteStateStore.WriteSelectedSchema4(primary, blockedWrite), "Finish the selected migration",
+                    "Ordinary v7 writer refuses a pending recovery intent before opening the database");
+                Check(HashFile(primary) == mainHash && HashFile(walPath) == walHash && HashFile(primary + ".bak") == backupHash,
+                    "Pending-intent writer refusal leaves the live main, WAL and backup unchanged");
+                Check(SqliteStateStore.ReadSelectedSchema7(primary + ".bak", catalog).Commit == target.Commit,
+                    "Approved recovery target remains independently readable while intent is pending");
+
+                string intentText = File.ReadAllText(intentPath, Utf8);
+                string[] intentFields = intentText.Split('|');
+                if (intentFields.Length < 2 || intentFields[0] != "S07R1" ||
+                    !Guid.TryParseExact(intentFields[1], "N", out _))
+                    throw new InvalidDataException("Durable schema-7 recovery intent does not expose its stable archive token.");
+                Check(intentFields.Length == 8 && intentFields[3] == mainHash && intentFields[4] == walHash &&
+                    intentFields[5] == "ephemeral" && intentFields[6] == "absent",
+                    "Recovery intent pins the exact raw main and WAL while marking transient SHM separately");
+                string archiveStem = primary + ".corrupt-" + intentFields[1];
+                string archivedWal = archiveStem + "-wal";
+                string archivedShm = archiveStem + "-shm";
+                report.AppendLine("recovery-intent-path=" + intentPath);
+                report.AppendLine("recovery-original-main-archive=" + archiveStem);
+                report.AppendLine("recovery-original-wal-archive=" + archivedWal);
+                report.AppendLine("recovery-approved-backup=" + primary + ".bak");
+                File.AppendAllText(Path.Combine(output, "source-manifest.txt"),
+                    "recovery-intent=" + intentPath + Environment.NewLine +
+                    "recovery-target-backup=" + primary + ".bak" + Environment.NewLine +
+                    "recovery-token-archive-main=" + archiveStem + Environment.NewLine +
+                    "recovery-token-archive-wal=" + archivedWal + Environment.NewLine +
+                    "recovery-token-archive-shm=" + archivedShm + Environment.NewLine,
+                    Utf8);
+                Check(!File.Exists(archivedWal), "Intent is durable before its WAL sidecar is archived");
+
+                keeper.Dispose();
+                foreach (string suffix in new[] { "-wal", "-shm", "-journal" })
+                    if (File.Exists(primary + suffix)) File.Delete(primary + suffix);
+                File.WriteAllBytes(primary, pinnedMain);
+                File.WriteAllBytes(archivedWal, originalWal);
+                if (originalShm != null) File.WriteAllBytes(archivedShm, originalShm);
+                Check(HashFile(primary) == mainHash && HashFile(archivedWal) == walHash,
+                    "Crash simulation restores the intent-pinned healthy main and relocates the original WAL by token");
+                string olderProbe = Path.Combine(Path.GetDirectoryName(primary), "pinned-main-probe.sqlite3");
+                File.WriteAllBytes(olderProbe, pinnedMain);
+                using (var db = new SqliteNative(olderProbe, true, create: false))
+                    Check(db.Scalar("SELECT value FROM state_meta WHERE name='commit_id'") == older.Commit.ToString(CultureInfo.InvariantCulture),
+                        "Restored raw main is the earlier healthy v7 commit while recovery intent remains pending");
+
+                previous = SqliteStateStore.FailureInjection;
+                bool published = false;
+                try
+                {
+                    SqliteStateStore.FailureInjection = step =>
+                    {
+                        if (step != "selected-schema7:recovery-primary-published") return;
+                        published = true;
+                        throw new IOException("recovery interrupted after primary publication");
+                    };
+                    Reject(() => SqliteStateStore.RecoverSelectedSchema7(primary, primary + ".bak", catalog),
+                        "recovery interrupted after primary publication", "Recovery fault after publishing the approved target");
+                }
+                finally { SqliteStateStore.FailureInjection = previous; }
+                var publishedState = SqliteStateStore.ReadSelectedSchema7(primary, catalog);
+                Check(published && publishedState.Commit == target.Commit &&
+                    SameBlueprints(target.LoadedProfile, publishedState.LoadedProfile) && File.Exists(intentPath),
+                    "Post-publication interruption leaves the exact target live while intent remains durable");
+                Check(HashFile(primary + ".bak") == backupHash && SidecarFamilySnapshot(primary + ".bak") == backupFamily &&
+                    HashFile(archiveStem) == mainHash && HashFile(archivedWal) == walHash,
+                    "Post-publication interruption retains exact backup and token-matched archives");
+
+                var restored = SqliteStateStore.RecoverSelectedSchema7(primary, primary + ".bak", catalog);
+                Check(restored.Commit == target.Commit && restored.Generation == target.Generation &&
+                    SameBlueprints(target.LoadedProfile, restored.LoadedProfile),
+                    "Durable intent retry recognizes its already-published target and retires cleanly");
+                Check(HashFile(primary + ".bak") == backupHash && SidecarFamilySnapshot(primary + ".bak") == backupFamily,
+                    "Intent retry preserves the exact approved backup and sidecars");
+                Check(!File.Exists(intentPath) && File.Exists(primary + SqliteStateStore.SelectedSchema7AuthoritySuffix) &&
+                    File.ReadAllText(primary + SqliteStateStore.SelectedSchema7AuthoritySuffix, Utf8) == "7" &&
+                    HashFile(archiveStem) == mainHash && HashFile(archivedWal) == walHash &&
+                    (originalShm == null || File.Exists(archivedShm) && HashFile(archivedShm) == HashBytes(originalShm)),
+                    "Successful intent retry retires only the intent while retaining the marker and token-matched crash archive");
+            }
+        }
+
+        static SqliteStateLoadResult CopyEstablishedV7(string establishedV7, string primary, MechanicalCatalog catalog)
+        {
+            CopyDatabase(establishedV7, primary);
+            CopyDatabase(establishedV7 + ".bak", primary + ".bak");
+            File.WriteAllText(primary + SqliteStateStore.SelectedSchema7AuthoritySuffix, "7", Utf8);
+            var copiedPrimary = SqliteStateStore.ReadSelectedSchema7(primary, catalog);
+            var copiedBackup = SqliteStateStore.ReadSelectedSchema7(primary + ".bak", catalog);
+            Check(SameIdentity(copiedPrimary, copiedBackup) &&
+                SameBlueprints(copiedPrimary.LoadedProfile, copiedBackup.LoadedProfile) &&
+                SameDatabaseRows(establishedV7, primary) && SameDatabaseRows(establishedV7 + ".bak", primary + ".bak"),
+                "Disposable v7 primary and backup authenticate as exact copies of the pinned base");
+            return copiedPrimary;
+        }
+
+        static void MarkRecognizedFutureDatabase(string path)
+        {
+            using (var db = new SqliteNative(path)) db.Exec("PRAGMA user_version=8");
+        }
+
+        static void WriteSchema7(PlayerProfile profile, string path, bool reset)
+        {
+            var snapshot = SqliteStateStore.CaptureSchema4Legacy(profile, Application.version, null,
+                SqliteStateStore.SelectedSchema7Version);
+            SqliteStateStore.WriteSelectedSchema4(path, snapshot, reset);
+            SqliteStateStore.DrainBackups();
+        }
+
+        static string FileFamilySnapshot(string primary)
+        {
+            string directory = Path.GetDirectoryName(primary);
+            return string.Join("\n", Directory.GetFiles(directory)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .Select(path => Path.GetFileName(path) + "=" + HashFile(path)));
+        }
+
+        static bool ArchivedPrimaryHasHash(string primary, string expectedHash)
+        {
+            string directory = Path.GetDirectoryName(primary);
+            string prefix = Path.GetFileName(primary) + ".corrupt-";
+            return Directory.GetFiles(directory).Any(path => Path.GetFileName(path).StartsWith(prefix, StringComparison.Ordinal) &&
+                HashFile(path) == expectedHash);
+        }
+
+        static string SidecarFamilySnapshot(string database)
+        {
+            string directory = Path.GetDirectoryName(database);
+            string name = Path.GetFileName(database);
+            return string.Join("\n", Directory.GetFiles(directory)
+                .Where(path => Path.GetFileName(path) == name || Path.GetFileName(path).StartsWith(name + ".", StringComparison.Ordinal) ||
+                    Path.GetFileName(path).StartsWith(name + "-", StringComparison.Ordinal))
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .Select(path => Path.GetFileName(path) + "=" + HashFile(path)));
         }
 
         static void CheckInstalled(string path, MechanicalCatalog catalog, SqliteStateLoadResult source, string label)
@@ -411,7 +763,23 @@ namespace DragLab.Runtime
         static string HashFile(string path)
         {
             using (var sha = SHA256.Create())
-            using (var input = File.OpenRead(path)) return Convert.ToBase64String(sha.ComputeHash(input));
+            using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                return Convert.ToBase64String(sha.ComputeHash(input));
+        }
+
+        static byte[] ReadSharedBytes(string path)
+        {
+            using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var memory = new MemoryStream())
+            {
+                input.CopyTo(memory);
+                return memory.ToArray();
+            }
+        }
+
+        static string HashBytes(byte[] bytes)
+        {
+            using (var sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(bytes));
         }
 
         static string Argument(string[] args, string name)

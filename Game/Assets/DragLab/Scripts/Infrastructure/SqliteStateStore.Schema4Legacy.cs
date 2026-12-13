@@ -98,6 +98,7 @@ namespace DragLab.Infrastructure
                             return;
                         RequireStableSelectedAuthority(path, expectedSchema);
                         string recovery = path + ".bak";
+                        if (expectedSchema == SelectedSchema7Version) RejectFutureSelectedSchema7Backup(path);
                         if (File.Exists(recovery) && IsSelfContainedBackup(recovery))
                         {
                             if (RecoveryCopyIsNewer(recovery, version, generation, commit)) return;

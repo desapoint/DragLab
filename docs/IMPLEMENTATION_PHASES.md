@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10b established schema-7 recovery verified.** The Editor passed 101 recovery and 58 active schema-6 regression checks. A real SQLite WAL fixture verified durable recovery intent, staged publication, retry and retained archives. Windows packaging matched 2,366 paths. The ordinary selected slot still uses schema 6 pending the runtime cutover. [S10b recovery evidence](save-refactor/EXECUTION.md#s10b-established-schema-7-recovery-and-backup-protection).
+
 **S10b explicit schema-7 handoff verified.** The Editor passed 53 handoff and 58 active schema-6 regression checks. The Windows build matched 2,366 authored paths. The explicit route preserves the authenticated predecessor and recovers interrupted migrations. The normal game remains on schema 6 pending selected recovery and writer cutover. [S10b handoff evidence](save-refactor/EXECUTION.md#s10b-explicit-schema-7-handoff-and-resume).
 
 **S10b opt-in schema-7 writer verified.** The Editor passed 78 migration and writer checks plus 58 active schema-6 regression checks. Windows packaging matched 2,362 authored paths. The schema-7 bridge writes fresh saves, setup edits and reset data through explicit test entry points. The active authority is still schema 6. [S10b writer evidence](save-refactor/EXECUTION.md#s10b-opt-in-schema-7-writer-bridge).

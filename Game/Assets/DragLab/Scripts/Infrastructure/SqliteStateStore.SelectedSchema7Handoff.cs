@@ -1,6 +1,9 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
 
@@ -10,6 +13,7 @@ namespace DragLab.Infrastructure
     {
         internal const string SelectedSchema7HandoffSuffix = ".schema-7-handoff";
         internal const string SelectedSchema7CandidateSuffix = ".schema-7-candidate";
+        internal const string SelectedSchema7RecoverySuffix = ".schema-7-recovery";
 
         /// <summary>
         /// Explicitly upgrades an authenticated schema-6 selected save. This is
@@ -24,6 +28,8 @@ namespace DragLab.Infrastructure
             RequirePreparedSelectedSchema7();
             lock (gate)
             {
+                if (File.Exists(path + SelectedSchema7RecoverySuffix))
+                    return ResumeSelectedSchema7Recovery(path, catalog);
                 if (File.Exists(path + SelectedSchema5HandoffSuffix) || File.Exists(path + SelectedSchema6HandoffSuffix))
                     throw new NotSupportedException("Finish the selected schema 5 or schema 6 handoff before installing schema 7.");
                 ResumeSelectedSchema7Handoff(path, catalog);
@@ -50,8 +56,389 @@ namespace DragLab.Infrastructure
             }
         }
 
+        /// <summary>
+        /// Explicitly restores a missing or damaged established schema-7 primary
+        /// from its canonical authenticated recovery copy. This is not part of
+        /// the default schema-6 ProfileStore recovery dispatch.
+        /// </summary>
+        internal static SqliteStateLoadResult RecoverSelectedSchema7(string primary, string backup, MechanicalCatalog catalog)
+        {
+            if (string.IsNullOrWhiteSpace(primary)) throw new ArgumentException("A selected primary path is required.", nameof(primary));
+            if (catalog == null) throw new ArgumentNullException(nameof(catalog));
+            primary = Path.GetFullPath(primary);
+            backup = string.IsNullOrWhiteSpace(backup) ? primary + ".bak" : Path.GetFullPath(backup);
+            if (!string.Equals(backup, primary + ".bak", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Schema 7 recovery must use the canonical .bak path.");
+            RequirePreparedSelectedSchema7();
+
+            lock (gate)
+            {
+                RequireEstablishedSelectedSchema7(primary);
+                if (File.Exists(primary + SelectedSchema7RecoverySuffix))
+                    return ResumeSelectedSchema7Recovery(primary, catalog);
+                if (HasSelectedMigrationHandoff(primary))
+                    throw new InvalidDataException("Finish the selected schema migration before schema 7 recovery.");
+
+                long resetFloor = Math.Max(ReadSelectedResetMarker(primary), ResetFloor(primary));
+                HandoffIdentity damagedPrimaryIdentity = null;
+                if (File.Exists(primary))
+                {
+                    if (IsDatabase(primary))
+                    {
+                        using (var db = new SqliteNative(primary, true, create: false))
+                        {
+                            db.Exec("BEGIN");
+                            try
+                            {
+                                ClassifySelectedSchema4Pragmas(db, allowSchema7: true);
+                                if (db.Scalar("PRAGMA user_version") != SelectedSchema7Version.ToString(CultureInfo.InvariantCulture))
+                                    throw new NotSupportedException("Schema 7 recovery refuses an older-format primary.");
+                                if (VerifySelectedAuthorityIdentity(db, allowSchema7: true) != SelectedSchema7Version)
+                                    throw new InvalidDataException("Selected primary has an invalid schema 7 identity.");
+                                if (db.Scalar("SELECT COUNT(*) FROM profile_economy") != "0") ValidateSelectedLogicalContract(db);
+                                damagedPrimaryIdentity = ReadSelectedSchema7MetadataIdentity(db);
+                                if (damagedPrimaryIdentity.Generation < resetFloor)
+                                    throw new NotSupportedException("Selected primary predates the committed reset floor.");
+                                try
+                                {
+                                    var current = ReadSelectedSchema7InTransaction(db, catalog);
+                                    db.Exec("COMMIT");
+                                    return current;
+                                }
+                                catch (InvalidDataException)
+                                {
+                                    // The authenticated schema/header is valid;
+                                    // row damage may use the exact v7 recovery copy.
+                                }
+                            }
+                            finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+                        }
+                    }
+                    // A non-SQLite header is treated as a damaged primary. File
+                    // open/read errors from IsDatabase are intentionally allowed
+                    // to propagate instead of being treated as corruption.
+                }
+
+                var recoveredIdentity = VerifyV7Copy(backup, catalog, requireCommittedProfile: true);
+                if (recoveredIdentity.Generation < resetFloor)
+                    throw new NotSupportedException("Schema 7 recovery copy predates the committed reset floor.");
+                if (damagedPrimaryIdentity != null)
+                {
+                    if (recoveredIdentity.Generation < damagedPrimaryIdentity.Generation ||
+                        recoveredIdentity.Generation == damagedPrimaryIdentity.Generation &&
+                        recoveredIdentity.Commit < damagedPrimaryIdentity.Commit)
+                        throw new NotSupportedException("Schema 7 recovery copy is older than the damaged primary.");
+                    if (recoveredIdentity.Generation == damagedPrimaryIdentity.Generation &&
+                        recoveredIdentity.Commit == damagedPrimaryIdentity.Commit &&
+                        !SameIdentity(damagedPrimaryIdentity, recoveredIdentity))
+                        throw new NotSupportedException("Schema 7 recovery copy differs from the damaged primary at the same commit.");
+                }
+
+                BeginSelectedSchema7Recovery(primary, backup, recoveredIdentity, catalog);
+                return ResumeSelectedSchema7Recovery(primary, catalog);
+            }
+        }
+
+        static void RequireEstablishedSelectedSchema7(string primary)
+        {
+            string authority = primary + SelectedSchema7AuthoritySuffix;
+            if (!File.Exists(authority))
+                throw new NotSupportedException("Schema 7 recovery requires established schema 7 authority.");
+            string value = File.ReadAllText(authority, System.Text.Encoding.UTF8);
+            if (value != SelectedSchema7Version.ToString(CultureInfo.InvariantCulture))
+                throw new InvalidDataException("Selected schema 7 authority marker is invalid.");
+        }
+
+        static HandoffIdentity ReadSelectedSchema7MetadataIdentity(SqliteNative db)
+        {
+            long Required(string name)
+            {
+                string text = Meta(db, name);
+                if (!long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value) || value < 0)
+                    throw new InvalidDataException("Selected schema 7 primary has invalid ownership metadata.");
+                return value;
+            }
+            string physics = Meta(db, "physics_identity");
+            string digest = Meta(db, "records_digest");
+            if (string.IsNullOrEmpty(physics) || string.IsNullOrEmpty(digest))
+                throw new InvalidDataException("Selected schema 7 primary has incomplete ownership metadata.");
+            return new HandoffIdentity(Required("reset_generation"), Required("commit_id"),
+                Required("ledger_revision"), Required("content_revision"), physics, digest);
+        }
+
+        sealed class SelectedSchema7RecoveryIntent
+        {
+            internal readonly string Token;
+            internal readonly HandoffIdentity Target;
+            internal readonly string PrimaryHash;
+            internal readonly string[] SidecarHashes;
+
+            internal SelectedSchema7RecoveryIntent(string token, HandoffIdentity target, string primaryHash, string[] sidecarHashes)
+            { Token = token; Target = target; PrimaryHash = primaryHash; SidecarHashes = sidecarHashes; }
+        }
+
+        static readonly string[] SelectedSchema7RecoverySidecars = { "-wal", "-shm", "-journal" };
+
+        static void BeginSelectedSchema7Recovery(string primary, string backup, HandoffIdentity target, MechanicalCatalog catalog)
+        {
+            string marker = primary + SelectedSchema7RecoverySuffix;
+            if (File.Exists(marker)) throw new InvalidDataException("A selected schema 7 recovery intent is already pending.");
+            string stage = primary + ".schema-7-restore";
+            try
+            {
+                var intent = CaptureSelectedSchema7RecoveryIntent(primary, target);
+                CopySelfContained(backup, stage);
+                RequireSameIdentity(target, VerifyV7Copy(stage, catalog, requireCommittedProfile: true),
+                    "Schema 7 recovery stage differs from its authenticated backup.");
+                if (target.Generation < Math.Max(ReadSelectedResetMarker(primary), ResetFloor(primary)))
+                    throw new NotSupportedException("Schema 7 recovery copy predates the committed reset floor.");
+                VerifySelectedSchema7RecoverySource(primary, intent);
+                AtomicText(marker, EncodeSelectedSchema7RecoveryIntent(intent));
+                FailureInjection?.Invoke("selected-schema7:recovery-intent-durable");
+            }
+            finally { DeleteFamily(stage); }
+        }
+
+        static SqliteStateLoadResult ResumeSelectedSchema7Recovery(string primary, MechanicalCatalog catalog)
+        {
+            RequireEstablishedSelectedSchema7(primary);
+            if (File.Exists(primary + SelectedSchema5HandoffSuffix) || File.Exists(primary + SelectedSchema6HandoffSuffix) ||
+                File.Exists(primary + SelectedSchema7HandoffSuffix))
+                throw new InvalidDataException("A competing selected schema migration prevents schema 7 recovery.");
+
+            string marker = primary + SelectedSchema7RecoverySuffix;
+            if (!File.Exists(marker)) throw new FileNotFoundException("Selected schema 7 recovery intent is missing.", marker);
+            var intent = DecodeSelectedSchema7RecoveryIntent(File.ReadAllText(marker, Encoding.UTF8));
+            string backup = primary + ".bak";
+            var approved = VerifyV7Copy(backup, catalog, requireCommittedProfile: true);
+            RequireSameIdentity(intent.Target, approved, "Selected schema 7 backup changed after recovery was authorized.");
+            long resetFloor = Math.Max(ReadSelectedResetMarker(primary), ResetFloor(primary));
+            if (approved.Generation < resetFloor)
+                throw new NotSupportedException("Schema 7 recovery copy predates the committed reset floor.");
+
+            if ((!string.Equals(HashRawFile(primary), intent.PrimaryHash, StringComparison.Ordinal) ||
+                 File.Exists(SelectedSchema7RecoveryArchivePath(primary, intent))) &&
+                IsSelectedSchema7RecoveryTargetLive(primary, intent.Target, catalog))
+            {
+                VerifySelectedSchema7RecoveryArchives(primary, intent, published: true);
+                if (approved.Generation < Math.Max(ReadSelectedResetMarker(primary), ResetFloor(primary)))
+                    throw new NotSupportedException("Schema 7 recovery copy predates the committed reset floor.");
+                File.Delete(marker);
+                FailureInjection?.Invoke("selected-schema7:recovery-intent-retired");
+                return ReadSelectedSchema7(primary, catalog);
+            }
+
+            VerifySelectedSchema7RecoverySource(primary, intent);
+            string stage = primary + ".schema-7-restore";
+            try
+            {
+                CopySelfContained(backup, stage);
+                RequireSameIdentity(intent.Target, VerifyV7Copy(stage, catalog, requireCommittedProfile: true),
+                    "Schema 7 recovery stage differs from its authenticated backup.");
+                if (approved.Generation < Math.Max(ReadSelectedResetMarker(primary), ResetFloor(primary)))
+                    throw new NotSupportedException("Schema 7 recovery copy predates the committed reset floor.");
+
+                ArchiveSelectedSchema7RecoverySidecars(primary, intent);
+                FailureInjection?.Invoke("selected-schema7:recovery-sidecars-archived");
+                VerifySelectedSchema7RecoverySource(primary, intent);
+                VerifySelectedSchema7RecoveryArchives(primary, intent, published: false);
+                if (approved.Generation < Math.Max(ReadSelectedResetMarker(primary), ResetFloor(primary)))
+                    throw new NotSupportedException("Schema 7 recovery copy predates the committed reset floor.");
+
+                string archive = SelectedSchema7RecoveryArchivePath(primary, intent);
+                if (intent.PrimaryHash == "absent") File.Move(stage, primary);
+                else File.Replace(stage, primary, archive);
+                Invalidate();
+                FailureInjection?.Invoke("selected-schema7:recovery-primary-published");
+
+                RequireSameIdentity(intent.Target, VerifyV7Copy(primary, catalog, requireCommittedProfile: true),
+                    "Published schema 7 primary differs from its approved recovery copy.");
+                VerifySelectedSchema7RecoveryArchives(primary, intent, published: true);
+                if (approved.Generation < Math.Max(ReadSelectedResetMarker(primary), ResetFloor(primary)))
+                    throw new NotSupportedException("Schema 7 recovery copy predates the committed reset floor.");
+                File.Delete(marker);
+                FailureInjection?.Invoke("selected-schema7:recovery-intent-retired");
+                return ReadSelectedSchema7(primary, catalog);
+            }
+            finally { DeleteFamily(stage); }
+        }
+
+        static SelectedSchema7RecoveryIntent CaptureSelectedSchema7RecoveryIntent(string primary, HandoffIdentity target)
+        {
+            string token;
+            string archive;
+            do
+            {
+                token = Guid.NewGuid().ToString("N");
+                archive = primary + ".corrupt-" + token;
+            }
+            while (File.Exists(archive) || SelectedSchema7RecoverySidecars.Any(suffix => File.Exists(archive + suffix)));
+
+            string[] sidecarHashes = SelectedSchema7RecoverySidecars
+                .Select(suffix => suffix == "-shm" ? "ephemeral" : HashRawFile(primary + suffix)).ToArray();
+            return new SelectedSchema7RecoveryIntent(token, target, HashRawFile(primary), sidecarHashes);
+        }
+
+        static string EncodeSelectedSchema7RecoveryIntent(SelectedSchema7RecoveryIntent intent)
+        {
+            if (intent == null) throw new ArgumentNullException(nameof(intent));
+            string target = Convert.ToBase64String(Encoding.UTF8.GetBytes(EncodeHandoff(intent.Target, intent.Target)));
+            string body = string.Join("|", "S07R1", intent.Token, target, intent.PrimaryHash,
+                string.Join("|", intent.SidecarHashes));
+            return body + "|" + Hash(body);
+        }
+
+        static SelectedSchema7RecoveryIntent DecodeSelectedSchema7RecoveryIntent(string text)
+        {
+            var fields = (text ?? string.Empty).Split('|');
+            if (fields.Length != 8 || fields[0] != "S07R1" || !Guid.TryParseExact(fields[1], "N", out _))
+                throw new InvalidDataException("Selected schema 7 recovery intent is malformed.");
+            string body = string.Join("|", fields.Take(7));
+            if (!string.Equals(Hash(body), fields[7], StringComparison.Ordinal))
+                throw new InvalidDataException("Selected schema 7 recovery intent checksum is invalid.");
+            HandoffIdentity target;
+            try
+            {
+                target = DecodeHandoff(Encoding.UTF8.GetString(Convert.FromBase64String(fields[2]))).Item2;
+            }
+            catch (Exception error) when (error is FormatException || error is InvalidDataException || error is ArgumentException)
+            { throw new InvalidDataException("Selected schema 7 recovery target identity is malformed.", error); }
+            if (fields[3] != "absent" && !IsSha256Base64(fields[3]))
+                throw new InvalidDataException("Selected schema 7 recovery primary hash is malformed.");
+            string[] sidecars = fields.Skip(4).Take(3).ToArray();
+            if (sidecars.Length != 3 || sidecars[1] != "ephemeral" ||
+                sidecars.Where((value, index) => index != 1).Any(value => value != "absent" && !IsSha256Base64(value)))
+                throw new InvalidDataException("Selected schema 7 recovery sidecar hashes are malformed.");
+            return new SelectedSchema7RecoveryIntent(fields[1], target, fields[3], sidecars);
+        }
+
+        static bool IsSha256Base64(string value)
+        {
+            try { return Convert.FromBase64String(value).Length == 32; }
+            catch (FormatException) { return false; }
+        }
+
+        static string HashRawFile(string path)
+        {
+            if (!File.Exists(path)) return "absent";
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var sha = SHA256.Create();
+            return Convert.ToBase64String(sha.ComputeHash(input));
+        }
+
+        static bool IsSelectedSchema7RecoveryTargetLive(string primary, HandoffIdentity target, MechanicalCatalog catalog)
+        {
+            if (!IsDatabase(primary)) return false;
+            using var db = new SqliteNative(primary, true, create: false);
+            db.Exec("BEGIN");
+            try
+            {
+                ClassifySelectedSchema4Pragmas(db, allowSchema7: true);
+                if (db.Scalar("PRAGMA user_version") != SelectedSchema7Version.ToString(CultureInfo.InvariantCulture))
+                    throw new NotSupportedException("Schema 7 recovery retry refuses an older-format primary.");
+                if (VerifySelectedAuthorityIdentity(db, allowSchema7: true) != SelectedSchema7Version)
+                    throw new InvalidDataException("Selected primary has an invalid schema 7 identity.");
+                if (db.Scalar("SELECT COUNT(*) FROM profile_economy") != "0") ValidateSelectedLogicalContract(db);
+                try
+                {
+                    var state = ReadSelectedSchema7InTransaction(db, catalog);
+                    return SameIdentity(target, Identity(state, primary, db));
+                }
+                catch (InvalidDataException) { return false; }
+            }
+            finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+        }
+
+        static void VerifySelectedSchema7RecoverySource(string primary, SelectedSchema7RecoveryIntent intent)
+        {
+            string rawHash = HashRawFile(primary);
+            if (!string.Equals(rawHash, intent.PrimaryHash, StringComparison.Ordinal))
+                throw new NotSupportedException("Selected schema 7 recovery primary changed after intent publication.");
+        }
+
+        static void ArchiveSelectedSchema7RecoverySidecars(string primary, SelectedSchema7RecoveryIntent intent)
+        {
+            string archive = SelectedSchema7RecoveryArchivePath(primary, intent);
+            for (int i = 0; i < SelectedSchema7RecoverySidecars.Length; i++)
+            {
+                string source = primary + SelectedSchema7RecoverySidecars[i];
+                string destination = archive + SelectedSchema7RecoverySidecars[i];
+                string expected = intent.SidecarHashes[i];
+                bool hasSource = File.Exists(source), hasArchive = File.Exists(destination);
+                if (expected == "absent")
+                {
+                    if (hasSource || hasArchive) throw new NotSupportedException("Selected schema 7 recovery sidecars changed after intent publication.");
+                    continue;
+                }
+                if (expected == "ephemeral")
+                {
+                    if (hasSource && hasArchive)
+                        throw new NotSupportedException("Selected schema 7 recovery sidecar exists at both its live and archive paths.");
+                    if (hasSource) File.Move(source, destination);
+                    continue;
+                }
+                if (hasSource && hasArchive)
+                    throw new NotSupportedException("Selected schema 7 recovery sidecar exists at both its live and archive paths.");
+                if (hasSource)
+                {
+                    if (HashRawFile(source) != expected) throw new NotSupportedException("Selected schema 7 recovery sidecar changed after intent publication.");
+                    File.Move(source, destination);
+                    hasArchive = true;
+                }
+                if (!hasArchive || HashRawFile(destination) != expected)
+                    throw new InvalidDataException("Selected schema 7 recovery sidecar archive is incomplete or changed.");
+            }
+        }
+
+        static void VerifySelectedSchema7RecoveryArchives(string primary, SelectedSchema7RecoveryIntent intent, bool published)
+        {
+            string archive = SelectedSchema7RecoveryArchivePath(primary, intent);
+            if (intent.PrimaryHash == "absent")
+            {
+                if (File.Exists(archive)) throw new InvalidDataException("Unexpected primary exists in the schema 7 recovery archive.");
+            }
+            else if (File.Exists(archive))
+            {
+                if (!published) throw new InvalidDataException("Schema 7 recovery archive already contains an unpublished primary.");
+                if (HashRawFile(archive) != intent.PrimaryHash)
+                    throw new InvalidDataException("Archived schema 7 recovery primary differs from its pinned raw identity.");
+            }
+            else if (published)
+                throw new InvalidDataException("Archived original schema 7 primary is missing after recovery publication.");
+            else if (!string.Equals(HashRawFile(primary), intent.PrimaryHash, StringComparison.Ordinal))
+                throw new InvalidDataException("Unexpected primary state during schema 7 recovery publication.");
+
+            for (int i = 0; i < SelectedSchema7RecoverySidecars.Length; i++)
+            {
+                string source = primary + SelectedSchema7RecoverySidecars[i];
+                string archived = archive + SelectedSchema7RecoverySidecars[i];
+                string expected = intent.SidecarHashes[i];
+                bool hasSource = File.Exists(source), hasArchive = File.Exists(archived);
+                if (published && hasSource)
+                    throw new NotSupportedException("Unexpected live sidecar appeared after schema 7 recovery publication.");
+                if (!published && hasSource)
+                    throw new NotSupportedException("A live sidecar remains during schema 7 recovery publication.");
+                if (expected == "absent")
+                {
+                    if (hasArchive) throw new InvalidDataException("Unexpected sidecar exists in the schema 7 recovery archive.");
+                }
+                else if (expected == "ephemeral")
+                {
+                    // The shm file is transient SQLite coordination state. Its
+                    // bytes are archived, but its contents are not an identity.
+                }
+                else if (!hasArchive || HashRawFile(archived) != expected)
+                    throw new InvalidDataException("Schema 7 recovery sidecar archive is incomplete or changed.");
+            }
+        }
+
+        static string SelectedSchema7RecoveryArchivePath(string primary, SelectedSchema7RecoveryIntent intent)
+            => primary + ".corrupt-" + intent.Token;
+
         internal static void ResumeSelectedSchema7Handoff(string path, MechanicalCatalog catalog)
         {
+            if (File.Exists(path + SelectedSchema7RecoverySuffix))
+                throw new InvalidDataException("A selected schema 7 recovery intent must finish before migration resume.");
             string marker = path + SelectedSchema7HandoffSuffix;
             if (!File.Exists(marker)) return;
             if (File.Exists(path + SelectedSchema5HandoffSuffix) || File.Exists(path + SelectedSchema6HandoffSuffix))
@@ -282,20 +669,37 @@ namespace DragLab.Infrastructure
         {
             RequireSameIdentity(next, VerifyV7Copy(candidate, catalog), "Marked schema 7 candidate is invalid.");
             if (next.Generation < ResetFloor(path)) throw new NotSupportedException("Marked schema 7 candidate predates the committed reset floor.");
-            string corrupt = path + ".corrupt-" + RuntimeEntropy.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
-            var moved = ArchiveSelectedSidecars(path, corrupt);
-            string stage = path + ".schema-7-restore";
+            PublishVerifiedSelectedSchema7Copy(path, candidate, next, catalog,
+                "Schema 7 restore stage differs from its candidate.", "selected-schema7:candidate-restored");
+        }
+
+        static void PublishVerifiedSelectedSchema7Copy(string primary, string source, HandoffIdentity expected,
+            MechanicalCatalog catalog, string verificationError, string publishedHook, bool requireCommittedProfile = false)
+        {
+            string stage = primary + ".schema-7-restore";
+            string corrupt = primary + ".corrupt-" + RuntimeEntropy.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+            var moved = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, string>>();
             bool published = false;
             try
             {
-                CopySelfContained(candidate, stage);
-                RequireSameIdentity(next, VerifyV7Copy(stage, catalog), "Schema 7 restore stage differs from its candidate.");
-                if (File.Exists(path)) File.Replace(stage, path, corrupt); else File.Move(stage, path);
+                CopySelfContained(source, stage);
+                RequireSameIdentity(expected, VerifyV7Copy(stage, catalog, requireCommittedProfile), verificationError);
+                if (expected.Generation < ResetFloor(primary))
+                    throw new NotSupportedException("Schema 7 recovery copy predates the committed reset floor.");
+                moved = ArchiveSelectedSidecars(primary, corrupt);
+                if (expected.Generation < ResetFloor(primary))
+                    throw new NotSupportedException("Schema 7 recovery copy predates the committed reset floor.");
+                if (File.Exists(primary)) File.Replace(stage, primary, corrupt);
+                else File.Move(stage, primary);
                 published = true;
                 Invalidate();
-                FailureInjection?.Invoke("selected-schema7:candidate-restored");
+                if (publishedHook != null) FailureInjection?.Invoke(publishedHook);
             }
-            catch { if (!published) RestoreArchivedSidecars(moved); throw; }
+            catch
+            {
+                if (!published) RestoreArchivedSidecars(moved);
+                throw;
+            }
             finally { DeleteFamily(stage); }
         }
 
@@ -414,7 +818,7 @@ namespace DragLab.Infrastructure
             finally { DeleteFamily(stage); }
         }
 
-        static HandoffIdentity VerifyV7Copy(string path, MechanicalCatalog catalog)
+        static HandoffIdentity VerifyV7Copy(string path, MechanicalCatalog catalog, bool requireCommittedProfile = false)
         {
             if (!File.Exists(path) || !IsSelfContainedBackup(path)) throw new InvalidDataException("Schema 7 candidate is missing or not self-contained.");
             using (var db = new SqliteNative(path, true, create: false))
@@ -425,6 +829,8 @@ namespace DragLab.Infrastructure
                     if (VerifySelectedAuthorityIdentity(db, allowSchema7: true) != SelectedSchema7Version)
                         throw new InvalidDataException("Schema 7 candidate has the wrong version.");
                     var state = ReadSelectedSchema7InTransaction(db, catalog);
+                    if (requireCommittedProfile && state.LoadedProfile == null)
+                        throw new NotSupportedException("Schema 7 recovery copy has no committed profile.");
                     var identity = Identity(state, path, db);
                     db.Exec("COMMIT");
                     return identity;

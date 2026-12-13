@@ -23,6 +23,7 @@ namespace DragLab.Infrastructure
             SelectedSchema7HandoffSuffix, SelectedSchema7HandoffSuffix + ".tmp",
             SelectedSchema7CandidateSuffix, SelectedSchema7CandidateSuffix + ".next", SelectedSchema7CandidateSuffix + ".repair",
             SelectedSchema7AuthoritySuffix, SelectedSchema7AuthoritySuffix + ".tmp",
+            SelectedSchema7RecoverySuffix, SelectedSchema7RecoverySuffix + ".tmp",
             ".schema-5.bak.next", ".schema-6-restore", ".bak.schema-6-next",
             ".schema-6.bak.next", ".schema-7-restore", ".bak.schema-7-next" };
         static string selectedSchema4Sql;
@@ -132,7 +133,8 @@ namespace DragLab.Infrastructure
         }
 
         internal static bool HasSelectedMigrationHandoff(string path) =>
-            File.Exists(path + SelectedSchema7HandoffSuffix) || File.Exists(path + SelectedSchema6HandoffSuffix) ||
+            File.Exists(path + SelectedSchema7RecoverySuffix) || File.Exists(path + SelectedSchema7HandoffSuffix) ||
+            File.Exists(path + SelectedSchema6HandoffSuffix) ||
             File.Exists(path + SelectedSchema5HandoffSuffix) && !File.Exists(path + SelectedSchema6AuthoritySuffix);
 
         static int SelectedAuthorityFloor(string path)
@@ -406,7 +408,8 @@ namespace DragLab.Infrastructure
         static int RequireDefaultSelectedAuthority(string path)
         {
             int floor = SelectedAuthorityFloor(path);
-            if (floor > SelectedSchema6Version || File.Exists(path + SelectedSchema7HandoffSuffix))
+            if (floor > SelectedSchema6Version || File.Exists(path + SelectedSchema7HandoffSuffix) ||
+                File.Exists(path + SelectedSchema7RecoverySuffix))
                 throw new NotSupportedException("Selected save requires a newer schema authority.");
             return floor;
         }

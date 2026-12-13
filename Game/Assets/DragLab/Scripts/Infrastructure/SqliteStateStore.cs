@@ -832,6 +832,8 @@ namespace DragLab.Infrastructure
             long gateStart=Stamp();
             lock(gate)
             {
+                if (schema4 && snapshot.SelectedAuthorityVersion == SelectedSchema7Version)
+                    RequireStableSelectedAuthority(path, SelectedSchema7Version);
                 snapshot.trace?.Elapsed("writer gate wait",gateStart);
                 long timing=Stamp();
                 if(snapshot.rows==null||snapshot.typedData==null)throw new InvalidOperationException("Legacy save transport was not completed on its owner.");
