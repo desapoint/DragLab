@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10b detached setup transition verified.** The staged load fits sets and individual corners in order, preserves retained parts and fluids, and calculates purchases against a private supply ledger. Unity passed 2,043 checks across 52 cars. Packaged Windows checkout passed 72 checks. The scoped SQLite writer and live setup confirmation follow. [S10b transition evidence](save-refactor/EXECUTION.md#s10b-detached-setup-transition).
+
 **S10b schema-7 cutover verified on Windows.** Normal saves now use typed setup blueprints, including upgrades from schema 6 and authenticated recovery. Four Editor suites passed 705 checks. The matching Windows player passed 3,384 real-input checks. The next increment is scoped setup loading. [S10b cutover evidence](save-refactor/EXECUTION.md#s10b-ordinary-selected-slot-cutover).
 
 **S10b established schema-7 recovery verified.** The Editor passed 101 recovery and 58 active schema-6 regression checks. A real SQLite WAL fixture verified durable recovery intent, staged publication, retry and retained archives. Windows packaging matched 2,366 paths. The ordinary selected slot still uses schema 6 pending the runtime cutover. [S10b recovery evidence](save-refactor/EXECUTION.md#s10b-established-schema-7-recovery-and-backup-protection).

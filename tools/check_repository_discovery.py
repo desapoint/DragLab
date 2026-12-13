@@ -110,6 +110,7 @@ GENERATED_DIRS = (
     "reports/save-refactor/S10B/blueprint-handoff-fixture",
     "reports/save-refactor/S10B/blueprint-handoff-windows-fixture",
     "reports/save-refactor/S10B/blueprint-handoff-cutover-fixture",
+    "reports/save-refactor/S10B/setup-preview-staged-apply-fixture",
 )
 VERSIONED_EVIDENCE = "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv"
 MIXTURE_EVIDENCE = "reports/mixture-backfire-20261020/case-summary.csv"

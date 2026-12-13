@@ -148,25 +148,30 @@ namespace DragLab.Domain.Mechanics
                 if (effect.Branch != CartApplyBranch.NewSet) continue;
                 var hardware = state.FindPart(effect.Identity.Value);
                 var definition = state.Catalog.FindDefinition(effect.DefinitionId);
-                ClutchHardware.Ensure(definition, hardware.condition);
-                if (definition.category == PartCategory.Tires)
-                {
-                    TireDynamics.Ensure(hardware.condition);
-                    var tires = hardware.condition.tires;
-                    for (int i = 0; i < tires.Length; i++)
-                        if (string.IsNullOrWhiteSpace(tires[i].id))
-                            tires[i].id = state.Identities.Allocate("tire", effect.RowIndex,
-                                effect.QuantityOrdinal, "part/elements/" + i).DomainFieldValue;
-                }
-                if (definition.category == PartCategory.Wheels)
-                {
-                    bool hasMembers = hardware.condition.elements?.Length > 0;
-                    WheelFitments.Ensure(hardware);
-                    if (!hasMembers)
-                        for (int i = 0; i < hardware.condition.elements.Length; i++)
-                            state.RecordPayableDerivedIdentity(hardware.condition.elements[i].id, "element",
-                                effect.RowIndex, effect.QuantityOrdinal, "part/elements/" + i);
-                }
+                InitializePurchasedHardware(state, hardware, definition, effect.RowIndex, effect.QuantityOrdinal);
+            }
+        }
+
+        internal static void InitializePurchasedHardware(CartApplyWorkingSet state, PartInstance hardware,
+            PartDefinition definition, int row, int quantityOrdinal)
+        {
+            ClutchHardware.Ensure(definition, hardware.condition);
+            if (definition.category == PartCategory.Tires)
+            {
+                TireDynamics.Ensure(hardware.condition);
+                var tires = hardware.condition.tires;
+                for (int i = 0; i < tires.Length; i++)
+                    if (string.IsNullOrWhiteSpace(tires[i].id))
+                        tires[i].id = state.Identities.Allocate("tire", row, quantityOrdinal, "part/elements/" + i).DomainFieldValue;
+            }
+            if (definition.category == PartCategory.Wheels)
+            {
+                bool hasMembers = hardware.condition.elements?.Length > 0;
+                WheelFitments.Ensure(hardware);
+                if (!hasMembers)
+                    for (int i = 0; i < hardware.condition.elements.Length; i++)
+                        state.RecordPayableDerivedIdentity(hardware.condition.elements[i].id, "element",
+                            row, quantityOrdinal, "part/elements/" + i);
             }
         }
 

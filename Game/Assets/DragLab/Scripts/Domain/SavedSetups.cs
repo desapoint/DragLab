@@ -19,6 +19,7 @@ namespace DragLab.Domain.Mechanics
         public string definitionId, itemId;
         public bool purchase, installed;
         public int cost;
+        internal SupplyQuote supply;
     }
     public sealed class SetupPlan
     {
@@ -59,10 +60,17 @@ namespace DragLab.Domain.Mechanics
         { var setup = Find(p, id); p.savedSetups.Remove(setup); }
         static SavedVehicleSetup Find(PlayerProfile p, string id)
         { return p.savedSetups.Find(s => s.id == id) ?? throw new InvalidOperationException("Saved setup no longer exists."); }
-        static float Health(PartInstance item)=>item.condition.tires.Length==4?TireDynamics.LowestHealth(item.condition):item.condition.health;
+        static float Health(PartInstance item)
+        {
+            var tires = item.condition.ReadTires(false);
+            return tires.Length == 4 ? tires.Min(TireDynamics.RemainingHealth) : item.condition.health;
+        }
         static bool Usable(PartInstance item)
         { return !item.condition.failed && item.condition.health > 0 && !(item.condition.elements ?? new EngineElement[0]).Any(e => e.Failed || e.fault != ElementFault.None); }
         public static SetupPlan Preview(PlayerProfile p, string carId, string setupId)
+            => Preview(p, carId, setupId, null);
+
+        static SetupPlan Preview(PlayerProfile p, string carId, string setupId, CartApplyWorkingSet projectedSupply)
         {
             var car = p.cars.Find(c => c.instanceId == carId) ?? throw new InvalidOperationException("Car no longer exists.");
             var setup = Find(p, setupId);
@@ -70,12 +78,15 @@ namespace DragLab.Domain.Mechanics
             if (setup.vehicleDefinitionId != car.vehicleId) { plan.errors.Add("This setup uses another platform. Select a matching owned car."); return plan; }
             if (car.engineRebuild != null || p.runCheckpoints.Any(r => !r.settled)) plan.errors.Add("Close the run / collect the rebuilt engine before applying a setup.");
             if (setup.scope != SetupScope.TuneOnly && setup.parts.Any(s => MechanicalCatalog.EngineSlot(AssemblyOperations.Parse(s.slot))) && string.IsNullOrEmpty(car.engineAssemblyId)) plan.errors.Add("Attach a stored engine first. A blueprint does not create an engine assembly.");
+            using var liveCatalog = projectedSupply == null ? CartApplyCatalogReaders.Live(p.catalog) : null;
+            var catalog = projectedSupply?.Catalog ?? liveCatalog;
+            var spec = catalog.Spec(car.vehicleId);
             var map = MechanicsOwnership.Definitions(p, car);
             foreach (var key in map.Keys.Where(c => InScope(setup.scope, c)).ToArray()) map.Remove(key);
             foreach (var desired in setup.parts)
             {
-                var d = p.catalog.Find(desired.definitionId);
-                if (d == null || !p.catalog.Fits(p.catalog.Spec(car.vehicleId), d)) { plan.errors.Add("Unavailable or incompatible part: " + desired.definitionId); continue; }
+                var d = catalog.FindDefinition(desired.definitionId);
+                if (d == null || !catalog.Fits(spec, d)) { plan.errors.Add("Unavailable or incompatible part: " + desired.definitionId); continue; }
                 map[d.category] = d.id;
                 var binding = car.installed.slots.Find(s => s.slot == desired.slot);
                 var fitted = binding == null ? null : p.parts.Find(i => i.instanceId == binding.partInstanceId);
@@ -84,37 +95,93 @@ namespace DragLab.Domain.Mechanics
                 var line = new SetupPlanLine { category = d.category, definitionId = d.id, itemId = owned == null ? null : owned.instanceId, installed = owned != null && owned == fitted, purchase = owned == null, cost = owned == null ? d.price : 0 };
                 if(line.purchase && p.reputation<d.reputationRequired)plan.errors.Add(d.name+": requires REP "+d.reputationRequired);
                 plan.cost = checked(plan.cost + line.cost); plan.lines.Add(line);
-                if(d.category==PartCategory.Tires||d.category==PartCategory.Wheels)SavedTireFitments.Plan(p,car,desired,line,plan);
+                if(d.category==PartCategory.Tires||d.category==PartCategory.Wheels)SavedTireFitments.Plan(p,catalog,desired,line,plan);
                 if (owned != null && Health(owned) < .95) plan.warnings.Add(d.name + ": reuse at " + Health(owned).ToString("P0") + " health; wear is retained.");
             }
             var requested = car.tune.Copy();
             if (setup.scope == SetupScope.Engine) AssemblyOperations.EngineAdjustments(requested, setup.tune); else requested.ApplyAdjustments(setup.tune);
-            plan.resolution = p.catalog.Resolve(car.vehicleId, map, requested); plan.tune = plan.resolution.tune.Copy();
+            plan.resolution = catalog.Resolve(car.vehicleId, map, requested); plan.tune = plan.resolution.tune.Copy();
             plan.errors.AddRange(plan.resolution.errors); plan.warnings.AddRange(plan.resolution.warnings);
             if (setup.scope == SetupScope.TuneOnly) {
                 // Tuning snapshots can never grant hardware; use the live installed resolver.
                 plan.warnings.Add("Tuning only: installed hardware permissions/clamps remain in effect.");
                 plan.errors.Clear();
-                plan.warnings.AddRange(MechanicsOwnership.Resolve(p, car, p.catalog).errors.Select(e => "Build remains unavailable: " + e));
+                plan.warnings.AddRange(CurrentBuildErrors(p, car, projectedSupply).Select(e => "Build remains unavailable: " + e));
                 if (car.engineRebuild != null) plan.errors.Add("Collect the reserved rebuilt engine first.");
                 if(!string.IsNullOrEmpty(car.garageJobId))plan.errors.Add("Claim or cancel the assigned garage job first.");
                 if (p.runCheckpoints.Any(r => !r.settled)) plan.errors.Add("Close the active run first.");
             }
-            var supply=new PartsMarket.Ledger(p);plan.cost=0;
-            foreach(var line in plan.lines.Where(l=>l.purchase)){var d=p.catalog.Find(line.definitionId);var quote=supply.Take(d,InventoryUnits.Count(p,car,d),d.price);line.cost=quote.cost;plan.cost=checked(plan.cost+quote.cost);plan.deliveryFee=checked(plan.deliveryFee+quote.fee);}
-            foreach(var line in plan.tires.Where(l=>l.purchase)){var d=p.catalog.Find(line.definitionId);var quote=supply.Take(d,1,InventoryPricing.NewUnit(d,4));line.cost=quote.cost;plan.cost=checked(plan.cost+quote.cost);plan.deliveryFee=checked(plan.deliveryFee+quote.fee);}
+            PricePlan(p, car, plan, catalog, projectedSupply);
             if(plan.deliveryFee>0)plan.warnings.Add("Express delivery included: "+DisplayUnits.Money(plan.deliveryFee)+" (5–10% on out-of-stock parts).");
             if (p.cash < plan.cost) plan.errors.Add("Insufficient cash: need " + DisplayUnits.Money(plan.cost) + ". No parts or tune will change.");
             return plan;
         }
-        // Recompute inside the existing atomic transaction; never trust UI prices or retained object references.
-        public static void Apply(PlayerProfile p, string carId, string setupId, long quotedRevision, bool buyMissing, int quotedCost = -1)
+
+        static List<string> CurrentBuildErrors(PlayerProfile owner, OwnedCar car, CartApplyWorkingSet projected)
+        {
+            if (projected == null) return MechanicsOwnership.Resolve(owner, car, owner.catalog).errors;
+            // The installed resolver may cache a typed tire view on each part it sees.
+            // Use the detached fitted records for the staged tune-only review.
+            var stagedCar = projected.FindCarState(car.instanceId);
+            var fitted = stagedCar.Bindings.Select(binding => new InstalledBuildComponent(binding.slot,
+                projected.FindPart(CartApplyIdentityRef.Existing(binding.partInstanceId)))).ToArray();
+            return InstalledBuildResolution.Resolve(projected.Catalog, stagedCar.VehicleId, projected.CarDefinitions(stagedCar),
+                stagedCar.Tune, fitted, !string.IsNullOrEmpty(stagedCar.EngineAssemblyId), stagedCar.HasRebuildJob,
+                !string.IsNullOrEmpty(stagedCar.GarageJobId), "No engine attached. Attach a stored engine in Assemblies.",
+                "Engine is reserved at the rebuild shop. Collect it after the quoted time.",
+                "Car and installed components are reserved by a garage job. Claim or cancel to release.", false).errors;
+        }
+
+        static void PricePlan(PlayerProfile owner, OwnedCar car, SetupPlan plan, ICartCatalogRead catalog, CartApplyWorkingSet projected)
+        {
+            var legacy = projected == null ? new PartsMarket.Ledger(owner) : null;
+            plan.cost = 0;
+            SupplyQuote Take(PartDefinition definition, int count, bool unit)
+            {
+                SupplyQuote quote;
+                if (legacy != null) quote = legacy.Take(definition, unit ? 1 : count,
+                    unit ? InventoryPricing.NewUnit(definition, count) : definition.price);
+                else
+                {
+                    var scoped = projected.Supply.Consume(definition, count, unit).Quote;
+                    quote = new SupplyQuote { cost = scoped.Cost, fee = scoped.Fee,
+                        localUnits = scoped.LocalUnits, expressUnits = scoped.ExpressUnits };
+                }
+                plan.cost = checked(plan.cost + quote.cost);
+                plan.deliveryFee = checked(plan.deliveryFee + quote.fee);
+                return quote;
+            }
+            foreach (var line in plan.lines.Where(line => line.purchase))
+            {
+                var definition = catalog.FindDefinition(line.definitionId);
+                int count = projected == null ? InventoryUnits.Count(owner, car, definition) :
+                    InventoryUnits.Count(projected, projected.FindCarState(car.instanceId), definition);
+                line.supply = Take(definition, count, false);
+                line.cost = line.supply.cost;
+            }
+            foreach (var line in plan.tires.Where(line => line.purchase))
+            {
+                line.supply = Take(catalog.FindDefinition(line.definitionId), 4, true);
+                line.cost = line.supply.cost;
+            }
+        }
+
+        static (OwnedCar Car, SavedVehicleSetup Setup, SetupPlan Plan) PrepareApply(PlayerProfile p, string carId,
+            string setupId, long quotedRevision, bool buyMissing, int quotedCost, CartApplyWorkingSet projectedSupply = null)
         {
             if (p.revision != quotedRevision) throw new InvalidOperationException("Setup preview is stale. Preview again.");
-            var car = AssemblyOperations.MutableCar(p, carId); var setup = Find(p, setupId); var plan = Preview(p, carId, setupId);
+            var car = AssemblyOperations.MutableCar(p, carId); var setup = Find(p, setupId);
+            var plan = Preview(p, carId, setupId, projectedSupply);
             if (quotedCost >= 0 && plan.cost != quotedCost) throw new InvalidOperationException("Catalog prices changed. Preview the setup again.");
             if (plan.errors.Count > 0) throw new InvalidOperationException(string.Join("; ", plan.errors));
             if (plan.Missing > 0 && !buyMissing) throw new InvalidOperationException("Missing parts: preview and use Buy missing + apply.");
+            return (car, setup, plan);
+        }
+
+        // Recompute inside the existing atomic transaction; never trust UI prices or retained object references.
+        public static void Apply(PlayerProfile p, string carId, string setupId, long quotedRevision, bool buyMissing, int quotedCost = -1)
+        {
+            var (car, setup, plan) = PrepareApply(p, carId, setupId, quotedRevision, buyMissing, quotedCost);
             foreach (var binding in car.installed.slots.Where(s => InScope(setup.scope, AssemblyOperations.Parse(s.slot)) && !setup.parts.Any(d => d.slot == s.slot)).ToArray()) MechanicsOwnership.Remove(p, car, binding.slot);
             foreach (var line in plan.lines.Where(l => !l.installed))
             {
@@ -128,6 +195,95 @@ namespace DragLab.Domain.Mechanics
             var resolved = p.catalog.Resolve(car.vehicleId, MechanicsOwnership.Definitions(p, car), requested);
             car.tune.ApplyAdjustments(resolved.tune); car.tune.ClampTo(resolved.spec); MechanicsOwnership.ProjectRanks(p, car, p.catalog);
             foreach (var binding in car.installed.slots) { var item = p.parts.Find(i => i.instanceId == binding.partInstanceId); EngineElements.Ensure(resolved.spec, p.catalog.Find(item.definitionId), item); }
+        }
+
+        // Use one copy-on-write working set so a later corner fit sees a set
+        // fitted earlier in the same operation. No owner rows are published here.
+        internal static OrderedCartApplyResult StageApply(PlayerProfile owner, string carId, string setupId,
+            long quotedRevision, bool buyMissing, out string[] generatedIds, int quotedCost = -1)
+        {
+            SavedVehicleSetup setup;
+            SetupPlan plan;
+            using (var pricing = new CartApplyWorkingSet(owner))
+            {
+                pricing.SetUsingCartReservation(false);
+                (_, setup, plan) = PrepareApply(owner, carId, setupId, quotedRevision, buyMissing, quotedCost, pricing);
+            }
+            using var state = CartApplyWorkingSet.OpenPayment(owner);
+            state.SetUsingCartReservation(false);
+            var car = InstalledPartTransition.MutableCar(state, carId);
+            var catalog = state.Catalog;
+            int cash = state.Cash;
+            int row = 0;
+
+            foreach (var binding in car.Bindings.Where(binding => InScope(setup.scope, AssemblyOperations.Parse(binding.slot)) &&
+                !setup.parts.Any(part => part.slot == binding.slot)).ToArray())
+            {
+                state.BeginRow(row++);
+                var removed = InstalledPartTransition.RemoveCarPart(state, car, binding.slot);
+                CartApplyWorkingSet.RecordPayableDisplacement(state, removed.instanceId);
+            }
+            foreach (var line in plan.lines.Where(line => !line.installed))
+            {
+                state.BeginRow(row);
+                PartInstance part;
+                if (line.purchase)
+                {
+                    part = PartOperations.BuyPart(state, carId, line.definitionId, false, row, 0, out var receipt);
+                    RecordSetupPurchase(state, carId, row, CartApplyBranch.NewSet, line.supply, receipt);
+                    ScopedCartPayment.InitializePurchasedHardware(state, part, catalog.FindDefinition(part.definitionId), row, 0);
+                }
+                else part = state.FindPart(CartApplyIdentityRef.Existing(line.itemId)) ??
+                    throw new InvalidOperationException("Part no longer exists.");
+                InstalledPartTransition.InstallCarPart(state, catalog, car, part, state.MemberPolicy);
+                row++;
+            }
+            foreach (var line in plan.tires)
+            {
+                state.BeginRow(row);
+                string role = line.wheel ? "wheel" : "tire";
+                var identity = CartApplyIdentityRef.Existing(line.itemId);
+                LooseEngineElement unit;
+                if (line.purchase)
+                {
+                    unit = InventoryUnits.BuyUnit(state, carId, line.definitionId, role, row, 0, out identity, out var receipt);
+                    RecordSetupPurchase(state, carId, row, CartApplyBranch.NewUnits, line.supply, receipt);
+                }
+                else unit = state.FindUnit(identity);
+                InventoryUnits.InstallUnit(state, carId, unit, identity, role + ":" + line.corner, row, 0, state.MemberPolicy);
+                row++;
+            }
+
+            var requested = car.Tune.Copy();
+            if (setup.scope == SetupScope.Engine) AssemblyOperations.EngineAdjustments(requested, setup.tune);
+            else requested.ApplyAdjustments(setup.tune);
+            var resolved = catalog.Resolve(car.VehicleId, state.CarDefinitions(car), requested);
+            car.Tune.ApplyAdjustments(resolved.tune);
+            car.Tune.ClampTo(resolved.spec);
+            InstalledPartTransition.ProjectRanks(state, catalog, car);
+            foreach (var binding in car.Bindings)
+            {
+                var identity = state.IdentityFromOwnedField(binding.partInstanceId);
+                var part = identity.IsVirtual ? state.FindPart(identity) : state.FindPartReadOnly(binding.partInstanceId);
+                EngineElements.Ensure(resolved.spec, catalog.FindDefinition(part.definitionId), part, state.MemberPolicy,
+                    state.IsCandidateCreated(part));
+            }
+            state.MarkAffectedCar(car);
+            if (state.Cash != checked(cash - plan.cost)) throw new InvalidOperationException("Setup price and actual purchases differ.");
+            generatedIds = state.CapturePayableIds();
+            return state.CaptureChanges();
+        }
+
+        static void RecordSetupPurchase<T>(CartApplyWorkingSet state, string carId, int row, CartApplyBranch branch,
+            SupplyQuote accepted, CartApplyAcquisitionReceipt<T> receipt)
+        {
+            var actual = receipt.Quote;
+            if (receipt.PaidAmount != accepted.cost || actual.Fee != accepted.fee ||
+                actual.LocalUnits != accepted.localUnits || actual.ExpressUnits != accepted.expressUnits)
+                throw new InvalidOperationException("Setup supply changed. Preview the setup again.");
+            var action = branch == CartApplyBranch.NewSet ? CartAction.NewSet : CartAction.NewUnits;
+            state.RecordEffect(new CartApplyRowEffect(row, 0, action, branch, receipt.DefinitionId,
+                null, receipt.Identity, carId, receipt.PaidAmount, actual, receipt.SupplyDeltas));
         }
         public static string Validate(SavedVehicleSetup setup, MechanicalCatalog catalog)
             =>ValidateCore(setup,CartApplyCatalogReaders.Live(catalog));

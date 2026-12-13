@@ -18,7 +18,7 @@ Use the same ordered part acquisition, installation, member installation and sup
 
 Write the affected ownership, fitment, tune, stock, money and operation receipt records in one SQLite transaction. Pay the quoted stocked and express allocations once. The accepted tune and hardware changes share the purchase commit. The existing direct setup purchase primitives debit cash and consume supply without updating the paid clock or creating an economy-history entry. Active durable holds reduce available stock, and their reservations survive setup load. Preserve these rules for paid and zero-cost loads. A retry with a verified prior receipt returns that result. Restore the preview and confirmation on rollback. Keep uncertainty visible and block further mutation until the existing save reconciliation verifies the receipt or returns a definite rollback.
 
-The current saved blueprint lives in the selected save’s cold representation. The reviewed schema-7 proposal makes its complete values and ordering typed so the worker can verify the accepted blueprint against durable records. [Saved blueprint storage proposal](S10B_BLUEPRINT_STORAGE.md).
+The selected save now owns blueprint values and ordering in the typed schema-7 tables. The scoped writer can use those rows to verify the accepted blueprint against durable state. [Saved blueprint storage proposal](S10B_BLUEPRINT_STORAGE.md) · [Verified selected-slot cutover](EXECUTION.md#s10b-ordinary-selected-slot-cutover).
 
 ## Checkpoint boundaries
 
