@@ -127,6 +127,13 @@ GENERATED_FILES = (
     "Game/local-ide-settings.csproj.user",
     "Game/local-ide-settings.suo",
     "reports/unity-suite-results.csv",
+    "reports/audio-pressure-batch.txt",
+    "reports/race-timing-audit/failed-diagnostic.txt",
+    "reports/part-statistics-fixes-20261021/remaining-regression-verification.txt",
+    "reports/phases/3g/fresh-career-loss-diagnostic.txt",
+    "reports/v8-backfire-matrix-20261020/verification.txt",
+    "reports/v8-backfire-matrix-20261020/independent-verification.txt",
+    "reports/v8-backfire-matrix-20261020/upstream-verification.txt",
     "reports/audio-matrix-20261015/CurrentDsp.cs",
     "reports/audio-matrix-20261015/cases.json",
     "reports/unity-audio-reference-20261021/03-i4-turbo-hiss.audio-trace.json",
@@ -284,6 +291,9 @@ def main():
         # directory prune or generated-file exclusion.
         visible, trace = discover(fixture, debug=True)
         for directory in GENERATED_DIRS:
+            sentinel = (Path(directory) / "run" / "sentinel.md").as_posix()
+            if sentinel in visible:
+                raise SystemExit(f"Generated directory exposed source-like content: {sentinel}")
             if not any(f"ignoring ./{parent.as_posix()}: Ignore(" in trace
                        for parent in (Path(directory), *Path(directory).parents)):
                 raise SystemExit(f"rg did not prune generated directory: {directory}")
