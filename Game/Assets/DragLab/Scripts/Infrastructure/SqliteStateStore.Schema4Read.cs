@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using DragLab.Domain;
@@ -63,7 +64,8 @@ namespace DragLab.Infrastructure
             if (schema4Only && version != CheckoutSchema)
                 throw new InvalidDataException("Expected the exact schema 4 predecessor.");
             bool typedRebuilds = version >= SelectedSchema5Version;
-            bool typedPaints = version == SelectedSchema6Version;
+            bool typedPaints = version >= SelectedSchema6Version;
+            bool typedSetups = version == SelectedSchema7Version;
             bool empty = db.Scalar("SELECT COUNT(*) FROM profile_economy") == "0";
             if (!empty && !verifiedVersion.HasValue) ValidateSelectedLogicalContract(db);
 
@@ -72,6 +74,7 @@ namespace DragLab.Infrastructure
             Schema4ColdProjection.VerifyCold(coldRows.Values);
             if (typedRebuilds) Schema4ColdProjection.VerifyNoRebuilds(coldRows.Values);
             if (typedPaints) Schema4ColdProjection.VerifyNoCarPaint(coldRows.Values);
+            if (typedSetups) Schema4ColdProjection.VerifyNoSavedSetups(coldRows.Values);
             if (typedPaints) TypedCarPaintProjection.VerifyOwners(db, checkoutRows);
             long generation = VerifyMigrationClock(db, "reset_generation", !empty);
             long commit = VerifyMigrationClock(db, "commit_id", !empty);
@@ -90,6 +93,8 @@ namespace DragLab.Infrastructure
                 Schema4CheckoutProfile.Restore(cold, checkoutRows);
                 if (typedRebuilds) TypedEngineRebuildRecords.Restore(cold, checkoutRows, catalog);
                 if (typedPaints) TypedCarPaintProjection.Restore(cold, checkoutRows);
+                if (typedSetups) cold.savedSetups = new List<SavedVehicleSetup>(
+                    TypedSavedSetupRecords.Restore(checkoutRows, catalog));
                 loaded.TypedData.ApplyTo(cold);
                 LegacyProfileDecoder.ValidateLoadedV12(cold, catalog);
                 return cold;
@@ -161,10 +166,11 @@ namespace DragLab.Infrastructure
                 throw new InvalidDataException("Expected the exact schema 4 predecessor.");
         }
 
-        static int VerifySelectedAuthorityIdentity(SqliteNative db)
+        static int VerifySelectedAuthorityIdentity(SqliteNative db, bool allowSchema7 = false)
         {
             string storedVersion = db.Scalar("PRAGMA user_version");
-            if (!IsSelectedAuthorityVersion(storedVersion) ||
+            bool schema7 = allowSchema7 && storedVersion == SelectedSchema7Version.ToString(CultureInfo.InvariantCulture);
+            if ((!IsSelectedAuthorityVersion(storedVersion) && !schema7) ||
                 db.Scalar("PRAGMA application_id") != ApplicationId.ToString(CultureInfo.InvariantCulture))
                 throw new InvalidDataException("Selected save database identity is invalid.");
             int version = int.Parse(storedVersion, CultureInfo.InvariantCulture);
@@ -179,10 +185,14 @@ namespace DragLab.Infrastructure
                 (history[4][0] != "5" || history[4][1] != TypedEngineRebuildRecords.Schema5MigrationName ||
                     history[4][2] != TypedEngineRebuildRecords.Schema5MigrationChecksum))
                 throw new NotSupportedException("Schema 5 engine rebuild migration history does not match this build.");
-            if (version == SelectedSchema6Version &&
+            if (version >= SelectedSchema6Version &&
                 (history[5][0] != "6" || history[5][1] != TypedCarPaintRecord.Schema6MigrationName ||
                     history[5][2] != TypedCarPaintRecord.Schema6MigrationChecksum))
                 throw new NotSupportedException("Schema 6 car paint migration history does not match this build.");
+            if (schema7 &&
+                (history[6][0] != "7" || history[6][1] != SelectedSchema7MigrationName ||
+                    history[6][2] != SelectedSchema7MigrationChecksum))
+                throw new NotSupportedException("Schema 7 saved setup migration history does not match this build.");
             RequireTriggerFreeMigrationSchema(db);
             return version;
         }

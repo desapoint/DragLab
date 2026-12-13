@@ -54,6 +54,53 @@ namespace DragLab.Infrastructure
                 throw Invalid("Schema 4 registry contains an unreferenced positive entry.");
         }
 
+        internal static List<StateRows.Row> StripSavedSetups(IEnumerable<StateRows.Row> source)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var rows = source.ToList();
+            VerifySavedSetupsLocation(rows, out var pointer);
+            var cold = rows.Where(row => !ReferenceEquals(row, pointer) && !Under(row.path, "$/savedSetups")).ToList();
+            var registry = Registry(cold);
+            var liveIds = ValidateReferences(cold, registry);
+            if (registry != null && registry.Entries.Count != liveIds.Count)
+            {
+                var entries = registry.Entries.Where(entry => liveIds.Contains(entry.Id)).Select(entry => entry.Raw);
+                string json = WriteObject(registry.Root.Select(field =>
+                    field.Key == "RefIds" ? new KeyValuePair<string, string>(field.Key, "[" + string.Join(",", entries) + "]") : field));
+                var replacement = new StateRows.Row { path = registry.Row.path, key = registry.Row.key, order = registry.Row.order, json = json };
+                int registryIndex = cold.IndexOf(registry.Row);
+                cold[registryIndex] = replacement;
+            }
+            return cold;
+        }
+
+        internal static void VerifyNoSavedSetups(IEnumerable<StateRows.Row> source)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var rows = source.ToList();
+            if (rows.Any(row => (row.path == "$" && row.key == "savedSetups") || Under(row.path, "$/savedSetups")))
+                throw Invalid("Typed saved setup state also exists in the cold profile.");
+        }
+
+        static void VerifySavedSetupsLocation(IReadOnlyList<StateRows.Row> rows, out StateRows.Row pointer)
+        {
+            pointer = null;
+            foreach (var row in rows)
+            {
+                if (row == null || row.path == null || row.key == null || row.json == null) throw Invalid("Missing cold row.");
+                if (row.path == "$" && row.key == "savedSetups")
+                {
+                    if (pointer != null) throw Invalid("Duplicate saved setup collection root.");
+                    var fields = Object(row.json);
+                    if (fields.Count != 1 || fields[0].Key != "$draglabRows" || StateRows.Unquote(fields[0].Value) != "$/savedSetups")
+                        throw Invalid("Saved setup authority requires the canonical cold collection.");
+                    pointer = row;
+                }
+            }
+            if (rows.Any(row => Under(row.path, "$/savedSetups")) && pointer == null)
+                throw Invalid("Saved setup rows are missing their canonical collection root.");
+        }
+
         internal static List<StateRows.Row> StripRebuilds(IEnumerable<StateRows.Row> source)
         {
             var rows = new List<StateRows.Row>();

@@ -74,13 +74,24 @@ namespace DragLab.Infrastructure
             new Table("parts_cart_supply", "singleton,supply_order,definition_id,units,market_generation", "IITII", 0, 1)
         };
 
-        static readonly Dictionary<string, Table> ByName = Tables.ToDictionary(table => table.Name, StringComparer.Ordinal);
         static readonly Table[] Schema4Tables = Tables.Where(table => !TypedEngineRebuildRecords.IsEngineRebuildTable(table.Name) && table.Name != TypedCarPaintRecord.Table).ToArray();
         static readonly Table[] Schema5Tables = Tables.Where(table => table.Name != TypedCarPaintRecord.Table).ToArray();
+        static readonly Table[] Schema7OnlyTables =
+        {
+            new Table(TypedSavedSetupRecords.BlueprintTable,
+                "setup_id,setup_ordinal,name,vehicle_definition_id,scope,tune_value_version,tune_value_blob", "TITTIIB", 0),
+            new Table(TypedSavedSetupRecords.PartTable,
+                "setup_id,part_ordinal,slot,definition_id,wheel_count,tire_count", "TITTii", 0, 1),
+            new Table(TypedSavedSetupRecords.FitmentTable,
+                "setup_id,part_ordinal,kind,corner,definition_id", "TIIIT", 0, 1, 2, 3)
+        };
+        static readonly Table[] Schema7Tables = Tables.Concat(Schema7OnlyTables).ToArray();
+        static readonly Dictionary<string, Table> ByName = Schema7Tables.ToDictionary(table => table.Name, StringComparer.Ordinal);
 
         static Table[] TablesFor(SqliteNative db)
         {
             int version = int.TryParse(db.Scalar("PRAGMA user_version"), NumberStyles.None, CultureInfo.InvariantCulture, out int parsed) ? parsed : 0;
+            if (version == SqliteStateStore.SelectedSchema7Version) return Schema7Tables;
             if (version == SqliteStateStore.SelectedSchema6Version) return Tables;
             return version == SqliteStateStore.SelectedSchema5Version ? Schema5Tables : Schema4Tables;
         }
@@ -94,7 +105,9 @@ namespace DragLab.Infrastructure
             var result = new List<TypedStateRecord>();
             foreach (var table in TablesFor(db))
             {
-                var rows = db.QueryValues(table.SelectSql, table.Name == TypedActiveTuneRecord.Table ? TypedActiveTuneRecord.MaximumPayloadBytes : 0);
+                var rows = db.QueryValues(table.SelectSql,
+                    table.Name == TypedActiveTuneRecord.Table || table.Name == TypedSavedSetupRecords.BlueprintTable
+                        ? TypedActiveTuneRecord.MaximumPayloadBytes : 0);
                 foreach (var values in rows)
                 {
                     if (values.Length != table.Columns.Length) throw new InvalidDataException("Unexpected schema 4 column count in " + table.Name + ".");
@@ -124,7 +137,7 @@ namespace DragLab.Infrastructure
                 if (!validated.TryGetValue(table, out var group)) validated.Add(table, group = new List<TypedStateRecord>());
                 group.Add(row);
             }
-            foreach (var table in Tables)
+            foreach (var table in Schema7Tables)
             {
                 if (!validated.TryGetValue(table, out var group)) continue;
                 using (var statement = db.Prepare(table.InsertSql))
@@ -366,7 +379,7 @@ namespace DragLab.Infrastructure
                 if (!string.Equals(fields[i].Name, table.Columns[i], StringComparison.Ordinal) ||
                     (fields[i].Kind == TypedStateValueKind.Null ? char.IsUpper(kind) : char.ToUpperInvariant(kind) != KindChar(fields[i].Kind)))
                     throw new InvalidDataException("Unexpected schema 4 field shape in " + table.Name + ".");
-                if (table.Name == TypedActiveTuneRecord.Table && fields[i].Kind == TypedStateValueKind.Blob &&
+                if ((table.Name == TypedActiveTuneRecord.Table || table.Name == TypedSavedSetupRecords.BlueprintTable) && fields[i].Kind == TypedStateValueKind.Blob &&
                     (fields[i].BlobBytes.Length < TypedActiveTuneRecord.BasePayloadBytes || fields[i].BlobBytes.Length > TypedActiveTuneRecord.MaximumPayloadBytes))
                     throw new InvalidDataException("Active tune BLOB is outside its versioned bounds.");
             }

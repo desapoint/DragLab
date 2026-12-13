@@ -1,6 +1,8 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
-**S10b isolated blueprint codec and tables verified.** The Editor passed 53 blueprint checks and 148 active-tune golden checks. A Windows build matched 2,358 authored paths before and after packaging. Selected schema 6 remains active pending the schema-7 storage handoff. [S10b blueprint evidence](save-refactor/EXECUTION.md#s10b-isolated-blueprint-codec-and-tables).
+**S10b isolated schema-7 candidate migration verified.** The Editor passed 46 migration checks and 58 active schema-6 regression checks. The detached copy retains saved setups and unrelated progression, and rollback keeps the original format recoverable. The Windows build matched 2,362 authored paths before and after packaging. Selected schema 6 remains active pending the handoff and supported writer conversion. [S10b migration evidence](save-refactor/EXECUTION.md#s10b-isolated-schema-7-candidate-migration).
+
+**S10b isolated blueprint codec and tables verified.** The Editor passed 53 blueprint checks and 148 active-tune golden checks. A Windows build matched 2,358 authored paths before and after packaging. [S10b blueprint evidence](save-refactor/EXECUTION.md#s10b-isolated-blueprint-codec-and-tables).
 
 **S10b bounded setup comparisons verified on Windows.** The proposed setup comparison copies the selected build and chosen inventory records, preserving condition, fitments, fluids and purchase previews. The 52-car Editor matrix passed 840 checks and the native Tuning and setup-library replay passed 2,531 checks. [S10b comparison evidence](save-refactor/EXECUTION.md#s10b-bounded-setup-comparison).
 
