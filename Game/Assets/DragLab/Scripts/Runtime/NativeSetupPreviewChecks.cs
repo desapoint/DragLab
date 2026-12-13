@@ -13,6 +13,7 @@ namespace DragLab.Runtime
     {
         public static void Run(VehicleDefinition[] vehicles,Action<bool,string> check)
         {
+            TireMemberProjectionChecks(vehicles,check);
             var catalog=new MechanicalCatalog(vehicles.Select(v=>v.spec));
             foreach(var vehicle in vehicles){
                 var p=PlayerProfile.New(DragLab.Domain.RuntimeEntropy.UtcNow.Ticks);MechanicsOwnership.Ensure(p,catalog);p.cash=1000000;p.reputation=1000;
@@ -36,6 +37,111 @@ namespace DragLab.Runtime
                 check(Math.Abs(real.peakHp-missing.Proposed.peakHp)<1e-8&&Math.Abs(real.vehicleMassKg-missing.Proposed.vehicleMassKg)<1e-8,"Missing-part curve matches the existing buy/apply transaction: "+vehicle.spec.id);
                 p.cash=0;var unaffordable=NativeSetupPreview.Capture(p,car,track);check(unaffordable.Proposed!=null&&unaffordable.Plan.errors.Any(e=>e.Contains("Insufficient cash")),"Unaffordable setups remain inspectable with an explicit error: "+vehicle.spec.id);
             }
+        }
+
+        static void TireMemberProjectionChecks(VehicleDefinition[] vehicles,Action<bool,string> check)
+        {
+            var vehicle=vehicles.First(v=>v.spec.id=="starter-hatch");
+            var catalog=new MechanicalCatalog(vehicles.Select(v=>v.spec));
+            var p=PlayerProfile.New(25122026);MechanicsOwnership.Ensure(p,catalog);p.cash=1000000;p.reputation=1000;
+            VehicleCollection.Buy(p,catalog,new VehicleOffer{model=vehicle.spec.id,price=1,reputation=0,stock=vehicle.CreateStockTune(),paint="#FFFFFF"});
+            var car=p.SelectedCar;var wheels=p.componentsPart(PartCategory.Wheels);var tires=p.componentsPart(PartCategory.Tires);
+            WheelFitments.Ensure(wheels);TireDynamics.Ensure(tires);
+            var wheelOptions=catalog.parts.Where(d=>d.category==PartCategory.Wheels&&catalog.Fits(catalog.Spec(car.vehicleId),d)).ToArray();
+            var tireOptions=catalog.parts.Where(d=>d.category==PartCategory.Tires&&catalog.Fits(catalog.Spec(car.vehicleId),d)).ToArray();
+            if(wheelOptions.Length<2||tireOptions.Length<2)throw new InvalidOperationException("The starter setup preview fixture needs two compatible wheel and tire definitions.");
+            var originalWheelIds=Enumerable.Range(0,4).Select(i=>WheelFitments.DefinitionId(wheels,i)).ToArray();
+            var originalTireIds=Enumerable.Range(0,4).Select(i=>TireFitments.DefinitionId(tires,i)).ToArray();
+            for(int i=0;i<4;i++){
+                wheels.condition.elements[i].health=.91f-i*.07f;
+                tires.condition.tires[i].health=.84f-i*.06f;tires.condition.tires[i].consumedLife=.11+i*.09;
+                tires.condition.tires[i].temperatureC=33+i*4;tires.condition.tires[i].distanceM=4000+i*3000;
+                tires.condition.tires[i].slipEnergyJ=700+i*500;tires.condition.tires[i].lastContactWorkJ=120+i*70;
+            }
+            car.fuel.litres=6.75;car.fluids.oilLitres=2.125;car.fluids.coolantLitres=3.375;
+            car.fluids.oilCondition=.43;car.fluids.oilTemperatureC=87;car.fluids.oilPressureBar=1.21;
+            car.fluids.oilConsumedLitres=.23;car.fluids.oilLeakedLitres=.14;car.fluids.coolantLostLitres=.31;
+            string setupId=SavedSetups.Save(p,car.instanceId,"Mixed corner fitments",SetupScope.WholeCar);
+            var setup=p.savedSetups.Single(s=>s.id==setupId);
+            var wheelSetup=setup.parts.Single(s=>s.slot=="Wheels");var tireSetup=setup.parts.Single(s=>s.slot=="Tires");
+            var wheelTargets=new string[4];var tireTargets=new string[4];
+            for(int corner=0;corner<4;corner++){
+                wheelTargets[corner]=ChooseTarget(wheelOptions,originalWheelIds[corner],corner==0?null:wheelTargets[corner-1]);
+                tireTargets[corner]=ChooseTarget(tireOptions,originalTireIds[corner],corner==0?null:tireTargets[corner-1]);
+            }
+            wheelSetup.wheelDefinitions=wheelTargets;tireSetup.tireDefinitions=tireTargets;
+            AddWheelUnit(p,wheelOptions.First(d=>d.id==wheelTargets[0]),"setup-preview-owned-wheel-0",.72f);
+            AddWheelUnit(p,wheelOptions.First(d=>d.id==wheelTargets[1]),"setup-preview-owned-wheel-1",.64f);
+            AddTireUnit(p,tireOptions.First(d=>d.id==tireTargets[0]),"setup-preview-owned-tire-0",.68f,.32,52000,8700);
+            AddTireUnit(p,tireOptions.First(d=>d.id==tireTargets[1]),"setup-preview-owned-tire-1",.57f,.41,71000,12400);
+            string source=JsonUtility.ToJson(p);var cache=new NativePartPreviewCache();var preview=NativeSetupPreview.Capture(p,car,setup,cache);
+            var plan=preview.Plan;bool exactPlan=preview.Proposed!=null&&plan.tires.Count==8;
+            for(int corner=0;corner<4;corner++)foreach(bool wheel in new[]{true,false}){
+                string target=wheel?wheelTargets[corner]:tireTargets[corner];
+                var line=plan.tires.SingleOrDefault(t=>t.corner==corner&&t.wheel==wheel);
+                bool expectedOwned=corner<2;string expectedId="setup-preview-owned-"+(wheel?"wheel-":"tire-")+corner;
+                exactPlan&=line!=null&&line.definitionId==target&&line.purchase!=expectedOwned&&line.itemId==(expectedOwned?expectedId:null)&&(expectedOwned?line.cost==0:line.cost>0);
+            }
+            check(exactPlan,"Mixed four-corner setup preview binds each retained member and each missing wheel/tire to the correct corner.");
+            var current=preview.Current;int hits=cache.Hits;var cached=NativeSetupPreview.Capture(p,car,setup,cache);
+            check(ReferenceEquals(current,cached.Current)&&cache.Hits>hits,"Setup preview reuses the cached current-car inspection for the same unchanged profile.");
+            var expected=EngineWorkshop.Copy(p);expected.catalog=catalog;
+            SavedSetups.Apply(expected,car.instanceId,setupId,p.revision,true,plan.cost);
+            var actual=NativePartBrowser.Inspect(InspectionBuild.Capture(expected,expected.SelectedCar));
+            var proposed=preview.Proposed;
+            check(proposed.source.components.Select(part=>part.slot).SequenceEqual(plan.lines.Select(line=>line.category.ToString())),
+                "Whole-car comparison preserves the blueprint's projected slot order.");
+            check(Math.Abs(proposed.peakHp-actual.peakHp)<1e-8&&Math.Abs(proposed.peakTorque-actual.peakTorque)<1e-8&&
+                  Math.Abs(proposed.vehicleMassKg-actual.vehicleMassKg)<1e-8&&
+                  proposed.wheelRadiiIn.SequenceEqual(actual.wheelRadiiIn)&&proposed.wheelGripFactors.SequenceEqual(actual.wheelGripFactors)&&
+                  proposed.warnings.Select(warning=>warning.title).SequenceEqual(actual.warnings.Select(warning=>warning.title)),
+                "Mixed wheel and tire comparison matches applied performance, grip and warnings.");
+            bool projection=preview.Proposed!=null&&JsonUtility.ToJson(preview.Proposed.source.startingFuel)==JsonUtility.ToJson(actual.source.startingFuel)&&
+                JsonUtility.ToJson(preview.Proposed.source.startingFluids)==JsonUtility.ToJson(actual.source.startingFluids);
+            foreach(string slot in new[]{"Wheels","Tires"}){
+                var a=preview.Proposed.source.components.Single(c=>c.slot==slot);var b=actual.source.components.Single(c=>c.slot==slot);
+                projection&=a.definitionId==b.definitionId;
+                for(int corner=0;corner<4;corner++){
+                    if(slot=="Wheels"){
+                        var x=a.condition.elements[corner];var y=b.condition.elements[corner];
+                        projection&=x.definitionId==y.definitionId&&x.health==y.health&&x.role==y.role&&x.cylinder==y.cylinder&&
+                            ((corner<2&&x.id==y.id)||(corner>=2&&x.id.StartsWith("preview/setup/wheel/",StringComparison.Ordinal)));
+                    }else{
+                        var x=a.condition.tires[corner];var y=b.condition.tires[corner];
+                        projection&=x.definitionId==y.definitionId&&x.health==y.health&&x.consumedLife==y.consumedLife&&
+                            x.temperatureC==y.temperatureC&&x.distanceM==y.distanceM&&x.slipEnergyJ==y.slipEnergyJ&&x.lastContactWorkJ==y.lastContactWorkJ&&
+                            ((corner<2&&x.id==y.id)||(corner>=2&&x.id.StartsWith("preview/setup/tire/",StringComparison.Ordinal)));
+                    }
+                }
+            }
+            check(projection,"Setup preview projects exact corner order, retained wear, purchased-member values, fuel and liquids from the applied build.");
+            check(source==JsonUtility.ToJson(p),"Mixed wheel/tire setup preview leaves the source profile, retained inventory members and setup definition unchanged.");
+
+            car.engineRebuild=new EngineRebuildJob{active=false};
+            var inactive=NativeSetupPreview.Capture(p,car,setup);
+            check(inactive.Proposed!=null&&inactive.Plan.errors.Count>0,
+                "An inactive rebuild order keeps the same inspectable comparison and plan error.");
+            car.engineRebuild.active=true;
+            bool blocked=false;
+            try{NativeSetupPreview.Capture(p,car,setup);}
+            catch(InvalidOperationException error){blocked=error.Message.Contains("Engine reserved at rebuild shop");}
+            check(blocked,"An active rebuild still prevents projecting individual replacements through the install primitive.");
+        }
+
+        static void AddWheelUnit(PlayerProfile p,PartDefinition definition,string id,float health)
+        {
+            var element=new WheelElement{id=id,definitionId=definition.id,role="wheel",cylinder=-1,valve=-1,health=health};
+            p.looseEngineElements.Add(new LooseEngineElement{definitionId=definition.id,storageId=SharedInventory.Garage,
+                unitPrice=InventoryPricing.NewUnit(definition,4),element=element});
+        }
+        static string ChooseTarget(PartDefinition[] options,string original,string previous)
+            =>options.Select(d=>d.id).FirstOrDefault(id=>id!=original&&id!=previous)??options.Select(d=>d.id).First(id=>id!=original);
+        static void AddTireUnit(PlayerProfile p,PartDefinition definition,string id,float health,double life,double distance,double slip)
+        {
+            var tire=new TireCondition{id=id,definitionId=definition.id,role="tire",cylinder=-1,valve=-1,health=health,
+                consumedLife=life,distanceM=distance,temperatureC=51,slipEnergyJ=slip,lastContactWorkJ=slip*.3,runningSeconds=8100};
+            p.looseEngineElements.Add(new LooseEngineElement{definitionId=definition.id,storageId=SharedInventory.Garage,
+                unitPrice=InventoryPricing.NewUnit(definition,4),tireUnit=true,element=tire});
         }
         public static void LoadChecks(VehicleDefinition[] vehicles,Action<bool,string> check)
         {

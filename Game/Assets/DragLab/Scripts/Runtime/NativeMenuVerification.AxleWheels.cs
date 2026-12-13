@@ -15,15 +15,32 @@ namespace DragLab.Runtime
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
         IEnumerator AxleTuningChecks(WindowsKeyboardProbe input)
         {
-            var original=game.Profile;string baseline=JsonUtility.ToJson(original);byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);
+            var original=game.Profile;
             bool currentSave=game.UsesTypedNativeCheckout;
-            string backupPath=ProfileStore.FilePath+".bak";
-            byte[] backup=currentSave&&File.Exists(backupPath)?File.ReadAllBytes(backupPath):null;
+            ProfileStore.Flush();
+            ProfileStore.CaptureSelectedContext(out string originalSlot,out string originalPath,out _);
+            byte[] originalPrimary=File.ReadAllBytes(originalPath);
+            string backupPath=originalPath+".bak";
+            byte[] originalBackup=currentSave&&File.Exists(backupPath)?File.ReadAllBytes(backupPath):null;
             var originalTune=original.SelectedCar.tune.Copy();
             long originalRevision=original.revision,originalCommit=original.storageCommit;
             float radius=original.catalog.Spec(original.SelectedCar.vehicleId).wheelRadiusM/(float)DisplayUnits.MetresPerInch;
             var field=typeof(PrototypeGame).GetField("profile",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+            bool selectedFixture=false;
             try{
+                if(currentSave){
+                    var fixture=SqliteStateStore.ReadSelectedAuthority(originalPath,original.catalog).LoadedProfile;
+                    fixture.storageCommit=0;
+                    ProfileStore.UseSlot("axle-tuning-verification");
+                    selectedFixture=true;
+                    Check(ProfileStore.FilePath!=originalPath&&!File.Exists(ProfileStore.FilePath),"Axle replay uses a new selected save slot in the test directory.");
+                    Check(ProfileStore.TrySave(fixture),"Axle replay seeds its own selected save. "+ProfileStore.Status);
+                    var loadedFixture=ProfileStore.Load(false);
+                    field.SetValue(game,loadedFixture);game.settings=loadedFixture.driving;game.BeginTuneDraft();shell.Refresh();
+                    yield return null;
+                }
+                string baseline=JsonUtility.ToJson(game.Profile);
+                byte[] disk=File.ReadAllBytes(ProfileStore.FilePath);
                 yield return RevealTune(input,"Wheels","wheelAxle");yield return Click(input,"tuneChoice:wheelAxle:1");
                 Check(!game.DraftDirty&&shell.Root.Q<Button>("tuneChoice:wheelAxle:1").ClassListContains("selected"),"Front axle selection is a view setting, not a saved tune change");
                 yield return RevealTune(input,"Wheels","width");shell.Root.Q<FloatField>("tuneNumber:width").value=.5f;
@@ -61,16 +78,20 @@ namespace DragLab.Runtime
                 yield return Click(input,"settingsButton");yield return Click(input,"cancelSettings");yield return TogglePresentationForChecks();yield return TogglePresentationForChecks();
                 Check(game.WheelTuneAxle==1&&game.DraftValues.frontWheelWidth==.5f,"Settings Cancel and Fixture presentation switch retain axle selection and the authoritative tune");
             }finally{
-                ProfileStore.Flush();SqliteStateStore.Invalidate();File.WriteAllBytes(ProfileStore.FilePath,disk);
-                if(currentSave&&backup!=null)File.WriteAllBytes(backupPath,backup);
-                var restored=currentSave?ProfileStore.Load(false):original;
+                ProfileStore.Flush();
+                if(selectedFixture)ProfileStore.UseSlot(originalSlot);
+                else if(!currentSave){SqliteStateStore.Invalidate();File.WriteAllBytes(originalPath,originalPrimary);}
+                var restored=selectedFixture?ProfileStore.Load(false):original;
                 field.SetValue(game,restored);game.settings=restored.driving;game.WheelTuneAxle=0;game.BeginTuneDraft();shell.Refresh();
             }
-            if(currentSave)Check(game.Profile.revision==originalRevision&&game.Profile.storageCommit==originalCommit&&
-                ReservedBuildValues.SameTuneValues(game.Profile.SelectedCar.tune,originalTune)&&
-                File.ReadAllBytes(ProfileStore.FilePath).SequenceEqual(disk)&&
-                (backup==null||File.ReadAllBytes(backupPath).SequenceEqual(backup)),
-                "Axle replay restores the exact save copies and rebinds the original applied tune.");
+            if(currentSave){
+                Check(ProfileStore.FilePath==originalPath&&game.Profile.revision==originalRevision&&game.Profile.storageCommit==originalCommit&&
+                    ReservedBuildValues.SameTuneValues(game.Profile.SelectedCar.tune,originalTune),
+                    "Axle replay rebinds the original selected save and applied tune.");
+                Check(File.ReadAllBytes(originalPath).SequenceEqual(originalPrimary)&&
+                    (originalBackup==null?!File.Exists(backupPath):File.ReadAllBytes(backupPath).SequenceEqual(originalBackup)),
+                    "Writing the independent axle slot leaves the original primary and recovery copy byte-identical.");
+            }
             shell.Root.Q<ScrollView>("tuningPreviewScroll").scrollOffset=Vector2.zero;
             yield return new WaitForSecondsRealtime(.2f);
         }

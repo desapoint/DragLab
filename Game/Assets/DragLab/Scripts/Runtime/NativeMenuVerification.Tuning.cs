@@ -25,6 +25,7 @@ namespace DragLab.Runtime
         }
         IEnumerator TuningLayoutChecks(WindowsKeyboardProbe input)
         {
+            ProfileStore.Flush();
             var original=game.Profile;var field=typeof(PrototypeGame).GetField("profile",BindingFlags.Instance|BindingFlags.NonPublic);
             byte[] disk=File.ReadAllBytes(ProfileStore.FilePath),backup=File.Exists(ProfileStore.FilePath+".bak")?File.ReadAllBytes(ProfileStore.FilePath+".bak"):null;
             try{
