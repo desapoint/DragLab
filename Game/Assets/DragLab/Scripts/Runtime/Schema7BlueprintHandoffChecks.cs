@@ -72,7 +72,8 @@ namespace DragLab.Runtime
             if (File.Exists(verification) || File.Exists(manifest)) throw new IOException("Use a new run name to retain prior handoff evidence.");
             File.WriteAllText(manifest,
                 "schema6-predecessor=" + Path.GetFullPath(predecessor) + Environment.NewLine +
-                "case-folders=interrupt-before-marker,interrupt-after-marker,interrupt-after-primary-commit,recover-newer-v7-backup,same-commit-different-owner-backup,explicit-recovery-absent,explicit-recovery-corrupt,explicit-recovery-stale-floor,explicit-recovery-wrong-backup-version,explicit-recovery-wrong-version,explicit-recovery-future,recovery-intent-wal-retry,backup-worker-future-update,backup-worker-future-reset,stale-reset-floor,authority-floor,future-version,future-recovery-copy" + Environment.NewLine,
+                "case-folders=interrupt-before-marker,interrupt-after-marker,interrupt-after-primary-commit,recover-newer-v7-backup,same-commit-different-owner-backup,explicit-recovery-absent,explicit-recovery-corrupt,explicit-recovery-stale-floor,explicit-recovery-wrong-backup-version,explicit-recovery-wrong-version,explicit-recovery-future,recovery-intent-wal-retry,backup-worker-future-update,backup-worker-future-reset,stale-reset-floor,authority-floor,future-version,future-recovery-copy," +
+                "active-selected-v6-cutover,active-selected-v6-backup,active-selected-v6-damaged,active-selected-v6-truncated,active-selected-future,active-selected-future-backup,active-selected-damaged-wal,active-selected-fresh" + Environment.NewLine,
                 Utf8);
             checks = 0;
             report = new StringBuilder();
@@ -95,6 +96,7 @@ namespace DragLab.Runtime
                 CheckExplicitSchema7Recovery(predecessor, establishedV7, output, catalog, source);
                 CheckRecoveryIntentWalRetry(establishedV7, output, catalog);
                 CheckFutureBackupWorkerPreservation(establishedV7, output, catalog);
+                CheckProfileStoreCutover(predecessor, output, catalog, source);
                 Check(sourceHash == HashFile(predecessor), "The caller-provided predecessor fixture remains byte-for-byte unchanged");
                 report.AppendLine("S10b schema-7 handoff RESULT PASS count=" + checks.ToString(CultureInfo.InvariantCulture));
                 Debug.Log("S10b schema-7 handoff RESULT PASS count=" + checks.ToString(CultureInfo.InvariantCulture));
@@ -634,6 +636,162 @@ namespace DragLab.Runtime
                     (originalShm == null || File.Exists(archivedShm) && HashFile(archivedShm) == HashBytes(originalShm)),
                     "Successful intent retry retires only the intent while retaining the marker and token-matched crash archive");
             }
+        }
+
+        static void CheckProfileStoreCutover(string predecessor, string output, MechanicalCatalog catalog,
+            SqliteStateLoadResult source)
+        {
+            string previousVerification = ProfileStore.VerificationPath;
+            ProfileStore.CaptureSelectedContext(out string previousSlot, out _, out _);
+            try
+            {
+                ProfileStore.UseSlot("slot-1");
+                string primary = CasePath(output, "active-selected-v6-cutover");
+                CopyDatabase(predecessor, primary);
+                ProfileStore.VerificationPath = primary;
+                DrivingPreferences.SaveIfChanged(new PlayerProfile { driving = source.LoadedProfile.driving.Copy(), difficulty = 2 });
+                string preferences = DrivingPreferences.FilePath;
+                string preferencesHash = HashFile(preferences);
+
+                var loaded = ProfileStore.Load();
+                var selected = SqliteStateStore.ReadSelectedSchema7(primary, catalog);
+                Check(!ProfileStore.ResetRequired && loaded.storageCommit == source.Commit && loaded.revision == source.LoadedProfile.revision
+                    && SameBlueprints(source.LoadedProfile, loaded) && loaded.difficulty == 2 && HashFile(preferences) == preferencesHash,
+                    "Normal ProfileStore selection converts an exact schema-6 save and applies separate preferences");
+                CheckInstalled(primary, catalog, source, "Normal v6 selected cutover");
+                Check(SameDatabaseRows(predecessor, primary + PredecessorArchiveSuffix),
+                    "Normal selected cutover preserves the complete authenticated predecessor archive");
+                Check(SameIdentity(selected, SqliteStateStore.ReadPrimaryForControlledRecovery(primary, catalog)),
+                    "Controlled command recovery reads the current selected format");
+                using (var db = new SqliteNative(primary, true, create: false))
+                    Check(db.Scalar("PRAGMA journal_mode") == "wal", "Normal current-format open enables WAL");
+
+                string resetIntent = primary + ".reset-intent";
+                File.WriteAllText(resetIntent, (selected.Generation + 1).ToString(CultureInfo.InvariantCulture) + "|" +
+                    selected.Commit.ToString(CultureInfo.InvariantCulture), Utf8);
+                var restored = ProfileStore.Load();
+                Check(!ProfileStore.ResetRequired && restored.storageCommit == selected.Commit && !File.Exists(resetIntent),
+                    "Normal schema-7 load reconciles an aborted reset intent without losing the selected save");
+
+                string setupId = restored.savedSetups[0].id;
+                const string name = "Active selected setup rename";
+                SavedSetups.Rename(restored, setupId, name);
+                restored.revision++;
+                Check(ProfileStore.TrySave(restored), "Normal selected save persists an edited setup through schema 7");
+                ProfileStore.Flush();
+                var saved = ProfileStore.Load();
+                Check(!ProfileStore.ResetRequired && saved.savedSetups.Single(setup => setup.id == setupId).name == name &&
+                    SameBlueprints(saved, SqliteStateStore.ReadSelectedSchema7(primary + ".bak", catalog).LoadedProfile),
+                    "Normal selected reopen pairs the exact typed edit with its canonical backup");
+                Check(ProfileStore.TryReset(saved, out var reset), "Normal ProfileStore reset commits in schema 7");
+                Check(reset.savedSetups.Count == 0 && HashFile(preferences) == preferencesHash &&
+                    SqliteStateStore.ReadSelectedSchema7(primary, catalog).Generation == selected.Generation + 1,
+                    "Normal schema-7 reset creates a new generation and preserves separate preference bytes");
+
+                string backupOnly = CasePath(output, "active-selected-v6-backup");
+                CopyDatabase(predecessor, backupOnly + ".bak");
+                ProfileStore.VerificationPath = backupOnly;
+                var fromBackup = ProfileStore.Load();
+                Check(!ProfileStore.ResetRequired && fromBackup.storageCommit == source.Commit &&
+                    SameBlueprints(source.LoadedProfile, fromBackup) && UserVersion(backupOnly) == 7 &&
+                    UserVersion(backupOnly + ".bak") == 7 && ProfileStore.Status.StartsWith("Recovered previous save database.", StringComparison.Ordinal),
+                    "Normal load recovers an exact schema-6 backup and publishes the current selected format");
+
+                string damaged = CasePath(output, "active-selected-v6-damaged");
+                CopyDatabase(predecessor, damaged);
+                CopyDatabase(predecessor, damaged + ".bak");
+                using (var db = new SqliteNative(damaged, create: false))
+                    db.Exec("UPDATE state_meta SET value='damaged' WHERE name='records_digest'");
+                string damagedHash = HashFile(damaged);
+                ProfileStore.VerificationPath = damaged;
+                var repaired = ProfileStore.Load();
+                Check(!ProfileStore.ResetRequired && repaired.storageCommit == source.Commit &&
+                    SameBlueprints(source.LoadedProfile, repaired) && UserVersion(damaged) == 7 &&
+                    ProfileStore.Status.StartsWith("Recovered previous save database.", StringComparison.Ordinal),
+                    "A recognizable damaged schema-6 primary recovers the verified predecessor backup before cutover");
+                Check(Directory.GetFiles(Path.GetDirectoryName(damaged), Path.GetFileName(damaged) + ".corrupt-*")
+                    .Any(path => HashFile(path) == damagedHash), "Normal cutover retains exact damaged predecessor bytes");
+
+                string truncated = CasePath(output, "active-selected-v6-truncated");
+                var truncatedBytes = new byte[128];
+                Encoding.ASCII.GetBytes("SQLite format 3\0").CopyTo(truncatedBytes, 0);
+                File.WriteAllBytes(truncated, truncatedBytes);
+                CopyDatabase(predecessor, truncated + ".bak");
+                ProfileStore.VerificationPath = truncated;
+                var fromTruncated = ProfileStore.Load();
+                Check(!ProfileStore.ResetRequired && fromTruncated.storageCommit == source.Commit &&
+                    UserVersion(truncated) == 7 && SameBlueprints(source.LoadedProfile, fromTruncated),
+                    "Confirmed SQLite header corruption can recover a verified predecessor backup");
+
+                string future = CasePath(output, "active-selected-future");
+                CopyDatabase(predecessor, future);
+                CopyDatabase(predecessor, future + ".bak");
+                MarkRecognizedFutureDatabase(future);
+                string futureHash = HashFile(future);
+                string backupHash = HashFile(future + ".bak");
+                ProfileStore.VerificationPath = future;
+                ProfileStore.Load();
+                Check(ProfileStore.ResetRequired && HashFile(future) == futureHash && HashFile(future + ".bak") == backupHash &&
+                    !File.Exists(future + HandoffSuffix) && !File.Exists(future + PredecessorArchiveSuffix),
+                    "Normal open keeps a future primary and its older backup byte-for-byte");
+
+                string futureBackup = CasePath(output, "active-selected-future-backup");
+                CopyDatabase(predecessor, futureBackup);
+                CopyDatabase(predecessor, futureBackup + ".bak");
+                MarkRecognizedFutureDatabase(futureBackup + ".bak");
+                string originalPrimaryHash = HashFile(futureBackup);
+                string futureBackupHash = HashFile(futureBackup + ".bak");
+                ProfileStore.VerificationPath = futureBackup;
+                ProfileStore.Load();
+                Check(ProfileStore.ResetRequired && HashFile(futureBackup) == originalPrimaryHash &&
+                    HashFile(futureBackup + ".bak") == futureBackupHash &&
+                    !File.Exists(futureBackup + SqliteStateStore.SelectedSchema6AuthoritySuffix) &&
+                    !File.Exists(futureBackup + HandoffSuffix) && !File.Exists(futureBackup + PredecessorArchiveSuffix),
+                    "A future backup blocks predecessor cutover before opening either file for writes");
+
+                CheckProfileStoreWalRecovery(primary, output, catalog);
+
+                string fresh = CasePath(output, "active-selected-fresh");
+                ProfileStore.VerificationPath = fresh;
+                var newGame = ProfileStore.Load();
+                Check(File.Exists(fresh + ".bak"), "Normal first launch publishes its recovery copy / " + ProfileStore.Status);
+                Check(!ProfileStore.ResetRequired && newGame.firstPurchasePending && newGame.savedSetups.Count == 0 &&
+                    UserVersion(fresh) == 7 && UserVersion(fresh + ".bak") == 7,
+                    "Normal first launch creates an empty schema-7 library and canonical recovery copy");
+            }
+            finally
+            {
+                ProfileStore.Flush();
+                ProfileStore.VerificationPath = previousVerification;
+                ProfileStore.UseSlot(previousSlot);
+            }
+        }
+
+        static void CheckProfileStoreWalRecovery(string current, string output, MechanicalCatalog catalog)
+        {
+            string primary = CasePath(output, "active-selected-damaged-wal");
+            var expected = CopyEstablishedV7(current, primary, catalog);
+            string donor = Path.Combine(Path.GetDirectoryName(primary), "damage-source.sqlite3");
+            CopyDatabase(primary, donor);
+            using (var writer = new SqliteNative(donor, create: false))
+            {
+                writer.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; " +
+                    "DELETE FROM state_meta WHERE name='profile_contract'");
+                File.Copy(donor, primary, overwrite: true);
+                File.Copy(donor + "-wal", primary + "-wal", overwrite: true);
+            }
+            string primaryHash = HashFile(primary);
+            string walHash = HashFile(primary + "-wal");
+            string backupHash = HashFile(primary + ".bak");
+            ProfileStore.VerificationPath = primary;
+            var recovered = ProfileStore.Load();
+            Check(!ProfileStore.ResetRequired && recovered.storageCommit == expected.Commit &&
+                SameBlueprints(expected.LoadedProfile, recovered) && HashFile(primary + ".bak") == backupHash &&
+                ProfileStore.Status.StartsWith("Recovered previous save database.", StringComparison.Ordinal),
+                "Normal selected open recovers an identifiable v7 primary with damaged metadata in the WAL");
+            Check(Directory.GetFiles(Path.GetDirectoryName(primary), Path.GetFileName(primary) + ".corrupt-*")
+                .Any(path => File.Exists(path + "-wal") && HashFile(path) == primaryHash && HashFile(path + "-wal") == walHash),
+                "Normal selected recovery archives the original database and WAL before any checkpoint can change their bytes");
         }
 
         static SqliteStateLoadResult CopyEstablishedV7(string establishedV7, string primary, MechanicalCatalog catalog)

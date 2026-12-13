@@ -31,7 +31,10 @@ namespace DragLab.Infrastructure
                     db.Exec("BEGIN");
                     try
                     {
-                        var result = ReadSelectedAuthoritySnapshot(db, catalog, schema4Only);
+                        bool schema7 = !schema4Only && SelectedAuthorityFloor(Primary(path)) == SelectedSchema7Version;
+                        if (schema7) VerifySelectedCommandAuthority(db, Primary(path));
+                        var result = schema7 ? ReadSelectedSchema7InTransaction(db, catalog) :
+                            ReadSelectedAuthoritySnapshot(db, catalog, schema4Only);
                         // This reader observes a pinned WAL view. Reset intent and floor
                         // reconciliation belongs to the write-fenced reopen path.
                         if (result.Generation < ResetFloor(path))
@@ -117,10 +120,12 @@ namespace DragLab.Infrastructure
                 try
                 {
                     SqliteStateLoadResult state;
-                    if (IsSelectedAuthorityVersion(db.Scalar("PRAGMA user_version")))
+                    string storedVersion = db.Scalar("PRAGMA user_version");
+                    if (IsSelectedAuthorityVersion(storedVersion) || storedVersion == SelectedSchema7Version.ToString(CultureInfo.InvariantCulture))
                     {
-                        VerifySelectedCommandAuthority(db, path);
-                        state = ReadSupportedSelectedSnapshot(db, catalog);
+                        int version = VerifySelectedCommandAuthority(db, path);
+                        state = version == SelectedSchema7Version ? ReadSelectedSchema7InTransaction(db, catalog) :
+                            ReadSupportedSelectedSnapshot(db, catalog);
                     }
                     else
                     {

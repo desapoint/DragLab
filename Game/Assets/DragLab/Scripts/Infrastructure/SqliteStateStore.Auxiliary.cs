@@ -27,7 +27,9 @@ namespace DragLab.Infrastructure
                 RequireStableSelectedAuthority(path, SchemaVersion);
                 return SchemaVersion;
             }
-            if (IsSelectedAuthorityVersion(version)) return VerifySelectedCommandAuthority(db, path);
+            if (IsSelectedAuthorityVersion(version) ||
+                version == SelectedSchema7Version.ToString(CultureInfo.InvariantCulture))
+                return VerifySelectedCommandAuthority(db, path);
             throw new NotSupportedException("This save schema cannot service an auxiliary transaction.");
         }
 

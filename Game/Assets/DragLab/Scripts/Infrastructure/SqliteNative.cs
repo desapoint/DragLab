@@ -9,6 +9,13 @@ namespace DragLab.Infrastructure
     {
         enum StorageClass { Integer = 1, Real = 2, Text = 3, Blob = 4, Null = 5 }
 
+        internal sealed class DatabaseCorruptionException : IOException
+        {
+            internal DatabaseCorruptionException(string message) : base(message) { }
+        }
+
+        const int SqliteCorrupt = 11;
+        const int SqliteNotADatabase = 26;
         const string Library="draglab_sqlite3";
         static readonly IntPtr Transient = new IntPtr(-1);
         static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
@@ -49,7 +56,7 @@ namespace DragLab.Infrastructure
         {
             int mode = readOnly ? 1 : 2 | (create ? 4 : 0);
             int result=sqlite3_open_v2(Utf8(path),out handle,mode|0x10000,IntPtr.Zero);
-            if(result!=0){string error=String(sqlite3_errmsg(handle));Dispose();throw new IOException("SQLite open: "+error);}
+            if(result!=0){string error=String(sqlite3_errmsg(handle));Dispose();throw CreateError(result,"SQLite open: "+error);}
             try
             {
                 sqlite3_busy_timeout(handle,1500);Exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;");
@@ -57,7 +64,14 @@ namespace DragLab.Infrastructure
             }
             catch { Dispose(); throw; }
         }
-        void Check(int code){if(code!=0)throw new IOException("SQLite "+code+": "+String(sqlite3_errmsg(handle)));}
+        static IOException CreateError(int result, string message)
+        {
+            // Extended SQLite results keep the primary code in the low byte.
+            int code = result & 0xff;
+            return code == SqliteCorrupt || code == SqliteNotADatabase
+                ? new DatabaseCorruptionException(message) : new IOException(message);
+        }
+        void Check(int code){if(code!=0)throw CreateError(code,"SQLite "+code+": "+String(sqlite3_errmsg(handle)));}
         public void Exec(string sql)=>Check(sqlite3_exec(handle,Utf8(sql),IntPtr.Zero,IntPtr.Zero,IntPtr.Zero));
         public Statement Prepare(string sql)=>new Statement(this,sql);
         public List<string[]> Query(string sql,params object[] values){using(var statement=Prepare(sql)){statement.Bind(values);return statement.Rows();}}

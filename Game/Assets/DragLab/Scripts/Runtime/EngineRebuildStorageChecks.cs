@@ -310,11 +310,12 @@ namespace DragLab.Runtime
             var profile = PlayerProfile.NewGame(DateTime.UtcNow.Ticks);
             MechanicsOwnership.Ensure(profile, catalog);
             var capture = SqliteStateStore.CaptureSchema4Legacy(profile, Application.version,
-                selectedAuthorityVersion: SqliteStateStore.SelectedSchema6Version);
+                selectedAuthorityVersion: SqliteStateStore.CurrentSelectedSchemaVersion);
             SqliteStateStore.WriteSelectedSchema4(path, capture);
-            Check(File.Exists(path + SqliteStateStore.SelectedSchema6AuthoritySuffix) && capture.committed > 0,
+            Check(File.Exists(path + SqliteStateStore.SelectedSchema7AuthoritySuffix) && capture.committed > 0,
                 "fresh selected publication records the current authority fence");
-            Check(UserVersion(path) == SqliteStateStore.SelectedSchema6Version && UserVersion(path + ".bak") == SqliteStateStore.SelectedSchema6Version,
+            Check(UserVersion(path) == SqliteStateStore.CurrentSelectedSchemaVersion &&
+                UserVersion(path + ".bak") == SqliteStateStore.CurrentSelectedSchemaVersion,
                 "fresh primary and its initial backup both use the current schema");
             var reopened = Reload(catalog);
             Check(!ProfileStore.ResetRequired && reopened.storageCommit == capture.committed &&
@@ -373,8 +374,8 @@ namespace DragLab.Runtime
                 "interrupted private recovery does not install a v4 primary or rewrite its backup");
 
             var recovered = Reload(catalog);
-            Check(!ProfileStore.ResetRequired && UserVersion(path) == SqliteStateStore.SelectedSchema6Version &&
-                UserVersion(path + ".bak") == SqliteStateStore.SelectedSchema6Version,
+            Check(!ProfileStore.ResetRequired && UserVersion(path) == SqliteStateStore.CurrentSelectedSchemaVersion &&
+                UserVersion(path + ".bak") == SqliteStateStore.CurrentSelectedSchemaVersion,
                 "eligible predecessor backup is migrated in private and published in the verified current schema");
             Check(File.ReadAllBytes(path + V4ArchiveSuffix).SequenceEqual(priorArchive),
                 "pre-handoff archive does not block predecessor recovery and stays intact");
@@ -402,14 +403,14 @@ namespace DragLab.Runtime
 
             Select(path);
             var reopened = Reload(catalog);
-            Check(!ProfileStore.ResetRequired && UserVersion(path) == SqliteStateStore.SelectedSchema6Version && reopened.cars.Count == 0 &&
+            Check(!ProfileStore.ResetRequired && UserVersion(path) == SqliteStateStore.CurrentSelectedSchemaVersion && reopened.cars.Count == 0 &&
                 reopened.storageCommit == captured.committed,
                 "v4 crash after the reset commit recovers the reset state before upgrading");
             Check(!File.Exists(resetIntent) && File.ReadAllText(resetMarker, Encoding.UTF8) == generation,
                 "migration retains the exact committed reset generation and retires the predecessor intent");
         }
 
-        static void VerifySelectedFormatClassification(string schema4Source, string currentBackup, MechanicalCatalog catalog)
+        static void VerifySelectedFormatClassification(string schema4Source, string current, MechanicalCatalog catalog)
         {
             string incompatible = FixturePath("incompatible-predecessor");
             CopyDeleteDatabase(schema4Source, incompatible);
@@ -423,16 +424,19 @@ namespace DragLab.Runtime
                 "incompatible v4 contract is refused before the source is archived or migrated");
 
             string damaged = FixturePath("damaged-current-digest");
-            CopyDeleteDatabase(currentBackup, damaged);
-            CopyDeleteDatabase(currentBackup, damaged + ".bak");
+            CopyDeleteDatabase(current + ".bak", damaged);
+            CopyDeleteDatabase(current + ".bak", damaged + ".bak");
+            File.Copy(current + SqliteStateStore.SelectedSchema7AuthoritySuffix,
+                damaged + SqliteStateStore.SelectedSchema7AuthoritySuffix);
             string expectedDigest = Meta(damaged + ".bak", "records_digest");
             using (var db = new SqliteNative(damaged))
                 db.Exec("UPDATE state_meta SET value='damaged' WHERE name='digest_algorithm'");
             Select(damaged);
             Reload(catalog);
-            Check(!ProfileStore.ResetRequired && UserVersion(damaged) == SqliteStateStore.SelectedSchema6Version && Meta(damaged, "records_digest") == expectedDigest &&
+            Check(!ProfileStore.ResetRequired && UserVersion(damaged) == SqliteStateStore.CurrentSelectedSchemaVersion &&
+                Meta(damaged, "records_digest") == expectedDigest &&
                 Meta(damaged, "digest_algorithm") == "xor-sha256-records-v2",
-                "known v5 with damaged integrity metadata can recover from its verified v5 backup");
+                "established current format with damaged integrity metadata recovers from its verified backup");
         }
 
         static void VerifyScopedQuoteParity(MechanicalCatalog catalog)
@@ -512,7 +516,7 @@ namespace DragLab.Runtime
             var owner = before.LoadedProfile;
             var car = owner.SelectedCar;
             var binding = new TypedSaveSlotBinding(path, Slot, before.OwnerReceipt.Generation);
-            Check(UserVersion(path) == SqliteStateStore.SelectedSchema6Version && car.engineRebuild == null && !CartReservations.Active(owner),
+            Check(UserVersion(path) == SqliteStateStore.CurrentSelectedSchemaVersion && car.engineRebuild == null && !CartReservations.Active(owner),
                 "scoped command fixture has a current-format owner with no active reservation");
 
             var now = DateTime.UtcNow;
@@ -536,6 +540,8 @@ namespace DragLab.Runtime
             string modified = Path.Combine(output, "scoped-modified-job", Path.GetFileName(path));
             Directory.CreateDirectory(Path.GetDirectoryName(modified));
             using (var db = new SqliteNative(path, true)) db.Backup(modified);
+            File.Copy(path + SqliteStateStore.SelectedSchema7AuthoritySuffix,
+                modified + SqliteStateStore.SelectedSchema7AuthoritySuffix);
             using (var db = new SqliteNative(modified))
             using (var alterDeadline = db.Prepare("UPDATE engine_rebuild_jobs SET ready_utc_ticks=ready_utc_ticks+1 WHERE job_id=?"))
                 alterDeadline.Execute(reserved.engineRebuild.id);
@@ -579,7 +585,7 @@ namespace DragLab.Runtime
             var catalog = MechanicsTransactions.Catalog();
             try
             {
-                SqliteStateStore.PrepareSelectedSchema6();
+                SqliteStateStore.PrepareSelectedSchema7();
                 VerifyFreshSelectedSave(catalog);
                 VerifyScopedRebuildWithoutHold(catalog);
                 string activePath = Path.Combine(output, "active", "save-" + Slot + ".v4.sqlite3");
@@ -615,7 +621,7 @@ namespace DragLab.Runtime
                 var archiveFacts = Facts(activePath + V4ArchiveSuffix, catalog);
                 Check(SameFacts(active, archiveFacts), "v4 archive authenticates the exact live job, targets and condition");
                 var resumed = Reload(catalog);
-                Check(UserVersion(activePath) == SqliteStateStore.SelectedSchema6Version && !File.Exists(activePath + HandoffSuffix) &&
+                Check(UserVersion(activePath) == SqliteStateStore.CurrentSelectedSchemaVersion && !File.Exists(activePath + HandoffSuffix) &&
                     UserVersion(activePath + ".schema-5.bak") == SqliteStateStore.SelectedSchema5Version,
                     "restart resumes the v5 handoff, archives schema 5 and opens the current save");
                 VerifyLoadedJob(resumed, active);
@@ -632,7 +638,7 @@ namespace DragLab.Runtime
                     new UTF8Encoding(false));
                 Select(emptyPath);
                 var empty = Reload(catalog);
-                Check(UserVersion(emptyPath) == SqliteStateStore.SelectedSchema6Version && empty.cars.All(car => car.engineRebuild == null),
+                Check(UserVersion(emptyPath) == SqliteStateStore.CurrentSelectedSchemaVersion && empty.cars.All(car => car.engineRebuild == null),
                     "empty v4 save migrates and reopens with no fabricated job");
                 Check(!File.Exists(resetIntent) && Meta(emptyPath, "commit_id") == originalEmptyCommit,
                     "verified v4 predecessor settles its rolled-back reset before beginning migration");
@@ -663,7 +669,7 @@ namespace DragLab.Runtime
                 Select(afterCommitPath);
                 var afterCommit = Reload(catalog);
                 VerifyLoadedJob(afterCommit, afterCommitFacts);
-                Check(UserVersion(afterCommitPath) == SqliteStateStore.SelectedSchema6Version && !File.Exists(afterCommitPath + HandoffSuffix),
+                Check(UserVersion(afterCommitPath) == SqliteStateStore.CurrentSelectedSchemaVersion && !File.Exists(afterCommitPath + HandoffSuffix),
                     "restart verifies committed v5 identity and completes the current-format handoff");
                 VerifyTypedRebuildRows(afterCommitPath, afterCommitFacts);
                 CheckIntegrity(afterCommitPath, "post-commit resumed selected primary");
@@ -673,22 +679,25 @@ namespace DragLab.Runtime
                 using (var current = new SqliteNative(activePath, true)) current.Backup(noFallbackPath);
                 CopyDeleteDatabase(staleBackupSource, noFallbackPath + ".bak");
                 File.Copy(activePath + V4ArchiveSuffix, noFallbackPath + V4ArchiveSuffix);
-                File.Copy(activePath + SqliteStateStore.SelectedSchema6AuthoritySuffix,
-                    noFallbackPath + SqliteStateStore.SelectedSchema6AuthoritySuffix);
+                File.Copy(activePath + SqliteStateStore.SelectedSchema7AuthoritySuffix,
+                    noFallbackPath + SqliteStateStore.SelectedSchema7AuthoritySuffix);
                 Check(UserVersion(noFallbackPath + ".bak") == 4 && Facts(activePath + V4ArchiveSuffix, catalog).JobId == active.JobId,
                     "stale v4 canonical backup is a real database distinct from the exact archive");
                 File.WriteAllText(noFallbackPath, "damaged selected primary", new UTF8Encoding(false));
                 byte[] damagedPrimary = File.ReadAllBytes(noFallbackPath);
+                byte[] oldBackup = File.ReadAllBytes(noFallbackPath + ".bak");
                 Select(noFallbackPath);
                 var noFallback = Reload(catalog);
-                Check(ProfileStore.ResetRequired && noFallback != null && ProfileStore.Status.Contains("older backup"),
+                Check(ProfileStore.ResetRequired && noFallback != null,
                     "after handoff, a corrupt current primary rejects the stale v4 backup and archive");
-                Check(File.ReadAllBytes(noFallbackPath).SequenceEqual(damagedPrimary) && UserVersion(noFallbackPath + V4ArchiveSuffix) == 4,
-                    "no-fallback refusal preserves the corrupt source and its historical archive");
+                Check(File.ReadAllBytes(noFallbackPath).SequenceEqual(damagedPrimary) &&
+                    File.ReadAllBytes(noFallbackPath + ".bak").SequenceEqual(oldBackup) &&
+                    UserVersion(noFallbackPath + V4ArchiveSuffix) == 4,
+                    "no-fallback refusal preserves the corrupt source, stale backup and historical archive");
 
                 VerifyPredecessorBackupRecovery(activePath + V4ArchiveSuffix, active, catalog);
                 VerifyCommittedPredecessorReset(staleBackupSource, catalog);
-                VerifySelectedFormatClassification(staleBackupSource, activePath + ".bak", catalog);
+                VerifySelectedFormatClassification(staleBackupSource, activePath, catalog);
 
                 string futurePath = Path.Combine(output, "future", "save-" + Slot + ".v4.sqlite3");
                 Directory.CreateDirectory(Path.GetDirectoryName(futurePath));

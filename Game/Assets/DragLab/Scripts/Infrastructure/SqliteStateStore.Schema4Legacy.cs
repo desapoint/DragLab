@@ -54,7 +54,11 @@ namespace DragLab.Infrastructure
         {
             string version = expectedSchema.ToString(CultureInfo.InvariantCulture);
             if (source.Scalar("PRAGMA user_version") != version) return;
-            string temporary = path + ".backup-next-" + Guid.NewGuid().ToString("N");
+            // A first save takes its recovery copy from a staged database. Use
+            // a short sibling name so the two temporary suffixes and SQLite's
+            // journal suffix cannot exceed the Windows path limit together.
+            string temporary = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)),
+                ".backup-next-" + Guid.NewGuid().ToString("N"));
             try
             {
                 source.Backup(temporary);

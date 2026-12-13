@@ -29,7 +29,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke(write ? "tune-apply:after-begin" : "tune-apply:reconcile");
-                        VerifyTuneApplySchema(db, path);
+                        int schema = VerifyTuneApplySchema(db, path);
                         var observed = ReadEngineOwner(db);
                         if (write) ResolveResetIntent(path, observed.Generation, observed.CommitId);
                         if (observed.Generation != command.ExpectedBinding.ResetGeneration || observed.Generation < ResetFloor(path))
@@ -44,7 +44,7 @@ namespace DragLab.Infrastructure
                             VerifyTuneApplyReplay(db, command, observed);
                             db.Exec("COMMIT");
                             InvalidateRowsAfterTypedCommit(path, observed.CommitId);
-                            ScheduleBackup(path, SelectedSchema6Version);
+                            ScheduleBackup(path, schema);
                             return TuneApplyOutcome(TypedCheckoutCommitStatus.Replayed, observed.CommitId);
                         }
 
@@ -87,7 +87,7 @@ namespace DragLab.Infrastructure
                         VerifyTuneApplyResetFloor(path, observed.Generation);
                         db.Exec("COMMIT");
                         InvalidateRowsAfterTypedCommit(path, command.NextOwner.CommitId);
-                        ScheduleBackup(path, SelectedSchema6Version);
+                        ScheduleBackup(path, schema);
                         FailureInjection?.Invoke("tune-apply:after-commit");
                         return TuneApplyOutcome(TypedCheckoutCommitStatus.Committed, command.NextOwner.CommitId);
                     }
@@ -136,11 +136,13 @@ namespace DragLab.Infrastructure
             catch { return false; }
         }
 
-        static void VerifyTuneApplySchema(SqliteNative db, string path)
+        static int VerifyTuneApplySchema(SqliteNative db, string path)
         {
-            if (VerifySelectedCommandAuthority(db, path) != SelectedSchema6Version)
+            int schema = VerifySelectedCommandAuthority(db, path);
+            if (schema < SelectedSchema6Version)
                 throw new InvalidDataException("Tune Apply requires the selected schema with separate paint storage.");
             ValidateSelectedLogicalContract(db);
+            return schema;
         }
 
         static void VerifyTuneApplyResetFloor(string path, long generation)

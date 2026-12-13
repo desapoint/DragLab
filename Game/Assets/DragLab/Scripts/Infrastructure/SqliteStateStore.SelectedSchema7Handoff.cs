@@ -15,10 +15,98 @@ namespace DragLab.Infrastructure
         internal const string SelectedSchema7CandidateSuffix = ".schema-7-candidate";
         internal const string SelectedSchema7RecoverySuffix = ".schema-7-recovery";
 
+        // ProfileStore holds the selected slot lease. Inspect the SQLite header
+        // read-only before any writer can checkpoint an incompatible save's WAL.
+        internal static SqliteStateLoadResult LoadSelectedSchema7(string primary, string backup, MechanicalCatalog catalog,
+            out bool recoveredBackup)
+        {
+            primary = Path.GetFullPath(primary);
+            if (!string.Equals(Path.GetFullPath(backup), primary + ".bak", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Selected recovery must use the canonical .bak path.");
+            RequirePreparedSelectedSchema7();
+            recoveredBackup = false;
+            lock (gate)
+            {
+                if (File.Exists(primary + SelectedSchema7RecoverySuffix))
+                {
+                    recoveredBackup = true;
+                    ResumeSelectedSchema7Recovery(primary, catalog);
+                    return ReadSelectedSchema7Primary(primary, catalog);
+                }
+                if (File.Exists(primary + SelectedSchema7HandoffSuffix))
+                {
+                    InstallSelectedSchema7(primary, catalog);
+                    return ReadSelectedSchema7Primary(primary, catalog);
+                }
+
+                bool established = SelectedAuthorityFloor(primary) == SelectedSchema7Version;
+                if (!IsDatabase(primary))
+                {
+                    recoveredBackup = true;
+                    if (established) RecoverSelectedSchema7(primary, backup, catalog);
+                    else
+                    {
+                        RecoverSelectedSchema4(primary, backup, catalog);
+                        InstallSelectedSchema7(primary, catalog);
+                    }
+                    return ReadSelectedSchema7Primary(primary, catalog);
+                }
+
+                int version;
+                try
+                {
+                    using var header = new SqliteNative(primary, true, create: false);
+                    ClassifySelectedSchema4Pragmas(header, allowSchema7: true);
+                    version = int.Parse(header.Scalar("PRAGMA user_version"), CultureInfo.InvariantCulture);
+                }
+                catch (SqliteNative.DatabaseCorruptionException) when (!established && File.Exists(backup))
+                {
+                    RejectFutureSelectedSchema7Backup(primary);
+                    RecoverSelectedSchema4(primary, backup, catalog);
+                    InstallSelectedSchema7(primary, catalog);
+                    recoveredBackup = true;
+                    return ReadSelectedSchema7Primary(primary, catalog);
+                }
+                if (version == SelectedSchema7Version)
+                {
+                    if (HasSelectedMigrationHandoff(primary))
+                        throw new InvalidDataException("A predecessor migration has not finished.");
+                    if (established) RequireEstablishedSelectedSchema7(primary);
+                    try { return ReadSelectedSchema7Primary(primary, catalog); }
+                    catch (Exception error) when (established && File.Exists(backup) && IsSelectedSchema7RowDamage(error))
+                    {
+                        recoveredBackup = true;
+                        RecoverSelectedSchema7(primary, backup, catalog);
+                        return ReadSelectedSchema7Primary(primary, catalog);
+                    }
+                }
+                if (established)
+                {
+                    RequireEstablishedSelectedSchema7(primary);
+                    recoveredBackup = true;
+                    InstallSelectedSchema7(primary, catalog);
+                    return ReadSelectedSchema7Primary(primary, catalog);
+                }
+
+                // Verify the predecessor before creating any schema-7 handoff artifacts.
+                // A damaged predecessor can still use its previously supported recovery.
+                RejectFutureSelectedSchema7Backup(primary);
+                try { ReadSelectedSchema4(primary, catalog); }
+                catch (Exception error) when ((error is IOException || error is InvalidDataException) && File.Exists(backup))
+                {
+                    RecoverSelectedSchema4(primary, backup, catalog);
+                    recoveredBackup = true;
+                }
+                InstallSelectedSchema7(primary, catalog);
+                return ReadSelectedSchema7Primary(primary, catalog);
+            }
+        }
+
+        static bool IsSelectedSchema7RowDamage(Exception error) =>
+            error is InvalidDataException || error is SqliteNative.DatabaseCorruptionException;
+
         /// <summary>
-        /// Explicitly upgrades an authenticated schema-6 selected save. This is
-        /// dormant until a caller opts into schema 7; ordinary ProfileStore
-        /// dispatch remains pinned to schema 6.
+        /// Upgrades an authenticated schema-6 selected save or resumes publication.
         /// </summary>
         internal static SqliteStateLoadResult InstallSelectedSchema7(string path, MechanicalCatalog catalog)
         {
@@ -58,8 +146,7 @@ namespace DragLab.Infrastructure
 
         /// <summary>
         /// Explicitly restores a missing or damaged established schema-7 primary
-        /// from its canonical authenticated recovery copy. This is not part of
-        /// the default schema-6 ProfileStore recovery dispatch.
+        /// from its canonical authenticated recovery copy.
         /// </summary>
         internal static SqliteStateLoadResult RecoverSelectedSchema7(string primary, string backup, MechanicalCatalog catalog)
         {
@@ -95,20 +182,20 @@ namespace DragLab.Infrastructure
                                     throw new NotSupportedException("Schema 7 recovery refuses an older-format primary.");
                                 if (VerifySelectedAuthorityIdentity(db, allowSchema7: true) != SelectedSchema7Version)
                                     throw new InvalidDataException("Selected primary has an invalid schema 7 identity.");
-                                if (db.Scalar("SELECT COUNT(*) FROM profile_economy") != "0") ValidateSelectedLogicalContract(db);
                                 damagedPrimaryIdentity = ReadSelectedSchema7MetadataIdentity(db);
-                                if (damagedPrimaryIdentity.Generation < resetFloor)
-                                    throw new NotSupportedException("Selected primary predates the committed reset floor.");
                                 try
                                 {
-                                    var current = ReadSelectedSchema7InTransaction(db, catalog);
-                                    db.Exec("COMMIT");
-                                    return current;
+                                    if (db.Scalar("SELECT COUNT(*) FROM profile_economy") != "0") ValidateSelectedLogicalContract(db);
+                                    if (damagedPrimaryIdentity.Generation >= resetFloor)
+                                    {
+                                        var current = ReadSelectedSchema7InTransaction(db, catalog);
+                                        db.Exec("COMMIT");
+                                        return current;
+                                    }
                                 }
-                                catch (InvalidDataException)
+                                catch (Exception error) when (IsSelectedSchema7RowDamage(error))
                                 {
-                                    // The authenticated schema/header is valid;
-                                    // row damage may use the exact v7 recovery copy.
+                                    // Verified metadata still fences the recovery copy when rows are damaged.
                                 }
                             }
                             finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }

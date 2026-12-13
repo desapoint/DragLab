@@ -12,6 +12,7 @@ namespace DragLab.Infrastructure
     internal static partial class SqliteStateStore
     {
         internal const int SelectedSchema7Version = 7;
+        internal const int CurrentSelectedSchemaVersion = SelectedSchema7Version;
         internal const string SelectedSchema7MigrationName = "007-saved-setup-blueprints.sql";
         internal const string SelectedSchema7MigrationChecksum = "2avFn8NgTfeDwLd+3P1rzkLEG/cKS3KYX0SQ4GFdl2g=";
         internal const string SelectedSchema7AuthoritySuffix = ".schema-7-authority";
@@ -90,6 +91,38 @@ namespace DragLab.Infrastructure
             }
         }
 
+        // The caller owns the slot lease and store gate. A read-only transaction
+        // preserves the exact main and WAL for recovery if authentication fails.
+        static SqliteStateLoadResult ReadSelectedSchema7Primary(string path, MechanicalCatalog catalog)
+        {
+            long initialFloor = ReadSelectedResetMarker(path);
+            SqliteStateLoadResult state;
+            bool enableWal;
+            using (var db = new SqliteNative(path, true, create: false))
+            {
+                db.Exec("BEGIN");
+                try
+                {
+                    ClassifySelectedSchema4Pragmas(db, allowSchema7: true);
+                    state = ReadSelectedSchema7InTransaction(db, catalog);
+                    if (state.LoadedProfile == null) throw new InvalidDataException("Selected primary has no committed profile.");
+                    ResolveResetIntent(path, state.Generation, state.Commit);
+                    if (state.Generation < Math.Max(initialFloor, ResetFloor(path)))
+                        throw new InvalidDataException("Selected primary predates the committed reset floor.");
+                    enableWal = !string.Equals(db.Scalar("PRAGMA journal_mode"), "wal", StringComparison.OrdinalIgnoreCase);
+                    db.Exec("COMMIT");
+                }
+                finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+            }
+            RecordSelectedSchema7Authority(path);
+            if (enableWal)
+            {
+                try { SetSelectedSchema4Wal(path); }
+                catch (Exception error) { backupWarning = "Selected save loaded; WAL setup failed: " + error.Message; }
+            }
+            return state;
+        }
+
         static SqliteStateLoadResult ReadSelectedSchema7InTransaction(SqliteNative db, MechanicalCatalog catalog)
         {
             if (db == null || catalog == null) throw new ArgumentNullException(db == null ? nameof(db) : nameof(catalog));
@@ -101,7 +134,11 @@ namespace DragLab.Infrastructure
             int version = VerifySelectedAuthorityIdentity(db, allowSchema7: true);
             if (version != SelectedSchema7Version) throw new InvalidDataException("Selected schema 7 authority identity does not match its header.");
             if (db.Scalar("SELECT COUNT(*) FROM profile_economy") != "0") ValidateSelectedLogicalContract(db);
-            return ReadSelectedAuthoritySnapshot(db, catalog, schema4Only: false, verifiedVersion: version);
+            try { return ReadSelectedAuthoritySnapshot(db, catalog, schema4Only: false, verifiedVersion: version); }
+            catch (NotSupportedException error)
+            {
+                throw new InvalidDataException("Current save state does not match its authenticated format.", error);
+            }
         }
 
         /// <summary>

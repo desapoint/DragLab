@@ -26,6 +26,7 @@ namespace DragLab.Infrastructure
             SelectedSchema7RecoverySuffix, SelectedSchema7RecoverySuffix + ".tmp",
             ".schema-5.bak.next", ".schema-6-restore", ".bak.schema-6-next",
             ".schema-6.bak.next", ".schema-7-restore", ".bak.schema-7-next" };
+        internal static IReadOnlyList<string> SelectedSaveArchiveSuffixes => Array.AsReadOnly(SelectedSaveFamilySuffixes);
         static string selectedSchema4Sql;
 
         // Call on the owner thread before a selected-save worker is scheduled.
@@ -151,11 +152,13 @@ namespace DragLab.Infrastructure
             int floor = SelectedAuthorityFloor(path);
             if (floor > CheckoutSchema && version < floor)
                 throw new InvalidDataException("This selected primary predates its established save authority.");
+            if (floor == SelectedSchema7Version) RequireEstablishedSelectedSchema7(path);
         }
 
         static int VerifySelectedCommandAuthority(SqliteNative db, string path)
         {
-            int version = VerifySelectedAuthorityIdentity(db);
+            bool establishedSchema7 = SelectedAuthorityFloor(path) == SelectedSchema7Version;
+            int version = VerifySelectedAuthorityIdentity(db, allowSchema7: establishedSchema7);
             RequireStableSelectedAuthority(path, version);
             return version;
         }

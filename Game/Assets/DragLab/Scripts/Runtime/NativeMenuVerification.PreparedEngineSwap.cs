@@ -38,7 +38,7 @@ namespace DragLab.Runtime
             Check(ProfileStore.FilePath == Path.Combine(folder, "save-slot-1.v4.sqlite3"),
                 "Prepared engine swap uses the isolated current-save slot.");
             using (var db = new SqliteNative(ProfileStore.FilePath, true))
-                Check(db.Scalar("PRAGMA user_version") == SqliteStateStore.SelectedSchema6Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Check(db.Scalar("PRAGMA user_version") == SqliteStateStore.CurrentSelectedSchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     "Prepared engine swap fixture uses the current selected schema.");
 
             yield return PreparedSwapRollbackAndRecovery(input, fixture);
@@ -465,7 +465,7 @@ namespace DragLab.Runtime
                 Check(primary.Scalar("PRAGMA integrity_check") == "ok" && backup.Scalar("PRAGMA integrity_check") == "ok" &&
                     primary.Query("PRAGMA foreign_key_check").Count == 0 && backup.Query("PRAGMA foreign_key_check").Count == 0,
                     label + " both pass SQLite integrity and foreign-key checks.");
-                string currentSchema = SqliteStateStore.SelectedSchema6Version.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                string currentSchema = SqliteStateStore.CurrentSelectedSchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 Check(primary.Scalar("PRAGMA user_version") == currentSchema && backup.Scalar("PRAGMA user_version") == currentSchema &&
                     primary.Scalar("SELECT value FROM state_meta WHERE name='commit_id'") == expectedCommit.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
                     backup.Scalar("SELECT value FROM state_meta WHERE name='commit_id'") == expectedCommit.ToString(System.Globalization.CultureInfo.InvariantCulture) &&

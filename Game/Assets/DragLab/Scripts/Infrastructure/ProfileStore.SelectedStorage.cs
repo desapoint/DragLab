@@ -55,8 +55,8 @@ namespace DragLab.Infrastructure
 
         static SqliteStateStore.Snapshot CaptureSelectedSave(PlayerProfile profile, string build, SqliteStateStore.SaveTrace trace = null)
         {
-            SqliteStateStore.PrepareSelectedSchema6();
-            return SqliteStateStore.CaptureSchema4Legacy(profile, build, trace, SqliteStateStore.SelectedSchema6Version);
+            SqliteStateStore.PrepareSelectedSchema7();
+            return SqliteStateStore.CaptureSchema4Legacy(profile, build, trace, SqliteStateStore.CurrentSelectedSchemaVersion);
         }
 
 #if UNITY_EDITOR
