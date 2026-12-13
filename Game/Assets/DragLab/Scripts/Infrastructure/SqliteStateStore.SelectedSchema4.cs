@@ -12,7 +12,7 @@ namespace DragLab.Infrastructure
     internal static partial class SqliteStateStore
     {
         const string SelectedSchema4Resource = "Persistence/SelectedSave/004-checkout-authority.sql";
-        static readonly string[] SelectedSaveFamilySuffixes = { "", ".bak", ".schema-3.bak", ".schema-4.bak", ".schema-5.bak", "-wal", "-shm", "-journal",
+        static readonly string[] SelectedSaveFamilySuffixes = { "", ".bak", ".schema-3.bak", ".schema-4.bak", ".schema-5.bak", ".schema-6.bak", "-wal", "-shm", "-journal",
             ".reset-generation", ".reset-intent", ".reset-generation.tmp", ".reset-intent.tmp", ".backup-next",
             SelectedSchema5HandoffSuffix, SelectedSchema5HandoffSuffix + ".tmp",
             SelectedSchema5CandidateSuffix, SelectedSchema5CandidateSuffix + ".next",
@@ -20,8 +20,11 @@ namespace DragLab.Infrastructure
             SelectedSchema6HandoffSuffix, SelectedSchema6HandoffSuffix + ".tmp",
             SelectedSchema6CandidateSuffix, SelectedSchema6CandidateSuffix + ".next", SelectedSchema6CandidateSuffix + ".repair",
             SelectedSchema6AuthoritySuffix, SelectedSchema6AuthoritySuffix + ".tmp",
+            SelectedSchema7HandoffSuffix, SelectedSchema7HandoffSuffix + ".tmp",
+            SelectedSchema7CandidateSuffix, SelectedSchema7CandidateSuffix + ".next", SelectedSchema7CandidateSuffix + ".repair",
             SelectedSchema7AuthoritySuffix, SelectedSchema7AuthoritySuffix + ".tmp",
-            ".schema-5.bak.next", ".schema-6-restore", ".bak.schema-6-next" };
+            ".schema-5.bak.next", ".schema-6-restore", ".bak.schema-6-next",
+            ".schema-6.bak.next", ".schema-7-restore", ".bak.schema-7-next" };
         static string selectedSchema4Sql;
 
         // Call on the owner thread before a selected-save worker is scheduled.
@@ -129,7 +132,7 @@ namespace DragLab.Infrastructure
         }
 
         internal static bool HasSelectedMigrationHandoff(string path) =>
-            File.Exists(path + SelectedSchema6HandoffSuffix) ||
+            File.Exists(path + SelectedSchema7HandoffSuffix) || File.Exists(path + SelectedSchema6HandoffSuffix) ||
             File.Exists(path + SelectedSchema5HandoffSuffix) && !File.Exists(path + SelectedSchema6AuthoritySuffix);
 
         static int SelectedAuthorityFloor(string path)
@@ -403,7 +406,7 @@ namespace DragLab.Infrastructure
         static int RequireDefaultSelectedAuthority(string path)
         {
             int floor = SelectedAuthorityFloor(path);
-            if (floor > SelectedSchema6Version)
+            if (floor > SelectedSchema6Version || File.Exists(path + SelectedSchema7HandoffSuffix))
                 throw new NotSupportedException("Selected save requires a newer schema authority.");
             return floor;
         }

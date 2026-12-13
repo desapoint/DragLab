@@ -126,67 +126,7 @@ namespace DragLab.Infrastructure
                 db.Exec("BEGIN IMMEDIATE");
                 try
                 {
-                    int sourceVersion = VerifySelectedAuthorityIdentity(db);
-                    if (sourceVersion != SelectedSchema6Version)
-                        throw new NotSupportedException("Schema 7 migration requires the exact selected schema 6 predecessor.");
-
-                    if (db.Scalar("SELECT COUNT(*) FROM profile_economy") != "0") ValidateSelectedLogicalContract(db);
-                    var source = ReadSelectedAuthoritySnapshot(db, catalog, schema4Only: false, verifiedVersion: sourceVersion);
-                    var originalCold = Rows(db);
-                    var expectedCold = Schema4ColdProjection.StripSavedSetups(originalCold.Values);
-                    var receiptHistory = TypedCheckoutReceiptStorage.ReadCanonicalHistory(db, source.Generation,
-                        source.Commit, source.OwnerReceipt?.LedgerRevision ?? 0);
-                    var priorIntegrity = db.Query("SELECT family,record_key,row_hash_hex FROM record_integrity")
-                        .ToDictionary(row => (Family: row[0], Key: row[1]), row => row[2]);
-                    var protectedIntegrity = priorIntegrity.Where(pair => pair.Key.Family != "legacy")
-                        .ToDictionary(pair => pair.Key, pair => pair.Value);
-
-                    var blueprintRows = CaptureSavedSetups(source.LoadedProfile?.savedSetups);
-
-                    ApplySchema7Tables(db);
-                    FailureInjection?.Invoke(stage + ":ddl");
-
-                    Schema4CheckoutTables.Insert(db, blueprintRows);
-                    ApplySavedSetupColdProjection(db, originalCold, expectedCold);
-                    FailureInjection?.Invoke(stage + ":legacy-stripped");
-
-                    var residualCold = Rows(db);
-                    Schema4ColdProjection.VerifyNoSavedSetups(residualCold.Values);
-                    RequireSameLegacyRows(expectedCold, residualCold.Values);
-                    var typed = ReadAllTypedRecords(db);
-                    var checkout = Schema4CheckoutTables.Read(db);
-                    RequireSameSavedSetupRows(blueprintRows, checkout.Where(row => TypedSavedSetupRecords.IsSavedSetupTable(row.TableName)));
-
-                    string aggregate = SyncSchema4LegacyIntegrity(db, priorIntegrity, residualCold.Values,
-                        typed.Concat(checkout), receiptHistory);
-                    var retainedIntegrity = db.Query("SELECT family,record_key,row_hash_hex FROM record_integrity WHERE family <> 'legacy'")
-                        .Where(row => !TypedSavedSetupRecords.IsSavedSetupTable(row[0]))
-                        .ToDictionary(row => (row[0], row[1]), row => row[2]);
-                    if (protectedIntegrity.Count != retainedIntegrity.Count ||
-                        protectedIntegrity.Any(pair => !retainedIntegrity.TryGetValue(pair.Key, out string hash) || hash != pair.Value))
-                        throw new InvalidDataException("Schema 7 migration changed authenticated typed records or receipts outside the setup library.");
-                    SetMeta(db, "records_digest", aggregate);
-                    FailureInjection?.Invoke(stage + ":integrity-ready");
-
-                    var migrated = ReadSelectedSchema7InTransaction(db, catalog);
-                    if (migrated.Generation != source.Generation || migrated.Commit != source.Commit ||
-                        (migrated.OwnerReceipt?.LedgerRevision ?? 0) != (source.OwnerReceipt?.LedgerRevision ?? 0) ||
-                        (migrated.OwnerReceipt?.ContentRevision ?? 0) != (source.OwnerReceipt?.ContentRevision ?? 0) ||
-                        (migrated.OwnerReceipt?.PhysicsIdentity ?? "") != (source.OwnerReceipt?.PhysicsIdentity ?? ""))
-                        throw new InvalidDataException("Schema 7 migration changed selected-save ownership clocks.");
-                    if (source.LoadedProfile == null)
-                    {
-                        if (migrated.LoadedProfile != null || blueprintRows.Length != 0)
-                            throw new InvalidDataException("Empty schema 6 bootstrap acquired profile or setup state during migration.");
-                    }
-                    else
-                    {
-                        var restored = migrated.LoadedProfile?.savedSetups?.ToArray() ?? Array.Empty<SavedVehicleSetup>();
-                        RequireSameSavedSetupRows(blueprintRows, CaptureSavedSetups(restored));
-                    }
-                    if (db.Scalar("PRAGMA quick_check") != "ok" || db.Query("PRAGMA foreign_key_check").Count != 0)
-                        throw new InvalidDataException("Schema 7 candidate failed SQLite integrity checks.");
-                    FailureInjection?.Invoke(stage + ":validated");
+                    MigrateSchema6Transaction(db, catalog, stage);
                     db.Exec("COMMIT");
                 }
                 catch
@@ -196,6 +136,72 @@ namespace DragLab.Infrastructure
                 }
             }
             if (!IsSelfContainedBackup(path)) throw new InvalidDataException("Schema 7 migration stage is not self-contained.");
+        }
+
+        static void MigrateSchema6Transaction(SqliteNative db, MechanicalCatalog catalog, string stage)
+        {
+            if (!db.IsInTransaction) throw new InvalidOperationException("Schema 7 conversion requires the caller to own the write transaction.");
+            int sourceVersion = VerifySelectedAuthorityIdentity(db);
+            if (sourceVersion != SelectedSchema6Version)
+                throw new NotSupportedException("Schema 7 migration requires the exact selected schema 6 predecessor.");
+
+            if (db.Scalar("SELECT COUNT(*) FROM profile_economy") != "0") ValidateSelectedLogicalContract(db);
+            var source = ReadSelectedAuthoritySnapshot(db, catalog, schema4Only: false, verifiedVersion: sourceVersion);
+            var originalCold = Rows(db);
+            var expectedCold = Schema4ColdProjection.StripSavedSetups(originalCold.Values);
+            var receiptHistory = TypedCheckoutReceiptStorage.ReadCanonicalHistory(db, source.Generation,
+                source.Commit, source.OwnerReceipt?.LedgerRevision ?? 0);
+            var priorIntegrity = db.Query("SELECT family,record_key,row_hash_hex FROM record_integrity")
+                .ToDictionary(row => (Family: row[0], Key: row[1]), row => row[2]);
+            var protectedIntegrity = priorIntegrity.Where(pair => pair.Key.Family != "legacy")
+                .ToDictionary(pair => pair.Key, pair => pair.Value);
+
+            var blueprintRows = CaptureSavedSetups(source.LoadedProfile?.savedSetups);
+
+            ApplySchema7Tables(db);
+            FailureInjection?.Invoke(stage + ":ddl");
+
+            Schema4CheckoutTables.Insert(db, blueprintRows);
+            ApplySavedSetupColdProjection(db, originalCold, expectedCold);
+            FailureInjection?.Invoke(stage + ":legacy-stripped");
+
+            var residualCold = Rows(db);
+            Schema4ColdProjection.VerifyNoSavedSetups(residualCold.Values);
+            RequireSameLegacyRows(expectedCold, residualCold.Values);
+            var typed = ReadAllTypedRecords(db);
+            var checkout = Schema4CheckoutTables.Read(db);
+            RequireSameSavedSetupRows(blueprintRows, checkout.Where(row => TypedSavedSetupRecords.IsSavedSetupTable(row.TableName)));
+
+            string aggregate = SyncSchema4LegacyIntegrity(db, priorIntegrity, residualCold.Values,
+                typed.Concat(checkout), receiptHistory);
+            var retainedIntegrity = db.Query("SELECT family,record_key,row_hash_hex FROM record_integrity WHERE family <> 'legacy'")
+                .Where(row => !TypedSavedSetupRecords.IsSavedSetupTable(row[0]))
+                .ToDictionary(row => (row[0], row[1]), row => row[2]);
+            if (protectedIntegrity.Count != retainedIntegrity.Count ||
+                protectedIntegrity.Any(pair => !retainedIntegrity.TryGetValue(pair.Key, out string hash) || hash != pair.Value))
+                throw new InvalidDataException("Schema 7 migration changed authenticated typed records or receipts outside the setup library.");
+            SetMeta(db, "records_digest", aggregate);
+            FailureInjection?.Invoke(stage + ":integrity-ready");
+
+            var migrated = ReadSelectedSchema7InTransaction(db, catalog);
+            if (migrated.Generation != source.Generation || migrated.Commit != source.Commit ||
+                (migrated.OwnerReceipt?.LedgerRevision ?? 0) != (source.OwnerReceipt?.LedgerRevision ?? 0) ||
+                (migrated.OwnerReceipt?.ContentRevision ?? 0) != (source.OwnerReceipt?.ContentRevision ?? 0) ||
+                (migrated.OwnerReceipt?.PhysicsIdentity ?? "") != (source.OwnerReceipt?.PhysicsIdentity ?? ""))
+                throw new InvalidDataException("Schema 7 migration changed selected-save ownership clocks.");
+            if (source.LoadedProfile == null)
+            {
+                if (migrated.LoadedProfile != null || blueprintRows.Length != 0)
+                    throw new InvalidDataException("Empty schema 6 bootstrap acquired profile or setup state during migration.");
+            }
+            else
+            {
+                var restored = migrated.LoadedProfile?.savedSetups?.ToArray() ?? Array.Empty<SavedVehicleSetup>();
+                RequireSameSavedSetupRows(blueprintRows, CaptureSavedSetups(restored));
+            }
+            if (db.Scalar("PRAGMA quick_check") != "ok" || db.Query("PRAGMA foreign_key_check").Count != 0)
+                throw new InvalidDataException("Schema 7 candidate failed SQLite integrity checks.");
+            FailureInjection?.Invoke(stage + ":validated");
         }
 
         static void ApplySavedSetupColdProjection(SqliteNative db, Dictionary<string, StateRows.Row> original,
