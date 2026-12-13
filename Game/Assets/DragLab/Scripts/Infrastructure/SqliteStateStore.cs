@@ -846,12 +846,14 @@ namespace DragLab.Infrastructure
                     db.Exec("BEGIN IMMEDIATE");
                     if(schema4)
                     {
-                        if (VerifySelectedAuthorityIdentity(db) != snapshot.SelectedAuthorityVersion)
+                        if (VerifySelectedAuthorityIdentity(db, allowSchema7: snapshot.SelectedAuthorityVersion == SelectedSchema7Version) != snapshot.SelectedAuthorityVersion)
                             throw new NotSupportedException("Selected save schema changed before acquiring the writer lock.");
                         if (snapshot.SelectedAuthorityVersion >= SelectedSchema5Version)
                             Schema4ColdProjection.VerifyNoRebuilds(snapshot.rows);
-                        if (snapshot.SelectedAuthorityVersion == SelectedSchema6Version)
+                        if (snapshot.SelectedAuthorityVersion >= SelectedSchema6Version)
                             Schema4ColdProjection.VerifyNoCarPaint(snapshot.rows);
+                        if (snapshot.SelectedAuthorityVersion == SelectedSchema7Version)
+                            Schema4ColdProjection.VerifyNoSavedSetups(snapshot.rows);
                     }
                     else if(db.Scalar("PRAGMA user_version")!=SchemaVersion.ToString(CultureInfo.InvariantCulture))
                         throw new NotSupportedException("Save schema changed before acquiring the writer lock.");
@@ -873,11 +875,13 @@ namespace DragLab.Infrastructure
                     var after=snapshot.rows.ToDictionary(r=>r.Id,StringComparer.Ordinal);
                     long generation=schema4?VerifyMigrationClock(db,"reset_generation",populated):long.Parse(Meta(db,"reset_generation")??"0",CultureInfo.InvariantCulture);
                     var priorCheckout=schema4?Schema4CheckoutTables.Read(db):null;
-                    if (schema4 && snapshot.SelectedAuthorityVersion == SelectedSchema6Version)
+                    if (schema4 && snapshot.SelectedAuthorityVersion >= SelectedSchema6Version)
                     {
                         Schema4ColdProjection.VerifyNoCarPaint(before.Values);
                         TypedCarPaintProjection.VerifyOwners(db, priorCheckout);
                     }
+                    if (schema4 && snapshot.SelectedAuthorityVersion == SelectedSchema7Version)
+                        Schema4ColdProjection.VerifyNoSavedSetups(before.Values);
                     var receiptHistory=schema4?TypedCheckoutReceiptStorage.ReadCanonicalHistory(db,generation,oldCommit,savedRevision):null;
                     var storedIntegrity=schema4?VerifySchema4LegacyIntegrity(db,before,priorCheckout,oldCommit,generation,savedRevision,receiptHistory):null;
                     var desiredCheckout=schema4?Schema4CheckoutOrder.Preserve(priorCheckout,snapshot.Schema4Rows):null;
@@ -885,6 +889,7 @@ namespace DragLab.Infrastructure
                     {
                         ResolveResetIntent(path,generation,oldCommit);
                         if(generation<ResetFloor(path))throw new NotSupportedException("Save database predates the committed reset.");
+                        if (snapshot.SelectedAuthorityVersion == SelectedSchema7Version) RecordSelectedSchema7Authority(path);
                     }
                     SaveMeasured(snapshot,"delta index",ref timing);
                     snapshot.trace?.Value("previous state records",before.Count);
@@ -946,7 +951,7 @@ namespace DragLab.Infrastructure
                                 throw new InvalidDataException("Schema 4 save has invalid ownership references.");
                             var persistedCheckout=Schema4CheckoutTables.Read(db);
                             VerifyCheckoutHashes(desiredCheckout,persistedCheckout);
-                            if (snapshot.SelectedAuthorityVersion == SelectedSchema6Version)
+                            if (snapshot.SelectedAuthorityVersion >= SelectedSchema6Version)
                                 TypedCarPaintProjection.VerifyOwners(db, persistedCheckout);
                             SetMeta(db,"records_digest",SyncSchema4LegacyIntegrity(db,storedIntegrity,snapshot.rows,
                                 typedRows.Concat(persistedCheckout),reset?Array.Empty<CheckoutReceiptDigest>():receiptHistory));
@@ -995,7 +1000,7 @@ namespace DragLab.Infrastructure
                     {
                         try
                         {
-                            if(schema4)FinalizeSchema4Reset(db,path,generation,nextCommit);
+                            if(schema4)FinalizeSchema4Reset(db,path,generation,nextCommit,snapshot.SelectedAuthorityVersion);
                             else{AtomicText(path+".reset-generation",generation.ToString(CultureInfo.InvariantCulture));File.Delete(path+".reset-intent");}
                         }
                         catch(Exception e){backupWarning="Reset is committed; recovery intent retained: "+e.Message;}
@@ -1042,7 +1047,7 @@ namespace DragLab.Infrastructure
                 }
                 try
                 {
-                    if (schema == CheckoutSchema || schema == SelectedSchema5Version || schema == SelectedSchema6Version)
+                    if (schema == CheckoutSchema || schema == SelectedSchema5Version || schema == SelectedSchema6Version || schema == SelectedSchema7Version)
                     {
                         using(var source=new SqliteNative(path,true))CreateSelectedAuthorityRecoveryCopy(path,source,schema);
                         continue;

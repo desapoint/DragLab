@@ -20,6 +20,7 @@ namespace DragLab.Infrastructure
             SelectedSchema6HandoffSuffix, SelectedSchema6HandoffSuffix + ".tmp",
             SelectedSchema6CandidateSuffix, SelectedSchema6CandidateSuffix + ".next", SelectedSchema6CandidateSuffix + ".repair",
             SelectedSchema6AuthoritySuffix, SelectedSchema6AuthoritySuffix + ".tmp",
+            SelectedSchema7AuthoritySuffix, SelectedSchema7AuthoritySuffix + ".tmp",
             ".schema-5.bak.next", ".schema-6-restore", ".bak.schema-6-next" };
         static string selectedSchema4Sql;
 
@@ -44,7 +45,8 @@ namespace DragLab.Infrastructure
             if (snapshot.Schema4Rows == null || snapshot.rows == null || snapshot.typedData == null)
                 throw new InvalidOperationException("A selected schema 4 save requires an owner-thread schema 4 snapshot.");
             int version = snapshot.SelectedAuthorityVersion;
-            if (version == SelectedSchema6Version) RequirePreparedSelectedSchema6();
+            if (version == SelectedSchema7Version) RequirePreparedSelectedSchema7();
+            else if (version == SelectedSchema6Version) RequirePreparedSelectedSchema6();
             else if (version == SelectedSchema5Version) RequirePreparedSelectedSchema5();
             else if (version != CheckoutSchema)
                 throw new InvalidOperationException("Selected writer requires a supported owner capture.");
@@ -56,9 +58,9 @@ namespace DragLab.Infrastructure
             {
                 if (HasSelectedMigrationHandoff(path))
                     throw new IOException("Finish the selected migration before writing to the save.");
-                if (version < SelectedAuthorityFloor(path) || SelectedVersion(path) != version)
+                if (version < SelectedAuthorityFloor(path) || SelectedVersion(path, allowSchema7: version == SelectedSchema7Version) != version)
                     throw new InvalidDataException("Selected save schema changed before the scoped write.");
-                RecordSelectedAuthority(path, version);
+                if (version != SelectedSchema7Version) RecordSelectedAuthority(path, version);
                 WriteSchema4Legacy(path, snapshot, reset);
                 return;
             }
@@ -70,17 +72,19 @@ namespace DragLab.Infrastructure
             string stage = path + ".selected-stage-" + Guid.NewGuid().ToString("N");
             try
             {
-                if (version == SelectedSchema6Version) CreateEmptySchema6Stage(stage);
+                if (version == SelectedSchema7Version) CreateEmptySchema7Stage(stage);
+                else if (version == SelectedSchema6Version) CreateEmptySchema6Stage(stage);
                 else if (version == SelectedSchema5Version) CreateEmptySchema5Stage(stage);
                 else CreateEmptySchema4Stage(stage, selectedSchema4Sql);
                 WriteSchema4Legacy(stage, snapshot, false);
-                FreezeAndVerifySelectedSchema4(stage);
+                FreezeAndVerifySelectedSchema4(stage, version);
                 string stagedBackup = stage + ".bak";
                 bool hasBackup = File.Exists(stagedBackup) && IsSelfContainedBackup(stagedBackup) &&
-                    VerifySelectedSchema4Copy(stagedBackup, allowMissingCatalog: true);
+                    VerifySelectedSchema4Copy(stagedBackup, allowMissingCatalog: true, expectedVersion: version);
                 FailureInjection?.Invoke("selected-schema4:before-publish");
                 if (version == SelectedSchema5Version) FailureInjection?.Invoke("selected-schema5:before-publish");
                 if (version == SelectedSchema6Version) FailureInjection?.Invoke("selected-schema6:before-publish");
+                if (version == SelectedSchema7Version) FailureInjection?.Invoke("selected-schema7:before-publish");
 
                 // Move never overwrites an existing destination. The caller's slot
                 // lease serializes this publish check with all selected-save writers.
@@ -109,7 +113,11 @@ namespace DragLab.Infrastructure
                     }
                 }
                 else backupWarning = "Save committed; initial recovery copy is unavailable.";
-                RecordSelectedAuthority(path, version);
+                try { RecordSelectedAuthority(path, version); }
+                catch (Exception error) when (version == SelectedSchema7Version && (error is IOException || error is UnauthorizedAccessException))
+                {
+                    backupWarning = "Save committed; authority marker could not be published: " + error.Message;
+                }
             }
             catch
             {
@@ -126,6 +134,7 @@ namespace DragLab.Infrastructure
 
         static int SelectedAuthorityFloor(string path)
         {
+            if (File.Exists(path + SelectedSchema7AuthoritySuffix)) return SelectedSchema7Version;
             if (File.Exists(path + SelectedSchema6AuthoritySuffix)) return SelectedSchema6Version;
             return File.Exists(path + SelectedSchema5AuthoritySuffix) ? SelectedSchema5Version : CheckoutSchema;
         }
@@ -148,7 +157,8 @@ namespace DragLab.Infrastructure
 
         static void RecordSelectedAuthority(string path, int version)
         {
-            if (version == SelectedSchema6Version) RecordSelectedSchema6Authority(path);
+            if (version == SelectedSchema7Version) RecordSelectedSchema7Authority(path);
+            else if (version == SelectedSchema6Version) RecordSelectedSchema6Authority(path);
             else if (version == SelectedSchema5Version) RecordSelectedSchema5Authority(path);
         }
 
@@ -161,7 +171,8 @@ namespace DragLab.Infrastructure
             RequirePreparedSelectedSchema6();
             lock (gate)
             {
-                if (File.Exists(path + SelectedSchema6HandoffSuffix) || SelectedAuthorityFloor(path) == SelectedSchema6Version)
+                int authorityFloor = RequireDefaultSelectedAuthority(path);
+                if (File.Exists(path + SelectedSchema6HandoffSuffix) || authorityFloor == SelectedSchema6Version)
                 {
                     if (File.Exists(path + SelectedSchema6HandoffSuffix) || !File.Exists(path) || SelectedVersion(path) != SelectedSchema6Version)
                         InstallSelectedSchema6(path, catalog);
@@ -252,11 +263,12 @@ namespace DragLab.Infrastructure
             long initialMarkerFloor = ReadSelectedResetMarker(primary);
             lock (gate)
             {
+                int authorityFloor = RequireDefaultSelectedAuthority(primary);
                 if (File.Exists(primary + SelectedSchema6HandoffSuffix))
                     ResumeSelectedSchema6Handoff(primary, catalog);
-                else if (SelectedAuthorityFloor(primary) < SelectedSchema6Version)
+                else if (authorityFloor < SelectedSchema6Version)
                     ResumeSelectedSchema5Handoff(primary, catalog);
-                int authorityFloor = SelectedAuthorityFloor(primary);
+                authorityFloor = SelectedAuthorityFloor(primary);
                 if (File.Exists(primary))
                 {
                     try
@@ -388,13 +400,21 @@ namespace DragLab.Infrastructure
                 throw new IOException("Selected schema 4 primary could not enter WAL mode.");
         }
 
-        static void ClassifySelectedSchema4Pragmas(SqliteNative db)
+        static int RequireDefaultSelectedAuthority(string path)
+        {
+            int floor = SelectedAuthorityFloor(path);
+            if (floor > SelectedSchema6Version)
+                throw new NotSupportedException("Selected save requires a newer schema authority.");
+            return floor;
+        }
+
+        static void ClassifySelectedSchema4Pragmas(SqliteNative db, bool allowSchema7 = false)
         {
             string app = db.Scalar("PRAGMA application_id");
             string version = db.Scalar("PRAGMA user_version");
             if (app != ApplicationId.ToString(CultureInfo.InvariantCulture))
                 throw new NotSupportedException("Selected save belongs to an unknown application format.");
-            if (!IsSelectedAuthorityVersion(version))
+            if (!IsSelectedAuthorityVersion(version) && !(allowSchema7 && version == SelectedSchema7Version.ToString(CultureInfo.InvariantCulture)))
             {
                 bool future = int.TryParse(version, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) &&
                     parsed > SelectedSchema6Version;
@@ -402,11 +422,12 @@ namespace DragLab.Infrastructure
             }
         }
 
-        static void ValidateSelectedSchema4Identity(SqliteNative db)
+        static void ValidateSelectedSchema4Identity(SqliteNative db, int expectedVersion)
         {
-            ClassifySelectedSchema4Pragmas(db);
+            if (expectedVersion != SelectedSchema7Version) ClassifySelectedSchema4Pragmas(db);
             ValidateSelectedLogicalContract(db);
-            VerifySelectedAuthorityIdentity(db);
+            if (VerifySelectedAuthorityIdentity(db, allowSchema7: expectedVersion == SelectedSchema7Version) != expectedVersion)
+                throw new InvalidDataException("Selected save version changed while validating its identity.");
         }
 
         static void ValidateSelectedLogicalContract(SqliteNative db)
@@ -512,18 +533,18 @@ namespace DragLab.Infrastructure
             }
         }
 
-        static void FreezeAndVerifySelectedSchema4(string path)
+        static void FreezeAndVerifySelectedSchema4(string path, int expectedVersion)
         {
             using (var db = new SqliteNative(path, create: false))
             {
-                ClassifySelectedSchema4Pragmas(db);
+                if (expectedVersion != SelectedSchema7Version) ClassifySelectedSchema4Pragmas(db);
                 if (db.Scalar("PRAGMA journal_mode=DELETE") != "delete")
                     throw new IOException("Selected first-save stage could not be made self-contained.");
                 db.Exec("BEGIN");
                 try
                 {
-                    ValidateSelectedSchema4Identity(db);
-                    VerifySelectedPrimaryRows(db);
+                    ValidateSelectedSchema4Identity(db, expectedVersion);
+                    VerifySelectedPrimaryRows(db, expectedVersion);
                     db.Exec("COMMIT");
                 }
                 catch
@@ -536,16 +557,15 @@ namespace DragLab.Infrastructure
                 if (File.Exists(path + suffix)) throw new IOException("Selected first-save stage retained a SQLite sidecar.");
         }
 
-        static bool VerifySelectedSchema4Copy(string path, bool allowMissingCatalog, MechanicalCatalog catalog = null)
+        static bool VerifySelectedSchema4Copy(string path, bool allowMissingCatalog, int expectedVersion)
         {
             using (var db = new SqliteNative(path, true, create: false))
             {
                 db.Exec("BEGIN");
                 try
                 {
-                    ValidateSelectedSchema4Identity(db);
-                    if (catalog != null) ReadSupportedSelectedSnapshot(db, catalog);
-                    else VerifySelectedPrimaryRows(db);
+                    ValidateSelectedSchema4Identity(db, expectedVersion);
+                    VerifySelectedPrimaryRows(db, expectedVersion);
                     db.Exec("COMMIT");
                     return true;
                 }
@@ -560,7 +580,7 @@ namespace DragLab.Infrastructure
 
         static void VerifySelectedPrimaryRows(SqliteNative db, int? expectedVersion = null)
         {
-            int version = VerifySelectedAuthorityIdentity(db);
+            int version = VerifySelectedAuthorityIdentity(db, allowSchema7: expectedVersion == SelectedSchema7Version);
             if (expectedVersion.HasValue && version != expectedVersion.Value)
                 throw new InvalidDataException("Selected save version changed while verifying its rows.");
             if (db.Scalar("PRAGMA quick_check") != "ok" || db.Query("PRAGMA foreign_key_check").Count != 0)
@@ -573,11 +593,12 @@ namespace DragLab.Infrastructure
             var residual = Rows(db);
             if (version >= SelectedSchema5Version) Schema4ColdProjection.VerifyNoRebuilds(residual.Values);
             var checkoutRows = Schema4CheckoutTables.Read(db);
-            if (version == SelectedSchema6Version)
+            if (version >= SelectedSchema6Version)
             {
                 Schema4ColdProjection.VerifyNoCarPaint(residual.Values);
                 TypedCarPaintProjection.VerifyOwners(db, checkoutRows);
             }
+            if (version == SelectedSchema7Version) Schema4ColdProjection.VerifyNoSavedSetups(residual.Values);
             VerifySchema4LegacyIntegrity(db, residual, checkoutRows, commit, generation, revision, history);
         }
 

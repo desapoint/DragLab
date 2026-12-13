@@ -60,10 +60,13 @@ namespace DragLab.Runtime
                 string populated = Path.Combine(output, "populated.sqlite3");
                 File.Copy(original, populated);
                 AddBlueprints(populated, catalog, Check);
-                CheckConversion(populated, Path.Combine(output, "populated-candidate.sqlite3"), catalog, Check, "populated predecessor");
+                string populatedCandidate = Path.Combine(output, "populated-candidate.sqlite3");
+                CheckConversion(populated, populatedCandidate, catalog, Check, "populated predecessor");
                 CheckRollbacks(original, output, catalog, Check);
                 CheckInvalidCandidates(original, candidate, output, catalog, Check);
                 CheckEmpty(output, catalog, Check);
+                CheckWriter(output, populatedCandidate, catalog, Check);
+                CheckDefaultRouteFence(original, populatedCandidate, output, catalog, Check);
                 Check(sourceHash == HashFile(predecessor) && sourceHash == HashFile(original),
                     "The referenced save and its original disposable copy retain exact file bytes");
                 report.AppendLine($"S10b blueprint migration RESULT PASS count={count}");
@@ -223,10 +226,160 @@ namespace DragLab.Runtime
                     && db.Scalar("SELECT COUNT(*) FROM saved_setup_blueprints") == "0", "Empty schema-6 bootstrap migrates to empty authenticated schema 7");
         }
 
+        static SqliteStateStore.Snapshot CaptureSchema7(PlayerProfile profile) =>
+            SqliteStateStore.CaptureSchema4Legacy(profile, Application.version, null, SqliteStateStore.SelectedSchema7Version);
+
+        static void WriteSchema7(string path, PlayerProfile profile, bool reset = false)
+        {
+            SqliteStateStore.WriteSelectedSchema4(path, CaptureSchema7(profile), reset);
+            SqliteStateStore.DrainBackups();
+        }
+
+        static SqliteStateLoadResult CheckWriterCopies(string path, PlayerProfile expected, MechanicalCatalog catalog,
+            Action<bool, string> check, string label)
+        {
+            var primary = SqliteStateStore.ReadSelectedSchema7(path, catalog);
+            var backup = SqliteStateStore.ReadSelectedSchema7(path + ".bak", catalog);
+            string[] setups = BlueprintValues(expected);
+            check(primary.Commit == expected.storageCommit + 1 && primary.LoadedProfile.revision == expected.revision
+                && primary.LoadedProfile.cash == expected.cash && primary.LoadedProfile.selectedOwnedVehicleId == expected.selectedOwnedVehicleId
+                && BlueprintValues(primary.LoadedProfile).SequenceEqual(setups), label + " saves exact setup order and profile clocks");
+            check(primary.Commit == backup.Commit && primary.Generation == backup.Generation
+                && BlueprintValues(backup.LoadedProfile).SequenceEqual(setups), label + " publishes an authenticated recovery copy at the same commit");
+            using (var db = new SqliteNative(path, true))
+                check(db.Query("PRAGMA foreign_key_check").Count == 0
+                    && db.Scalar("SELECT COUNT(*) FROM state_records WHERE (collection='$' AND record_key='savedSetups') " +
+                        "OR collection='$/savedSetups' OR collection LIKE '$/savedSetups/%'") == "0",
+                    label + " keeps blueprint values solely in typed tables");
+            return primary;
+        }
+
+        static void CheckWriter(string output, string populatedCandidate, MechanicalCatalog catalog, Action<bool, string> check)
+        {
+            string Slot(string directory)
+            {
+                string folder = Path.Combine(output, directory);
+                Directory.CreateDirectory(folder);
+                return Path.Combine(folder, "save-slot-1.v4.sqlite3");
+            }
+
+            string fresh = Slot("writer-fresh");
+            const long fixtureTicks = 639301248000000000L;
+            var newProfile = PlayerProfile.NewGame(fixtureTicks);
+            MechanicsOwnership.Ensure(newProfile, catalog);
+            WriteSchema7(fresh, newProfile);
+            var created = CheckWriterCopies(fresh, newProfile, catalog, check, "Explicit schema-7 bootstrap");
+            check(created.Commit == 1 && created.Generation == 0 && created.LoadedProfile.firstPurchasePending
+                && File.ReadAllText(fresh + SqliteStateStore.SelectedSchema7AuthoritySuffix, Utf8) == "7",
+                "Explicit schema-7 bootstrap establishes a new selected authority marker");
+
+            string path = Slot("writer-populated");
+            File.Copy(populatedCandidate, path);
+            var before = SqliteStateStore.ReadSelectedSchema7(path, catalog);
+            var profile = before.LoadedProfile;
+            var predecessorWriter = SqliteStateStore.CaptureSchema4Legacy(profile, Application.version, null, SqliteStateStore.SelectedSchema6Version);
+            string beforeHash = HashFile(path);
+            Reject(() => SqliteStateStore.WriteSelectedSchema4(path, predecessorWriter), "future schema", check,
+                "Schema-6 bridge refuses an explicit schema-7 save");
+            check(HashFile(path) == beforeHash && !File.Exists(path + SqliteStateStore.SelectedSchema7AuthoritySuffix),
+                "Rejected older writer leaves the staged database and its authority marker untouched");
+            string setup = SavedSetups.Save(profile, profile.SelectedCar.instanceId, "Bridge setup", SetupScope.TuneOnly);
+            profile.revision++;
+            WriteSchema7(path, profile);
+            var saved = CheckWriterCopies(path, profile, catalog, check, "Save setup");
+
+            profile = saved.LoadedProfile;
+            SavedSetups.Rename(profile, setup, "  Équipe \"Bridge\\夜\"  ");
+            profile.revision++;
+            WriteSchema7(path, profile);
+            var renamed = CheckWriterCopies(path, profile, catalog, check, "Rename setup");
+            check(renamed.LoadedProfile.savedSetups.Single(value => value.id == setup).name == "Équipe \"Bridge\\夜\"",
+                "Rename retains the existing typed title and normalization behavior");
+
+            profile = renamed.LoadedProfile;
+            string complete = profile.savedSetups.First(value => value.scope == SetupScope.WholeCar).id;
+            SavedSetups.Delete(profile, complete);
+            profile.revision++;
+            WriteSchema7(path, profile);
+            var deleted = CheckWriterCopies(path, profile, catalog, check, "Delete setup");
+            using (var db = new SqliteNative(path, true))
+                check(db.Scalar("SELECT COUNT(*) FROM saved_setup_parts WHERE setup_id=?", complete) == "0"
+                    && db.Scalar("SELECT COUNT(*) FROM saved_setup_fitments WHERE setup_id=?", complete) == "0",
+                    "Delete removes all children and compacts the remaining setup ordinals");
+            const string receipts = "SELECT * FROM operation_receipts ORDER BY save_slot,reset_generation,operation_id";
+            using (var original = new SqliteNative(populatedCandidate, true))
+            using (var primary = new SqliteNative(path, true))
+            using (var backup = new SqliteNative(path + ".bak", true))
+            {
+                var receiptRows = original.Query(receipts);
+                check(receiptRows.Count > 0 && SameRows(receiptRows, primary.Query(receipts)) && SameRows(receiptRows, backup.Query(receipts)),
+                    "Save, Rename and Delete retain the original operation receipt on primary and backup");
+            }
+
+            string backupHash = HashFile(path + ".bak");
+            profile = deleted.LoadedProfile;
+            SavedSetups.Rename(profile, setup, "Rollback title");
+            profile.revision++;
+            var rejected = CaptureSchema7(profile);
+            var previous = SqliteStateStore.FailureInjection;
+            const string injection = "Injected schema-7 writer failure";
+            try
+            {
+                SqliteStateStore.FailureInjection = step => { if (step == "before-commit") throw new IOException(injection); };
+                Reject(() => SqliteStateStore.WriteSelectedSchema4(path, rejected), injection, check, "Writer failure reaches the commit boundary");
+            }
+            finally { SqliteStateStore.FailureInjection = previous; }
+            var restored = SqliteStateStore.ReadSelectedSchema7(path, catalog);
+            check(rejected.committed == 0 && rejected.OwnerReceipt == null && restored.Commit == deleted.Commit
+                && restored.LoadedProfile.savedSetups.Single(value => value.id == setup).name == "Équipe \"Bridge\\夜\""
+                && HashFile(path + ".bak") == backupHash, "Failed rename rolls back primary and retains the previous recovery copy");
+
+            var reset = restored.LoadedProfile.RestartKeepingPreferences(fixtureTicks + TimeSpan.TicksPerDay);
+            reset.storageCommit = restored.Commit;
+            MechanicsOwnership.Ensure(reset, catalog);
+            WriteSchema7(path, reset, reset: true);
+            var resetLoad = CheckWriterCopies(path, reset, catalog, check, "Reset schema 7");
+            check(resetLoad.Generation == restored.Generation + 1 && resetLoad.LoadedProfile.savedSetups.Count == 0
+                && !File.Exists(path + ".reset-intent") && File.Exists(path + ".reset-generation"),
+                "Reset clears the setup library and advances its generation fence");
+            using (var db = new SqliteNative(path, true))
+                check(db.Scalar("SELECT COUNT(*) FROM operation_receipts") == "0",
+                    "Reset clears durable operation receipts in the new generation");
+            Reject(() => SqliteStateStore.WriteSelectedSchema4(path, rejected), "reload before saving", check,
+                "A pre-reset captured write cannot resurrect deleted setups");
+        }
+
+        static void CheckDefaultRouteFence(string predecessor, string schema7, string output, MechanicalCatalog catalog,
+            Action<bool, string> check)
+        {
+            foreach (bool backupExists in new[] { false, true })
+            {
+                string leaf = backupExists ? "regressed-with-backup" : "regressed-no-backup";
+                string directory = Path.Combine(output, leaf);
+                Directory.CreateDirectory(directory);
+                string primary = Path.Combine(directory, "save-slot-1.v4.sqlite3");
+                string backup = primary + ".bak";
+                string marker = primary + SqliteStateStore.SelectedSchema7AuthoritySuffix;
+                File.Copy(predecessor, primary);
+                File.WriteAllText(marker, "7", Utf8);
+                if (backupExists) File.Copy(schema7, backup);
+                string original = HashFile(primary);
+                string recovery = backupExists ? HashFile(backup) : null;
+                const string fence = "requires a newer schema authority";
+                Reject(() => SqliteStateStore.ReadSelectedSchema4(primary, catalog), fence, check, leaf + " default load refuses the older primary");
+                Reject(() => SqliteStateStore.RecoverSelectedSchema4(primary, backup, catalog), fence, check, leaf + " default recovery refuses the older primary");
+                check(HashFile(primary) == original && File.ReadAllText(marker, Utf8) == "7"
+                    && (backupExists ? HashFile(backup) == recovery : !File.Exists(backup))
+                    && !File.Exists(primary + SqliteStateStore.SelectedSchema6AuthoritySuffix) && !File.Exists(primary + "-wal"),
+                    leaf + " rejection preserves both saves and the established authority marker");
+            }
+        }
+
         static void Reject(Action action, string reason, Action<bool, string> check, string label)
         {
             try { action(); }
-            catch (Exception error) when (error is IOException || error is InvalidDataException || error is NotSupportedException)
+            catch (Exception error) when (error is IOException || error is InvalidDataException ||
+                error is NotSupportedException || error is InvalidOperationException)
             {
                 for (var cause = error; cause != null; cause = cause.InnerException)
                 {

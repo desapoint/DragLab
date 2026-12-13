@@ -15,7 +15,7 @@ namespace DragLab.Infrastructure
             int selectedAuthorityVersion = CheckoutSchema)
         {
             if (profile == null) throw new ArgumentNullException(nameof(profile));
-            if (selectedAuthorityVersion != CheckoutSchema && selectedAuthorityVersion != SelectedSchema5Version && selectedAuthorityVersion != SelectedSchema6Version)
+            if (selectedAuthorityVersion != CheckoutSchema && selectedAuthorityVersion != SelectedSchema5Version && selectedAuthorityVersion != SelectedSchema6Version && selectedAuthorityVersion != SelectedSchema7Version)
                 throw new ArgumentOutOfRangeException(nameof(selectedAuthorityVersion));
             Prepare();
             var snapshot = LegacyCaptureManaged(profile, build, trace);
@@ -27,10 +27,15 @@ namespace DragLab.Infrastructure
                 snapshot.Schema4Rows = snapshot.Schema4Rows.Concat(TypedEngineRebuildRecords.Capture(profile)).ToArray();
                 snapshot.rows = Schema4ColdProjection.StripRebuilds(snapshot.rows);
             }
-            if (selectedAuthorityVersion == SelectedSchema6Version)
+            if (selectedAuthorityVersion >= SelectedSchema6Version)
             {
                 snapshot.Schema4Rows = snapshot.Schema4Rows.Concat(TypedCarPaintProjection.Capture(profile)).ToArray();
                 snapshot.rows = Schema4ColdProjection.StripCarPaint(snapshot.rows);
+            }
+            if (selectedAuthorityVersion == SelectedSchema7Version)
+            {
+                snapshot.Schema4Rows = snapshot.Schema4Rows.Concat(CaptureSavedSetups(profile.savedSetups)).ToArray();
+                snapshot.rows = Schema4ColdProjection.StripSavedSetups(snapshot.rows);
             }
             return snapshot;
         }
@@ -59,7 +64,7 @@ namespace DragLab.Infrastructure
                     if (copy.Scalar("PRAGMA journal_mode=DELETE") != "delete")
                         throw new IOException("Selected save recovery copy is not self-contained.");
                     copy.Exec("BEGIN");
-                    if (VerifySelectedAuthorityIdentity(copy) != expectedSchema)
+                    if (VerifySelectedAuthorityIdentity(copy, allowSchema7: expectedSchema == SelectedSchema7Version) != expectedSchema)
                         throw new InvalidDataException("Selected save recovery copy changed schema.");
                     generation = VerifyMigrationClock(copy, "reset_generation", true);
                     commit = VerifyMigrationClock(copy, "commit_id", true);
@@ -70,11 +75,13 @@ namespace DragLab.Infrastructure
                     var residual = Rows(copy);
                     if (expectedSchema >= SelectedSchema5Version) Schema4ColdProjection.VerifyNoRebuilds(residual.Values);
                     var checkoutRows = Schema4CheckoutTables.Read(copy);
-                    if (expectedSchema == SelectedSchema6Version)
+                    if (expectedSchema >= SelectedSchema6Version)
                     {
                         Schema4ColdProjection.VerifyNoCarPaint(residual.Values);
                         TypedCarPaintProjection.VerifyOwners(copy, checkoutRows);
                     }
+                    if (expectedSchema == SelectedSchema7Version)
+                        Schema4ColdProjection.VerifyNoSavedSetups(residual.Values);
                     VerifySchema4LegacyIntegrity(copy, residual, checkoutRows, commit, generation, revision, history);
                     copy.Exec("COMMIT");
                 }
@@ -134,12 +141,12 @@ namespace DragLab.Infrastructure
             finally { db.Exec("ROLLBACK"); }
         }
 
-        static void FinalizeSchema4Reset(SqliteNative db, string path, long generation, long commit)
+        static void FinalizeSchema4Reset(SqliteNative db, string path, long generation, long commit, int expectedSchema)
         {
             db.Exec("BEGIN IMMEDIATE");
             try
             {
-                if (IsSelectedAuthorityVersion(db.Scalar("PRAGMA user_version")) &&
+                if (VerifySelectedAuthorityIdentity(db, allowSchema7: expectedSchema == SelectedSchema7Version) == expectedSchema &&
                     VerifyMigrationClock(db, "reset_generation", true) == generation &&
                     VerifyMigrationClock(db, "commit_id", true) >= commit && ResetFloor(path) <= generation)
                 {

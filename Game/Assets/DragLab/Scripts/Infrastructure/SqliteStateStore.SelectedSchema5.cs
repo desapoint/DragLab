@@ -575,12 +575,12 @@ namespace DragLab.Infrastructure
             { Generation = generation; Commit = commit; Ledger = ledger; Content = content; Physics = physics; Digest = digest; }
         }
 
-        static int SelectedVersion(string path)
+        static int SelectedVersion(string path, bool allowSchema7 = false)
         {
             using (var db = new SqliteNative(path, true, create: false))
             {
-                ClassifySelectedSchema4Pragmas(db);
-                return VerifySelectedAuthorityIdentity(db);
+                ClassifySelectedSchema4Pragmas(db, allowSchema7);
+                return VerifySelectedAuthorityIdentity(db, allowSchema7);
             }
         }
 

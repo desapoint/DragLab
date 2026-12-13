@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10b opt-in schema-7 writer verified.** The Editor passed 78 migration and writer checks plus 58 active schema-6 regression checks. Windows packaging matched 2,362 authored paths. The schema-7 bridge writes fresh saves, setup edits and reset data through explicit test entry points. The active authority is still schema 6. [S10b writer evidence](save-refactor/EXECUTION.md#s10b-opt-in-schema-7-writer-bridge).
+
 **S10b isolated schema-7 candidate migration verified.** The Editor passed 46 migration checks and 58 active schema-6 regression checks. The detached copy retains saved setups and unrelated progression, and rollback keeps the original format recoverable. The Windows build matched 2,362 authored paths before and after packaging. Selected schema 6 remains active pending the handoff and supported writer conversion. [S10b migration evidence](save-refactor/EXECUTION.md#s10b-isolated-schema-7-candidate-migration).
 
 **S10b isolated blueprint codec and tables verified.** The Editor passed 53 blueprint checks and 148 active-tune golden checks. A Windows build matched 2,358 authored paths before and after packaging. [S10b blueprint evidence](save-refactor/EXECUTION.md#s10b-isolated-blueprint-codec-and-tables).

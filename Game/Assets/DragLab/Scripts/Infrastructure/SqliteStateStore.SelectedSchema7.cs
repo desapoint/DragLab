@@ -14,6 +14,7 @@ namespace DragLab.Infrastructure
         internal const int SelectedSchema7Version = 7;
         internal const string SelectedSchema7MigrationName = "007-saved-setup-blueprints.sql";
         internal const string SelectedSchema7MigrationChecksum = "2avFn8NgTfeDwLd+3P1rzkLEG/cKS3KYX0SQ4GFdl2g=";
+        internal const string SelectedSchema7AuthoritySuffix = ".schema-7-authority";
         const string SelectedSchema7Resource = "Persistence/SelectedSave/007-saved-setup-blueprints.sql";
         static string selectedSchema7Sql;
 
@@ -33,6 +34,37 @@ namespace DragLab.Infrastructure
         {
             if (selectedSchema7Sql == null) throw new InvalidOperationException("Prepare selected schema 7 storage on the owner thread before dispatch.");
             RequirePreparedSelectedSchema6();
+        }
+
+        static void RecordSelectedSchema7Authority(string path)
+        {
+            string authority = path + SelectedSchema7AuthoritySuffix;
+            if (!File.Exists(authority)) AtomicText(authority, "7");
+        }
+
+        static void CreateEmptySchema7Stage(string path)
+        {
+            RequirePreparedSelectedSchema7();
+            CreateEmptySchema6Stage(path);
+            using (var db = new SqliteNative(path, create: false))
+            {
+                db.Exec("BEGIN IMMEDIATE");
+                try
+                {
+                    if (VerifySelectedAuthorityIdentity(db) != SelectedSchema6Version ||
+                        !EmptyTypedBootstrap(db, Rows(db).Count, 0, 0) ||
+                        ReadAllTypedRecords(db).Length != 0 || Schema4CheckoutTables.Read(db).Length != 0)
+                        throw new InvalidDataException("Schema 7 bootstrap requires a verified empty schema 6 stage.");
+                    ApplySchema7Tables(db);
+                    VerifySelectedPrimaryRows(db, SelectedSchema7Version);
+                    db.Exec("COMMIT");
+                }
+                finally
+                {
+                    if (db.IsInTransaction) db.Exec("ROLLBACK");
+                }
+            }
+            if (!IsSelfContainedBackup(path)) throw new IOException("Empty schema 7 stage is not self-contained.");
         }
 
         /// <summary>Read an authenticated schema-7 database without mutating or opening a selected writer.</summary>
@@ -111,9 +143,7 @@ namespace DragLab.Infrastructure
 
                     var blueprintRows = CaptureSavedSetups(source.LoadedProfile?.savedSetups);
 
-                    db.Exec(selectedSchema7Sql);
-                    InsertSchema7History(db);
-                    db.Exec("PRAGMA user_version=7");
+                    ApplySchema7Tables(db);
                     FailureInjection?.Invoke(stage + ":ddl");
 
                     Schema4CheckoutTables.Insert(db, blueprintRows);
@@ -207,11 +237,13 @@ namespace DragLab.Infrastructure
                 throw new InvalidDataException("Schema 7 migration changed cold records outside the saved setup family.");
         }
 
-        static void InsertSchema7History(SqliteNative db)
+        static void ApplySchema7Tables(SqliteNative db)
         {
+            db.Exec(selectedSchema7Sql);
             using var history = db.Prepare("INSERT INTO schema_migrations(version,name,checksum,applied_utc) VALUES(?,?,?,?)");
             history.Execute(SelectedSchema7Version, SelectedSchema7MigrationName, SelectedSchema7MigrationChecksum,
                 RuntimeEntropy.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            db.Exec("PRAGMA user_version=7");
         }
     }
 }
