@@ -16,8 +16,17 @@ namespace DragLab.Infrastructure
         {
             if (ownerId == null) throw new ArgumentNullException(nameof(ownerId));
             if (ownerId.Length == 0) throw new ArgumentException("Owner ID must be nonempty.", nameof(ownerId));
-            if (tune == null) throw new ArgumentNullException(nameof(tune));
+            return new TypedStateRecord(Table, ownerId, new[]
+            {
+                TypedStateField.Text("owner_id", ownerId),
+                TypedStateField.Int64("value_version", ValueVersion),
+                TypedStateField.Blob("value_blob", CaptureValue(tune))
+            });
+        }
 
+        internal static byte[] CaptureValue(Tune tune)
+        {
+            if (tune == null) throw new ArgumentNullException(nameof(tune));
             AwdSpec awd = tune.awd;
             byte[] payload;
             using (var stream = new MemoryStream(MaximumPayloadBytes))
@@ -125,38 +134,41 @@ namespace DragLab.Infrastructure
             int expectedLength = awd == null ? BasePayloadBytes : MaximumPayloadBytes;
             if (payload.Length != expectedLength)
                 throw new InvalidDataException("Active tune payload has an invalid encoded size.");
-            return new TypedStateRecord(Table, ownerId, new[]
-            {
-                TypedStateField.Text("owner_id", ownerId),
-                TypedStateField.Int64("value_version", ValueVersion),
-                TypedStateField.Blob("value_blob", payload)
-            });
+            return payload;
         }
 
         internal static Tune Restore(TypedStateRecord row)
         {
             if (row == null) throw new ArgumentNullException(nameof(row));
+            if (!string.Equals(row.TableName, Table, StringComparison.Ordinal)) throw Invalid("Unexpected active tune table.");
+            var fields = row.Fields();
+            if (fields.Length != 3
+                || fields[0].Name != "owner_id" || fields[0].Kind != TypedStateValueKind.Text
+                || fields[1].Name != "value_version" || fields[1].Kind != TypedStateValueKind.Int64
+                || fields[2].Name != "value_blob" || fields[2].Kind != TypedStateValueKind.Blob)
+                throw Invalid("Active tune row has an unexpected field shape.");
+            string ownerId = row.ReadText("owner_id");
+            if (string.IsNullOrEmpty(ownerId) || !string.Equals(ownerId, row.RecordKey, StringComparison.Ordinal))
+                throw Invalid("Active tune owner key does not match its row key.");
+            long version = row.ReadInt64("value_version");
+            if (version != ValueVersion) throw Invalid("Unsupported active tune value version.");
+            return RestoreValue(ValueVersion, fields[2]);
+        }
+
+        internal static Tune RestoreValue(int valueVersion, TypedStateField payloadField)
+        {
             try
             {
-                if (!string.Equals(row.TableName, Table, StringComparison.Ordinal)) throw Invalid("Unexpected active tune table.");
-                var fields = row.Fields();
-                if (fields.Length != 3
-                    || fields[0].Name != "owner_id" || fields[0].Kind != TypedStateValueKind.Text
-                    || fields[1].Name != "value_version" || fields[1].Kind != TypedStateValueKind.Int64
-                    || fields[2].Name != "value_blob" || fields[2].Kind != TypedStateValueKind.Blob)
-                    throw Invalid("Active tune row has an unexpected field shape.");
-                string ownerId = row.ReadText("owner_id");
-                if (string.IsNullOrEmpty(ownerId) || !string.Equals(ownerId, row.RecordKey, StringComparison.Ordinal))
-                    throw Invalid("Active tune owner key does not match its row key.");
-                if (row.ReadInt64("value_version") != ValueVersion) throw Invalid("Unsupported active tune value version.");
-                int payloadLength = fields[2].BlobBytes.Length;
+                if (valueVersion != ValueVersion) throw Invalid("Unsupported active tune value version.");
+                if (payloadField == null || payloadField.Kind != TypedStateValueKind.Blob) throw Invalid("Active tune payload is missing.");
+                var payloadBytes = payloadField.BlobBytes;
+                int payloadLength = payloadBytes.Length;
                 if (payloadLength != BasePayloadBytes && payloadLength != MaximumPayloadBytes) throw Invalid("Active tune payload has an invalid size.");
-                byte presence = fields[2].BlobBytes[BasePayloadBytes - 1];
+                byte presence = payloadBytes[BasePayloadBytes - 1];
                 if (presence > 1 || (presence == 0) != (payloadLength == BasePayloadBytes)) throw Invalid("Active tune AWD presence does not match its payload size.");
-                byte[] payload = row.ReadBlob("value_blob");
 
                 var tune = new Tune();
-                using (var stream = new MemoryStream(payload, false))
+                using (var stream = new MemoryStream(payloadField.BlobCopy(), false))
                 using (var reader = new BinaryReader(stream))
                 {
                     tune.camTimingDegrees = ReadFloat(reader);

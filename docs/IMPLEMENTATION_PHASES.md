@@ -1,6 +1,8 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
-**S10b bounded setup comparisons verified on Windows.** The proposed setup comparison copies the selected build and chosen inventory records, preserving condition, fitments, fluids and purchase previews. The 52-car Editor matrix passed 840 checks and the native Tuning and setup-library replay passed 2,531 checks. The next increment reviews durable blueprint authority. [S10b comparison evidence](save-refactor/EXECUTION.md#s10b-bounded-setup-comparison).
+**S10b isolated blueprint codec and tables verified.** The Editor passed 53 blueprint checks and 148 active-tune golden checks. A Windows build matched 2,358 authored paths before and after packaging. Selected schema 6 remains active pending the schema-7 storage handoff. [S10b blueprint evidence](save-refactor/EXECUTION.md#s10b-isolated-blueprint-codec-and-tables).
+
+**S10b bounded setup comparisons verified on Windows.** The proposed setup comparison copies the selected build and chosen inventory records, preserving condition, fitments, fluids and purchase previews. The 52-car Editor matrix passed 840 checks and the native Tuning and setup-library replay passed 2,531 checks. [S10b comparison evidence](save-refactor/EXECUTION.md#s10b-bounded-setup-comparison).
 
 **S10a scoped Tune Apply verified on Windows.** Apply saves the selected car’s tune and paint through one ordered SQLite worker command. The native Tuning replay passed 2,520 checks, including rollback, lost acknowledgement, compact recovery controls and exact reload. Independent review validated all primary and backup evidence. The next save command is S10b setup load. [S10a activation evidence](save-refactor/EXECUTION.md#s10a-scoped-tune-apply-activation).
 

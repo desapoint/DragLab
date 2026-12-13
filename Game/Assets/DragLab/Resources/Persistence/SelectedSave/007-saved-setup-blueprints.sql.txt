@@ -1,0 +1,32 @@
+CREATE TABLE saved_setup_blueprints (
+  setup_id TEXT PRIMARY KEY NOT NULL CHECK(length(CAST(setup_id AS BLOB))>0),
+  setup_ordinal INTEGER NOT NULL UNIQUE CHECK(setup_ordinal>=0),
+  name TEXT NOT NULL,
+  vehicle_definition_id TEXT NOT NULL CHECK(length(vehicle_definition_id)>0),
+  scope INTEGER NOT NULL CHECK(scope IN (0,1,2)),
+  tune_value_version INTEGER NOT NULL CHECK(tune_value_version=1),
+  tune_value_blob BLOB NOT NULL CHECK(length(tune_value_blob) IN (261,319))
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE saved_setup_parts (
+  setup_id TEXT NOT NULL CHECK(length(CAST(setup_id AS BLOB))>0),
+  part_ordinal INTEGER NOT NULL CHECK(part_ordinal>=0),
+  slot TEXT NOT NULL CHECK(length(slot)>0),
+  definition_id TEXT NOT NULL CHECK(length(definition_id)>0),
+  wheel_count INTEGER CHECK(wheel_count IS NULL OR wheel_count IN (0,4)),
+  tire_count INTEGER CHECK(tire_count IS NULL OR tire_count IN (0,4)),
+  PRIMARY KEY(setup_id,part_ordinal),
+  FOREIGN KEY(setup_id) REFERENCES saved_setup_blueprints(setup_id)
+    ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE saved_setup_fitments (
+  setup_id TEXT NOT NULL CHECK(length(CAST(setup_id AS BLOB))>0),
+  part_ordinal INTEGER NOT NULL CHECK(part_ordinal>=0),
+  kind INTEGER NOT NULL CHECK(kind IN (0,1)),
+  corner INTEGER NOT NULL CHECK(corner BETWEEN 0 AND 3),
+  definition_id TEXT NOT NULL CHECK(length(definition_id)>0),
+  PRIMARY KEY(setup_id,part_ordinal,kind,corner),
+  FOREIGN KEY(setup_id,part_ordinal) REFERENCES saved_setup_parts(setup_id,part_ordinal)
+    ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+) STRICT, WITHOUT ROWID;
