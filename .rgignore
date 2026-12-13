@@ -102,8 +102,9 @@ __pycache__/
 /reports/**/fixtures/
 !/reports/save-refactor/fixtures/
 
-# Numbered save-refactor directories hold disposable runs. The four reopened
-# directories contain flat versioned provenance and keep their run subtrees pruned.
+# Numbered save-refactor directories hold disposable runs, including the S10B
+# blueprint fixtures and player packages. The four reopened directories contain
+# flat versioned provenance and keep their run subtrees pruned.
 /reports/save-refactor/S[0-9][0-9]*/
 !/reports/save-refactor/S06D2B1L1B/
 !/reports/save-refactor/S06D2B1L1C0/
