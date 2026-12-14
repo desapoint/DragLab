@@ -11,11 +11,13 @@ namespace DragLab.Domain.Mechanics
     public enum ValuationKind { LoosePart, Engine, Chassis, Car, LooseElement }
     [Serializable] public sealed class BuyerPolicy
     {
+        internal BuyerPolicy Copy() => (BuyerPolicy)MemberwiseClone();
         public string id, name;
         public double parts = 1, engine = 1, chassis = 1, car = 1, incomplete = .7, faulty = .6;
     }
     [Serializable] public sealed class ModelValue
     {
+        internal ModelValue Copy() => (ModelValue)MemberwiseClone();
         public string model;
         public int bareChassis = 200;
         public double engineDemand = 1, chassisDemand = 1, carDemand = 1;
@@ -23,6 +25,14 @@ namespace DragLab.Domain.Mechanics
     [Serializable] public sealed class QualityValue { public string quality; public double factor = 1; }
     [Serializable] public sealed class ValuationPolicy
     {
+        internal ValuationPolicy Copy()
+        {
+            var copy = (ValuationPolicy)MemberwiseClone();
+            copy.buyers = buyers.Select(row => row.Copy()).ToList();
+            copy.models = models.Select(row => row.Copy()).ToList();
+            copy.qualities = qualities.Select(row => new QualityValue { quality = row.quality, factor = row.factor }).ToList();
+            return copy;
+        }
         public string id = "prototype-used-market";
         public int version = 1, quoteSeconds = 300;
         public double usedPartFraction = .45, scrapFraction = .08, minimumWearFactor = .1;

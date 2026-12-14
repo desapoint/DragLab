@@ -8,6 +8,7 @@ namespace DragLab.Domain.Mechanics
 {
     [Serializable] public sealed class OperatingPolicy
     {
+        internal OperatingPolicy Copy() => (OperatingPolicy)MemberwiseClone();
         public string id = "prototype-operating-costs"; public int version = 1, quoteSeconds = 300;
         public double fuelPerLitre = 2, oilPerLitre = 6, coolantPerLitre = 3, clutchOilPerLitre = 6;
         public int vehicleInspectionFee=50;
@@ -64,7 +65,7 @@ namespace DragLab.Domain.Mechanics
         }
         public static string ValidateState(PlayerProfile p)
         {
-            if (p.economyVersion != StateVersion || p.economyReceipts == null || p.economyReceipts.Count > 256 || p.lastEconomyUtcTicks < 0 || p.lastEconomyUtcTicks > DateTime.MaxValue.Ticks) return "Invalid economy state.";
+            if (p.economyVersion != StateVersion || p.economyReceipts == null || p.economyReceipts.Count > ReceiptLimit || p.lastEconomyUtcTicks < 0 || p.lastEconomyUtcTicks > DateTime.MaxValue.Ticks) return "Invalid economy state.";
             var seen = new HashSet<string>();
             foreach (var r in p.economyReceipts) if (r == null || string.IsNullOrEmpty(r.id) || !seen.Add(r.id) || string.IsNullOrEmpty(r.operation) || r.revision < 0 || r.revision > p.revision || r.utcTicks <= 0 || r.utcTicks > p.lastEconomyUtcTicks || r.cashBefore < 0 || r.cashAfter < 0 || r.disposed == null || r.retained == null || r.disposed.Distinct().Count() != r.disposed.Length || r.retained.Distinct().Count() != r.retained.Length || r.disposed.Intersect(r.retained).Any() || !MechanicsSchema.Finite(r.fuelAdded) || !MechanicsSchema.Finite(r.oilAdded) || !MechanicsSchema.Finite(r.coolantAdded) || r.fuelAdded < 0 || r.oilAdded < 0 || r.coolantAdded < 0) return "Invalid/duplicate economy receipt.";
             var w = p.recoveryWork; if (w != null && (string.IsNullOrEmpty(w.id) || w.startedUtcTicks <= 0 || w.readyUtcTicks <= w.startedUtcTicks || w.readyUtcTicks > DateTime.MaxValue.Ticks || w.reward < 1 || seen.Contains(w.id))) return "Invalid recovery work.";
@@ -229,10 +230,24 @@ namespace DragLab.Domain.Mechanics
             retained.AddRange(keptTree);
             Record(p, q.Id, "Sell " + q.Kind, q.AssetId, before, now, 0, 0, 0, q.IncludedIds.ToArray(), retained.ToArray());
         }
+        internal const int ReceiptLimit = 256;
+
+        internal static EconomyReceipt CreateReceipt(string id, string operation, string target, int before,
+            int after, long now, long revision, double fuel = 0, double oil = 0, double coolant = 0,
+            string[] disposed = null, string[] retained = null)
+            => new EconomyReceipt
+            {
+                id = id, operation = operation, target = target, cashBefore = before, cashAfter = after,
+                utcTicks = now, revision = checked(revision + 1), fuelAdded = fuel, oilAdded = oil,
+                coolantAdded = coolant, disposed = disposed ?? Array.Empty<string>(), retained = retained ?? Array.Empty<string>()
+            };
+
         public static void Record(PlayerProfile p, string id, string operation, string target, int before, long now, double fuel = 0, double oil = 0, double coolant = 0, string[] disposed = null, string[] retained = null)
         {
-            p.economyReceipts.Add(new EconomyReceipt { id = id, operation = operation, target = target, cashBefore = before, cashAfter = p.cash, utcTicks = now, revision = checked(p.revision + 1), fuelAdded = fuel, oilAdded = oil, coolantAdded = coolant, disposed = disposed ?? new string[0], retained = retained ?? new string[0] });
-            if (p.economyReceipts.Count > 256) p.economyReceipts.RemoveAt(0); p.lastEconomyUtcTicks = now;
+            p.economyReceipts.Add(CreateReceipt(id, operation, target, before, p.cash, now, p.revision,
+                fuel, oil, coolant, disposed, retained));
+            if (p.economyReceipts.Count > ReceiptLimit) p.economyReceipts.RemoveAt(0);
+            p.lastEconomyUtcTicks = now;
         }
         public static void StartRecovery(PlayerProfile p, OperatingPolicy policy, long now)
         {

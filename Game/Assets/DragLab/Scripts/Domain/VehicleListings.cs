@@ -5,6 +5,22 @@ using UnityEngine;
 using DragLab.Data;
 namespace DragLab.Domain.Mechanics {
  [Serializable] public sealed class VehicleStockState {public int version=1,seed,generation,purchases,completedRuns,knowledgeRevision;public List<VehicleOffer> listings=new List<VehicleOffer>();}
+ internal sealed class PreparedVehicleMarketPurchase
+ {
+  public int ListingIndex {get;}
+  public int Purchases {get;}
+  public VehicleOffer Replacement {get;}
+  public VehicleStockState StarterMarket {get;}
+  internal PreparedVehicleMarketPurchase(int index,int purchases,VehicleOffer replacement,VehicleStockState starterMarket)
+  {ListingIndex=index;Purchases=purchases;Replacement=replacement;StarterMarket=starterMarket;}
+ }
+ sealed class VehicleGenerationModel
+ {
+  internal string Id,Paint;internal Tune Tune;internal int Price,Reputation;
+  internal static VehicleGenerationModel Capture(VehicleDefinition source)
+  {var modelId=source.spec.id;return new VehicleGenerationModel{Id=modelId,Tune=source.CreateStockTune(),
+    Paint="#"+ColorUtility.ToHtmlStringRGB(source.defaultPaint),Price=source.purchasePrice,Reputation=source.reputationRequired};}
+ }
  public static class VehicleListings {
  public static readonly string[] StarterModels={"starter-hatch","city-three","finch","wren","comet","aster","lark","mistral","rook","swift","vale","cinder","reed","piper","sable"};
  static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MechanicalCatalog,HashSet<string>> warmed=new System.Runtime.CompilerServices.ConditionalWeakTable<MechanicalCatalog,HashSet<string>>();
@@ -22,6 +38,46 @@ namespace DragLab.Domain.Mechanics {
  var stock=p.vehicleStock;stock.listings.RemoveAll(o=>o.listingId==offer.listingId);stock.purchases++;
  if(p.firstPurchasePending){p.firstPurchasePending=false;stock.generation++;Generate(p,c);}
  else if(!offer.used){var v=Resources.LoadAll<VehicleDefinition>("Data/Vehicles").Single(a=>a.spec.id==offer.model);uint seed=1;stock.listings.Add(Create(c,v,offer.model,false,1,0,stock.generation,stock.purchases,stock.seed,ref seed));}
+ }
+ // Prepares only the vehicle-market consequences of accepting one exact
+ // listing. The owner is read once before the first yield; generation then
+ // operates on captured values and never mutates the live market.
+ internal static IEnumerable<object> PreparePurchaseSteps(PlayerProfile owner,string listingId,MechanicalCatalog catalog,
+     Action<PreparedVehicleMarketPurchase> complete)
+ {
+  if(owner==null)throw new ArgumentNullException(nameof(owner));
+  if(complete==null)throw new ArgumentNullException(nameof(complete));
+  var stock=owner.vehicleStock;
+  string invalid=ValidateMarketHeader(stock,owner.firstPurchasePending);
+  if(invalid!=null)throw new InvalidOperationException(invalid);
+  int index=-1;
+  for(int i=0;i<stock.listings.Count;i++)if(stock.listings[i]?.listingId==listingId){if(index>=0)throw new InvalidOperationException("Duplicate dealership listing.");index=i;}
+  if(index<0||!VehicleListingsValidationProof.TryCopyOffer(stock.listings[index],out var seller))throw new InvalidOperationException("Dealership listing changed.");
+  if(!VehicleListingsValidationProof.SameOffer(stock.listings[index],seller))throw new InvalidOperationException("Dealership listing changed.");
+  if(catalog==null)throw new InvalidOperationException("Vehicle catalogue is unavailable.");bool starter=owner.firstPurchasePending;
+  int oldVersion=stock.version,seedValue=stock.seed,generation=stock.generation,purchases=checked(stock.purchases+1);
+  int completedRuns=stock.completedRuns,knowledge=stock.knowledgeRevision;
+  VehicleStockState starterMarket=null;VehicleOffer replacement=null;
+  if(starter)
+  {
+   var costs=Costs.Copy();var values=Values.Copy();
+   var source=Resources.LoadAll<VehicleDefinition>("Data/Vehicles").OrderBy(v=>v.spec.id,StringComparer.Ordinal).ToArray();
+   var cars=new VehicleGenerationModel[source.Length];
+   for(int i=0;i<source.Length;i++){
+    cars[i]=VehicleGenerationModel.Capture(source[i]);
+    if((i+1)%8==0)yield return "cars/catalogue capture";
+   }
+   starterMarket=new VehicleStockState{version=oldVersion,seed=seedValue,generation=checked(generation+1),
+    purchases=purchases,completedRuns=completedRuns,knowledgeRevision=knowledge,listings=new List<VehicleOffer>()};
+   foreach(var stage in GenerateVehicleOffersSteps(catalog,cars,starterMarket,costs,values))yield return stage;
+  }
+  else if(!seller.used)
+  {
+   var vehicle=VehicleGenerationModel.Capture(Resources.LoadAll<VehicleDefinition>("Data/Vehicles").Single(v=>v.spec.id==seller.model));
+   uint replacementSeed=1;
+   replacement=Create(catalog,vehicle,seller.model,false,1,0,generation,purchases,seedValue,ref replacementSeed);
+  }
+  complete(new PreparedVehicleMarketPurchase(index,purchases,replacement,starterMarket));
  }
  public static void AfterRace(PlayerProfile p,MechanicalCatalog c){foreach(var unused in AfterRaceSteps(p,c,false)){} }
  public static IEnumerable<object> AfterRaceSteps(PlayerProfile p,MechanicalCatalog c,bool incremental=true){if(p.firstPurchasePending)yield break;Ensure(p,c);p.vehicleStock.completedRuns++;CartReservations.Expire(p);if(p.vehicleStock.completedRuns%3==0){p.vehicleStock.generation++;foreach(var unused in GenerateSteps(p,c,incremental))yield return unused;}}
@@ -53,17 +109,36 @@ namespace DragLab.Domain.Mechanics {
  if(incremental)while(VehicleAssessmentCache.Pending)yield return "cars/inspection wait";
  for(int i=0;i<7;i++){var v=cars[(int)(Next(ref seed)*cars.Length)%cars.Length];double health=.58+Next(ref seed)*.39;double km=10000+Next(ref seed)*180000;stock.listings.Add(Create(c,v,"used:"+stock.generation+":"+i,true,health,km,stock.generation,stock.purchases,stock.seed,ref seed));yield return "cars/offer";}
  }
+ sealed class PendingVehicleAssessment {internal VehicleOffer Offer;internal System.Threading.Tasks.Task<VehicleAssessmentCache.Result> Task;internal double Spread;internal int BasePrice;}
+ static IEnumerable<object> GenerateVehicleOffersSteps(MechanicalCatalog c,VehicleGenerationModel[] cars,VehicleStockState stock,
+     OperatingPolicy costs,ValuationPolicy values)
+ {
+  uint seed=(uint)stock.seed^(uint)(stock.generation+1)*2654435761u;if(seed==0)seed=1;
+  var pending=new List<PendingVehicleAssessment>(7);
+  foreach(var v in cars){stock.listings.Add(Create(c,v,v.Id,false,1,0,stock.generation,stock.purchases,stock.seed,ref seed,costs:costs,values:values));yield return "cars/offer";}
+  for(int i=0;i<7;i++)
+  {
+   var v=cars[(int)(Next(ref seed)*cars.Length)%cars.Length];double health=.58+Next(ref seed)*.39;double km=10000+Next(ref seed)*180000;
+   var offer=Create(c,v,"used:"+stock.generation+":"+i,true,health,km,stock.generation,stock.purchases,stock.seed,ref seed,deferred:pending);
+   stock.listings.Add(offer);yield return "cars/offer";
+  }
+  var results=System.Threading.Tasks.Task.WhenAll(pending.Select(p=>p.Task));yield return new MarketWorkerWait(results);
+  var assessments=results.GetAwaiter().GetResult();
+  for(int i=0;i<pending.Count;i++){var assessment=pending[i];var result=assessments[i];assessment.Offer.engineRuns=result.engineRuns;assessment.Offer.drives=result.drives;SetPrice(c,costs,values,assessment.Offer,assessment.BasePrice,assessment.Spread,true);yield return "cars/inspection price";}
+ }
  static double UsedHealth(double history,ref uint seed){double roll=Next(ref seed),oldChance=.08+(1-history)*.65;return roll<oldChance?.25+Next(ref seed)*.2:roll<oldChance+.3?.5+Next(ref seed)*.3:.86+Next(ref seed)*.13;}
- static VehicleOffer Create(MechanicalCatalog c,VehicleDefinition v,string id,bool used,double health,double km,int generation,int purchases,int marketSeed,ref uint seed,bool starter=false,bool warm=false){
+ static VehicleOffer Create(MechanicalCatalog c,VehicleDefinition v,string id,bool used,double health,double km,int generation,int purchases,int marketSeed,ref uint seed,bool starter=false,bool warm=false)
+  =>Create(c,VehicleGenerationModel.Capture(v),id,used,health,km,generation,purchases,marketSeed,ref seed,starter,warm,null);
+ static VehicleOffer Create(MechanicalCatalog c,VehicleGenerationModel v,string id,bool used,double health,double km,int generation,int purchases,int marketSeed,ref uint seed,bool starter=false,bool warm=false,List<PendingVehicleAssessment> deferred=null,OperatingPolicy costs=null,ValuationPolicy values=null){
  var wornSlots=new[]{PartCategory.Brakes,PartCategory.Cooling,PartCategory.Exhaust,PartCategory.Tires};
  var memberSlots=new[]{PartCategory.Pistons,PartCategory.PistonRings,PartCategory.Valves,PartCategory.Followers};
- var wornSlot=starter?wornSlots[(int)(Next(ref seed)*wornSlots.Length)%wornSlots.Length]:PartCategory.Brakes;if(starter&&v.spec.id=="sable")wornSlot=PartCategory.Brakes;
- var wornMemberSlot=starter?(v.spec.id=="sable"?PartCategory.ValveSeals:memberSlots[(int)(Next(ref seed)*memberSlots.Length)%memberSlots.Length]):PartCategory.Pistons;
- var map=c.Recipe(v.spec.id);if(used&&!starter&&Next(ref seed)>.55){map[PartCategory.HeadIntake]=c.Id(v.spec.id,PartCategory.HeadIntake,1);map[PartCategory.Exhaust]=c.Id(v.spec.id,PartCategory.Exhaust,1);}if(used&&!starter&&Next(ref seed)>.75)map.Remove(PartCategory.Interior);
- var build=c.Resolve(v.spec.id,map,v.CreateStockTune());string identity=marketSeed+"/"+id+"/"+generation+"/"+purchases;
- var offer=new VehicleOffer{listingId=id,model=v.spec.id,stock=build.tune.Copy(),paint="#"+ColorUtility.ToHtmlStringRGB(v.defaultPaint),used=used,disclosureVersion=1,inspected=!used||starter,firstStarter=starter,estimateSeed=(int)seed,mileageKm=Math.Round(km),price=Math.Max(1,v.purchasePrice),cataloguePrice=Math.Max(1,v.purchasePrice),reputation=v.reputationRequired,parts=new List<PartInstance>(),fuel=new FuelState{litres=build.spec.fuel.capacityLitres*(used?.35:1)},fluids=FluidState.Full(build.spec.fluids)};
+ var wornSlot=starter?wornSlots[(int)(Next(ref seed)*wornSlots.Length)%wornSlots.Length]:PartCategory.Brakes;if(starter&&v.Id=="sable")wornSlot=PartCategory.Brakes;
+ var wornMemberSlot=starter?(v.Id=="sable"?PartCategory.ValveSeals:memberSlots[(int)(Next(ref seed)*memberSlots.Length)%memberSlots.Length]):PartCategory.Pistons;
+ var map=c.Recipe(v.Id);if(used&&!starter&&Next(ref seed)>.55){map[PartCategory.HeadIntake]=c.Id(v.Id,PartCategory.HeadIntake,1);map[PartCategory.Exhaust]=c.Id(v.Id,PartCategory.Exhaust,1);}if(used&&!starter&&Next(ref seed)>.75)map.Remove(PartCategory.Interior);
+ var build=c.Resolve(v.Id,map,v.Tune);string identity=marketSeed+"/"+id+"/"+generation+"/"+purchases;
+ var offer=new VehicleOffer{listingId=id,model=v.Id,stock=build.tune.Copy(),paint=v.Paint,used=used,disclosureVersion=1,inspected=!used||starter,firstStarter=starter,estimateSeed=(int)seed,mileageKm=Math.Round(km),price=Math.Max(1,v.Price),cataloguePrice=Math.Max(1,v.Price),reputation=v.Reputation,parts=new List<PartInstance>(),fuel=new FuelState{litres=build.spec.fuel.capacityLitres*(used?.35:1)},fluids=FluidState.Full(build.spec.fluids)};
  if(used)offer.fluids.oilCondition=starter?.9:.55+Next(ref seed)*.4;
- foreach(var entry in map){var d=c.Find(entry.Value);double h=PartSemantics.Wears(d.category)?(used?UsedHealth(health,ref seed):1):1;if(starter&&PartSemantics.Wears(d.category))h=d.category==wornSlot?.3+Next(ref seed)*.1:.55+Next(ref seed)*.43;if(starter&&d.category!=wornSlot&&MechanicalCatalog.EngineSlot(d.category)&&PartSemantics.Wears(d.category))h=v.spec.id=="sable"?.98+Next(ref seed)*.015:.9+Next(ref seed)*.08;if(starter&&d.category==PartCategory.Clutch)h=Math.Max(h,.95);var part=new PartInstance{instanceId=identity+"/"+entry.Key,definitionId=d.id,slot=entry.Key.ToString(),condition=new ComponentCondition{health=(float)h,distanceM=km*1000,runningSeconds=km/45*3600}};EngineElements.Ensure(build.spec,d,part);ClutchHardware.Ensure(d,part.condition);if(d.category==PartCategory.Tires){TireDynamics.SeedNew(part.condition);for(int i=0;i<4;i++){var tire=part.condition.tires[i];tire.id=part.instanceId+"/tire/"+i;tire.definitionId=d.id;}}if(used&&part.condition.elements.Length>0&&d.category!=PartCategory.Tires){
+ foreach(var entry in map){var d=c.Find(entry.Value);double h=PartSemantics.Wears(d.category)?(used?UsedHealth(health,ref seed):1):1;if(starter&&PartSemantics.Wears(d.category))h=d.category==wornSlot?.3+Next(ref seed)*.1:.55+Next(ref seed)*.43;if(starter&&d.category!=wornSlot&&MechanicalCatalog.EngineSlot(d.category)&&PartSemantics.Wears(d.category))h=v.Id=="sable"?.98+Next(ref seed)*.015:.9+Next(ref seed)*.08;if(starter&&d.category==PartCategory.Clutch)h=Math.Max(h,.95);var part=new PartInstance{instanceId=identity+"/"+entry.Key,definitionId=d.id,slot=entry.Key.ToString(),condition=new ComponentCondition{health=(float)h,distanceM=km*1000,runningSeconds=km/45*3600}};EngineElements.Ensure(build.spec,d,part);ClutchHardware.Ensure(d,part.condition);if(d.category==PartCategory.Tires){TireDynamics.SeedNew(part.condition);for(int i=0;i<4;i++){var tire=part.condition.tires[i];tire.id=part.instanceId+"/tire/"+i;tire.definitionId=d.id;}}if(used&&part.condition.elements.Length>0&&d.category!=PartCategory.Tires){
  for(int i=0;i<part.condition.elements.Length;i++)part.condition.elements[i].health=(float)(starter?DragMath.Clamp(h+(Next(ref seed)-.5)*.05,.25,.995):UsedHealth(health,ref seed));
  if(starter&&d.category==wornMemberSlot)part.condition.elements[(int)(Next(ref seed)*part.condition.elements.Length)%part.condition.elements.Length].health=(float)(.3+Next(ref seed)*.1);
  part.condition.health=part.condition.elements.Average(e=>e.health);
@@ -82,10 +157,14 @@ namespace DragLab.Domain.Mechanics {
  if(starter)offer.historyNotes.Add("Documented starter service; clutch replaced");
  offer.reportedCondition=VehicleInspection.Overall(c,offer);
  TireFitments.Capture(build.spec,offer.parts,c);
- if(!used||starter)offer.engineRuns=offer.drives=true;else if(warm)VehicleAssessmentCache.Prepare(c,offer,build);else VehicleInspection.Assess(c,offer,build);
+ if(!used||starter)offer.engineRuns=offer.drives=true;else if(warm)VehicleAssessmentCache.Prepare(c,offer,build);else if(deferred==null)VehicleInspection.Assess(c,offer,build);
  // Exact condition/history floor prevents instant part-out profit. Deal spread varies above it.
- double spread=starter?1:used?1.02+Next(ref seed)*.24:1;if(warm)return offer;offer.price=1;int floor=PaidEconomy.DealerPrice(c,Costs,Values,offer);offer.price=(int)Math.Ceiling(Math.Max(floor,v.purchasePrice*(used?(offer.drives?.72:.35):1))*spread);return offer;
+ double spread=starter?1:used?1.02+Next(ref seed)*.24:1;if(warm)return offer;
+ if(deferred!=null&&used&&!starter){deferred.Add(new PendingVehicleAssessment{Offer=offer,Task=VehicleAssessmentCache.StartCaptured(offer,build),Spread=spread,BasePrice=v.Price});offer.price=1;return offer;}
+ SetPrice(c,costs??Costs,values??Values,offer,v.Price,spread,used);return offer;
  }
+ static void SetPrice(MechanicalCatalog c,OperatingPolicy costs,ValuationPolicy values,VehicleOffer offer,int basePrice,double spread,bool used)
+ {offer.price=1;int floor=PaidEconomy.DealerPrice(c,costs,values,offer);offer.price=(int)Math.Ceiling(Math.Max(floor,basePrice*(used?(offer.drives?.72:.35):1))*spread);}
  public static string Validate(PlayerProfile p,MechanicalCatalog c)
  {
      if(VehicleListingsValidationProof.TryValidate(p,c,out var cached))return cached;

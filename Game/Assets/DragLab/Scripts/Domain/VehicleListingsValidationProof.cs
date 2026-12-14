@@ -253,16 +253,9 @@ namespace DragLab.Domain.Mechanics
             foreach(var part in source.parts)
             {
                 if(part==null||part.condition==null)return false;
-                var elementArray=part.condition.elements;
-                if(elementArray!=null&&elementArray.GetType()!=typeof(EngineElement[])&&elementArray.GetType()!=typeof(TireCondition[]))return false;
-                var partCopy=part.Copy();
-                if(elementArray is TireCondition[] tires)
-                {
-                    var tireCopies=new TireCondition[tires.Length];
-                    for(int i=0;i<tires.Length;i++)tireCopies[i]=tires[i]==null?null:tires[i].Copy();
-                    partCopy.condition.elements=tireCopies;
-                }
-                parts.Add(partCopy);
+                var elements=part.condition.elements;
+                if(elements!=null&&elements.GetType()!=typeof(EngineElement[])&&elements.GetType()!=typeof(TireCondition[]))return false;
+                parts.Add(CopyPart(part));
             }
             var stockCopy=source.stock.Copy();
             stockCopy.awd=source.stock.awd==null?null:source.stock.awd.Copy();
@@ -290,7 +283,19 @@ namespace DragLab.Domain.Mechanics
             return true;
         }
 
-        static bool SamePart(PartInstance a,PartInstance b)
+        internal static PartInstance CopyPart(PartInstance part)
+        {
+            var copy=part.Copy();
+            if(part.condition.elements is TireCondition[] tires)
+            {
+                var tireCopies=new TireCondition[tires.Length];
+                for(int i=0;i<tires.Length;i++)tireCopies[i]=tires[i]==null?null:tires[i].Copy();
+                copy.condition.elements=tireCopies;
+            }
+            return copy;
+        }
+
+        internal static bool SamePart(PartInstance a,PartInstance b)
         {
             if(a==null||b==null)return a==b;
             return a.version==b.version&&a.instanceId==b.instanceId&&a.definitionId==b.definitionId&&a.storageId==b.storageId&&
@@ -312,7 +317,7 @@ namespace DragLab.Domain.Mechanics
             for(int i=0;i<a.elements.Length;i++)if(!SameElement(a.elements[i],b.elements[i]))return false;
             return true;
         }
-        static bool SameElement(EngineElement a,EngineElement b)
+        internal static bool SameElement(EngineElement a,EngineElement b)
         {
             if(a==null||b==null)return a==b;
             if(a.GetType()!=b.GetType()||a.id!=b.id||a.definitionId!=b.definitionId||!F32(a.health,b.health)||a.role!=b.role||
@@ -337,7 +342,7 @@ namespace DragLab.Domain.Mechanics
             for(int i=0;i<a.Count;i++)if(a[i]!=b[i])return false;
             return true;
         }
-        static bool SameTune(Tune a,Tune b)
+        internal static bool SameTune(Tune a,Tune b)
         {
             if(a==null||b==null)return a==b;
             if(a.GetType()!=b.GetType())return false;

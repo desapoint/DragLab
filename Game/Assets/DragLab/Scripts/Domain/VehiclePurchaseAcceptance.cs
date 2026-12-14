@@ -124,7 +124,7 @@ namespace DragLab.Domain.Mechanics
             return transfer;
         }
 
-        void RequireAvailableIdentities(PlayerProfile owner, VehiclePurchaseTransfer transfer)
+        internal void RequireAvailableIdentities(PlayerProfile owner, VehiclePurchaseTransfer transfer)
         {
             var proposed = new HashSet<string>(StringComparer.Ordinal)
                 { transfer.Car.instanceId, transfer.Car.chassisId, transfer.Engine.instanceId };

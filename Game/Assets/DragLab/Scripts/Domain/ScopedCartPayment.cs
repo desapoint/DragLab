@@ -64,25 +64,13 @@ namespace DragLab.Domain.Mechanics
             ReleasesHold = releasesHold;
             Swap = swap;
             this.finalIds = finalIds;
-            holdBefore = CopyHold(owner.inventory.cart);
+            holdBefore = owner.inventory.cart?.Copy();
         }
 
         internal string ResolveIdentity(CartApplyIdentityRef identity)
             => identity.IsVirtual ? finalIds[identity.TokenOrdinal] : identity.ExistingId;
 
-        internal CartReservationState CopyHoldBefore() => CopyHold(holdBefore);
-
-        static CartReservationState CopyHold(CartReservationState hold)
-            => hold == null ? null : new CartReservationState
-            {
-                carId = hold.carId, version = hold.version, createdRun = hold.createdRun,
-                expiresRun = hold.expiresRun, generation = hold.generation,
-                lines = hold.lines.Select(line => line.Copy()).ToList(),
-                supply = hold.supply.Select(row => new ReservedPartSupply
-                {
-                    definitionId = row.definitionId, generation = row.generation, units = row.units
-                }).ToList()
-            };
+        internal CartReservationState CopyHoldBefore() => holdBefore?.Copy();
 
         // The caller owns the cart quote and must provide the settled Total for these exact rows.
         // Payable sale expiry, reservations and included assets are validated separately from that Total.

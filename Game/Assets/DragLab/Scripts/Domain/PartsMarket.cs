@@ -128,6 +128,10 @@ namespace DragLab.Domain.Mechanics
         public static void Refresh(PlayerProfile p) { if(p.inventory!=null)Generate(p,true); }
         static void Generate(PlayerProfile p,bool expire){foreach(var unused in GenerateSteps(p,expire,false)){} }
         public static IEnumerable<object> RefreshSteps(PlayerProfile p,bool offloadDelivery=false)=>GenerateSteps(p,true,offloadDelivery);
+        // Operates on a bounded, already detached purchase projection. The
+        // ordinary live refresh retains its canonical-key path.
+        internal static IEnumerable<object> RefreshTypedSteps(PlayerProfile candidate,MechanicalCatalog catalog)
+            =>GenerateSteps(candidate,true,false,catalog);
         sealed class InitialGroup
         {
             internal string[] ids;internal int maximum;
@@ -160,16 +164,41 @@ namespace DragLab.Domain.Mechanics
             }
             return new InitialPlan{rows=rows,newCount=newCount};
         }
-        static IEnumerable<object> GenerateSteps(PlayerProfile p,bool expire,bool offloadDelivery)
+        static IEnumerable<object> GenerateSteps(PlayerProfile p,bool expire,bool offloadDelivery,MechanicalCatalog typedCatalog=null)
         {
+            if(typedCatalog!=null)p.catalog=typedCatalog;
+            bool typed=typedCatalog!=null;
             if(expire){var retained=p.inventory.dealer.Where(s=>s.Id!=null&&CartReservations.HoldsUsed(p,s.Id)).ToArray();p.inventory.dealer.Clear();p.inventory.dealer.AddRange(retained);}
             var previous=p.inventory.market;
             var state=new PartsStockState{version=2,seed=p.vehicleStock.seed,generation=p.vehicleStock.generation,guaranteeAtRefresh=p.driving.guaranteedFittingParts};p.inventory.market=state;
             uint random=Stream(state,0x91e10da5u),newQuantity=Stream(state,0x27d4eb2fu),usedRandom=Stream(state,0x165667b1u),usedQuantity=Stream(state,0x85ebca6bu),engineRandom=Stream(state,0xc2b2ae35u),engineQuantity=Stream(state,0xd3a2646cu),coverageRandom=Stream(state,0xfd7046c5u),coverageQuantity=Stream(state,0xb55a4f09u);
             long stamp=Stamp();
             Dictionary<string,string> productKeys=null;
-            bool reused=offloadDelivery&&MarketCatalogLayout.TryReadyProductKeys(p.catalog,out productKeys);
-            if(!reused)
+            bool reused=!typed&&offloadDelivery&&MarketCatalogLayout.TryReadyProductKeys(p.catalog,out productKeys);
+            MarketCatalogLayout.Layout layout=null;
+            InitialPlan initial=null;
+            if(typed)
+            {
+                // Capture the remaining shared fitment input before grouping the
+                // purchase's private managed catalogue off-thread.
+                var detachedDefinitions=p.catalog.parts.ToArray();
+                var typedModels=Models(p.catalog);
+                var detachedSpecs=typedModels.Select(p.catalog.Spec).ToArray();
+                var engineSlots=(PartCategory[])MechanicalCatalog.EngineSlots.Clone();
+                uint planSelection=random,planQuantity=newQuantity;
+                var grouping=Task.Run(()=>{
+                    var groups=MarketCatalogLayout.BuildTypedGroups(detachedDefinitions,detachedSpecs,engineSlots);
+                    var planGroups=groups.Select(g=>new InitialGroup{ids=g.ids.ToArray(),maximum=g.maximum}).ToArray();
+                    return (Groups:groups,Plan:BuildInitialPlan(planGroups,planSelection,planQuantity));
+                });
+                var waiting=new MarketWorkerWait(grouping);
+                yield return waiting;
+                while(!grouping.IsCompleted)yield return waiting;
+                var staged=grouping.GetAwaiter().GetResult();
+                layout=new MarketCatalogLayout.Layout{groups=staged.Groups};
+                initial=staged.Plan;
+            }
+            else if(!reused)
             {
                 // JsonUtility-backed equivalence keys stay on Unity's main thread.
                 // The editor/synchronous path deliberately validates each definition
@@ -196,23 +225,26 @@ namespace DragLab.Domain.Mechanics
                     MarketCatalogLayout.PublishProductKeys(p.catalog,definitions,revision,productKeys);
             }
             if(reused)Measurement?.Invoke("product keys reused",0);
-            Measured("product keys",stamp);stamp=Stamp();
-            if(!reused)yield return "parts/product keys";
+            Measured(typed?"typed parts layout":"product keys",stamp);stamp=Stamp();
+            if(typed)yield return "parts/typed layout";
+            if(!typed&&!reused)yield return "parts/product keys";
             var models=Models(p.catalog);var specs=models.Select(p.catalog.Spec).ToArray();
-            MarketCatalogLayout.Layout layout=null;
-            foreach(var marker in MarketCatalogLayout.GetSteps(p.catalog,productKeys,specs,value=>layout=value,offloadDelivery))
-                yield return marker;
-            var planGroups=layout.groups.Select(g=>new InitialGroup{ids=g.ids.ToArray(),maximum=g.maximum}).ToArray();
-            InitialPlan initial=null;
-            if(offloadDelivery)
+            if(!typed)
+                foreach(var marker in MarketCatalogLayout.GetSteps(p.catalog,productKeys,specs,value=>layout=value,offloadDelivery))
+                    yield return marker;
+            if(initial==null)
             {
-                var task=Task.Run(()=>BuildInitialPlan(planGroups,random,newQuantity));
-                var waiting=new MarketWorkerWait(task);
-                yield return waiting;
-                while(!task.IsCompleted)yield return waiting;
-                initial=task.GetAwaiter().GetResult();
+                var planGroups=layout.groups.Select(g=>new InitialGroup{ids=g.ids.ToArray(),maximum=g.maximum}).ToArray();
+                if(offloadDelivery)
+                {
+                    var task=Task.Run(()=>BuildInitialPlan(planGroups,random,newQuantity));
+                    var waiting=new MarketWorkerWait(task);
+                    yield return waiting;
+                    while(!task.IsCompleted)yield return waiting;
+                    initial=task.GetAwaiter().GetResult();
+                }
+                else initial=BuildInitialPlan(planGroups,random,newQuantity);
             }
-            else initial=BuildInitialPlan(planGroups,random,newQuantity);
             // Publish to the detached candidate only after every selection/quantity
             // roll has finished. Used and engine streams are independent.
             state.parts.AddRange(initial.rows);
@@ -236,9 +268,32 @@ namespace DragLab.Domain.Mechanics
             for(int n=0;n<selectedUsed.Count;n++){AddUsedSupply(p,selectedUsed[n].Item1,selectedUsed[n].Item2,prefix+"used/"+n,ref usedQuantity);yield return "parts/used supply";}
             if(owned.Length>0&&state.guaranteeAtRefresh>0){
                 var generated=p.inventory.dealer.Where(row=>row.Id.StartsWith(prefix+"used/",StringComparison.Ordinal)).ToArray();
-                var present=new HashSet<string>(generated.Where(row=>{var d=p.catalog.Find(row.DefinitionId);return d.reputationRequired<=p.reputation&&targets.Any(spec=>p.catalog.Fits(spec,d));}).Select(row=>productKeys[row.DefinitionId]),StringComparer.Ordinal);
-                var candidates=p.catalog.parts.Where(d=>PartSemantics.Wears(d.category)&&d.reputationRequired<=p.reputation&&targets.Any(spec=>p.catalog.Fits(spec,d))).GroupBy(d=>productKeys[d.id],StringComparer.Ordinal).OrderBy(g=>g.Min(d=>d.id),StringComparer.Ordinal).Select(g=>g.OrderBy(d=>d.id,StringComparer.Ordinal).First()).ToList();
-                while(present.Count<state.guaranteeAtRefresh){var remaining=candidates.Where(d=>!present.Contains(productKeys[d.id])).ToArray();if(remaining.Length==0)break;var d=remaining[(int)(Next(ref coverageRandom)*remaining.Length)%remaining.Length];var platforms=targets.Where(spec=>p.catalog.Fits(spec,d)).ToArray();var source=platforms[(int)(Next(ref coverageRandom)*platforms.Length)%platforms.Length];var spec=layout.Stock(p.catalog,source.id);AddUsedSupply(p,spec,d,prefix+"used/guaranteed/"+present.Count,ref coverageQuantity);present.Add(productKeys[d.id]);yield return "parts/used guarantee";}
+                if(typed)
+                {
+                    // Product-equivalent aliases carry the same category,
+                    // reputation and fitment, so filtering full typed groups is
+                    // equivalent to grouping the filtered authored rows.
+                    var candidates=layout.groups.Where(group=>PartSemantics.Wears(group.definition.category)&&
+                        group.definition.reputationRequired<=p.reputation&&targets.Any(spec=>p.catalog.Fits(spec,group.definition)))
+                        .Select(group=>new{group,definition=group.definition}).ToArray();
+                    var byId=new Dictionary<string,MarketCatalogLayout.Group>(StringComparer.Ordinal);
+                    foreach(var candidate in candidates)foreach(var id in candidate.group.ids)byId[id]=candidate.group;
+                    var present=new HashSet<MarketCatalogLayout.Group>();
+                    foreach(var row in generated){var d=p.catalog.Find(row.DefinitionId);if(d!=null&&d.reputationRequired<=p.reputation&&targets.Any(spec=>p.catalog.Fits(spec,d))&&byId.TryGetValue(d.id,out var group))present.Add(group);}
+                    while(present.Count<state.guaranteeAtRefresh)
+                    {
+                        var remaining=candidates.Where(item=>!present.Contains(item.group)).ToArray();if(remaining.Length==0)break;
+                        var candidate=remaining[(int)(Next(ref coverageRandom)*remaining.Length)%remaining.Length];var d=candidate.definition;
+                        var platforms=targets.Where(spec=>p.catalog.Fits(spec,d)).ToArray();var source=platforms[(int)(Next(ref coverageRandom)*platforms.Length)%platforms.Length];var spec=layout.Stock(p.catalog,source.id);
+                        AddUsedSupply(p,spec,d,prefix+"used/guaranteed/"+present.Count,ref coverageQuantity);present.Add(candidate.group);yield return "parts/used guarantee";
+                    }
+                }
+                else
+                {
+                    var present=new HashSet<string>(generated.Where(row=>{var d=p.catalog.Find(row.DefinitionId);return d.reputationRequired<=p.reputation&&targets.Any(spec=>p.catalog.Fits(spec,d));}).Select(row=>productKeys[row.DefinitionId]),StringComparer.Ordinal);
+                    var candidates=p.catalog.parts.Where(d=>PartSemantics.Wears(d.category)&&d.reputationRequired<=p.reputation&&targets.Any(spec=>p.catalog.Fits(spec,d))).GroupBy(d=>productKeys[d.id],StringComparer.Ordinal).OrderBy(g=>g.Min(d=>d.id),StringComparer.Ordinal).Select(g=>g.OrderBy(d=>d.id,StringComparer.Ordinal).First()).ToList();
+                    while(present.Count<state.guaranteeAtRefresh){var remaining=candidates.Where(d=>!present.Contains(productKeys[d.id])).ToArray();if(remaining.Length==0)break;var d=remaining[(int)(Next(ref coverageRandom)*remaining.Length)%remaining.Length];var platforms=targets.Where(spec=>p.catalog.Fits(spec,d)).ToArray();var source=platforms[(int)(Next(ref coverageRandom)*platforms.Length)%platforms.Length];var spec=layout.Stock(p.catalog,source.id);AddUsedSupply(p,spec,d,prefix+"used/guaranteed/"+present.Count,ref coverageQuantity);present.Add(productKeys[d.id]);yield return "parts/used guarantee";}
+                }
             }
             Measured("used parts/guarantee",stamp);stamp=Stamp();
             bool carry=expire&&previous!=null&&previous.seed==state.seed&&previous.generation<state.generation;
@@ -303,7 +358,7 @@ namespace DragLab.Domain.Mechanics
             {
                 // Synchronous/editor path is unchanged; exact seeded parity is
                 // asserted against the isolated-worker after-race refresh.
-                var products=NewPartSupply.Prepare(p,layout,carry?previous:null);
+                var products=NewPartSupply.Prepare(p,layout,carry?previous:null,typed);
                 var worn=new List<SupplyWear.Need>();
                 long wearCpuTicks=0,wearMaxStepTicks=0;
                 int wearAdvanceCount=0;
@@ -326,18 +381,21 @@ namespace DragLab.Domain.Mechanics
                     Measurement("wear/preparation CPU total ("+worn.Count+" needs, "+wearAdvanceCount+" advances)",wearCpuTicks*1000.0/System.Diagnostics.Stopwatch.Frequency);
                     Measurement("wear/preparation slowest MoveNext",wearMaxStepTicks*1000.0/System.Diagnostics.Stopwatch.Frequency);
                 }
+                var wornNeeds=worn.ToArray();
                 uint supplySelection=Stream(state,0x91e10da5u),supplyQuantity=Stream(state,0x27d4eb2fu);
                 NewPartSupply.Next(ref supplySelection);
-                var deliveryPool=NewPartSupply.PrepareDeliveryPool(products.ToList());
+                var deliveryPool=NewPartSupply.PrepareDeliveryPool(products.ToList(),typed?null:Measurement);
                 for(int n=0;n<newCount;n++){
-                    NewPartSupply.Deliver(deliveryPool,worn.ToArray(),ref supplySelection,ref supplyQuantity);
+                    if(typed)NewPartSupply.DeliverBatch(deliveryPool,wornNeeds,1,ref supplySelection,ref supplyQuantity,null);
+                    else NewPartSupply.Deliver(deliveryPool,wornNeeds,ref supplySelection,ref supplyQuantity);
                     yield return "parts/new supply";
                 }
                 uint guarantee=Stream(state,0xa24baed5u),guaranteeQuantity=Stream(state,0x9fb21c65u);
                 var guaranteed=products.Where(product=>product.definition.reputationRequired==0&&targets.Any(spec=>p.catalog.Fits(spec,product.definition))).ToArray();
                 while(guaranteed.Count(product=>product.stock.units>0)<Math.Min(state.guaranteeAtRefresh,guaranteed.Length)){
                     var missing=guaranteed.Where(product=>product.stock.units==0).ToList();
-                    NewPartSupply.Deliver(missing,Array.Empty<SupplyWear.Need>(),ref guarantee,ref guaranteeQuantity);
+                    if(typed)NewPartSupply.DeliverDetached(missing,Array.Empty<SupplyWear.Need>(),ref guarantee,ref guaranteeQuantity,null);
+                    else NewPartSupply.Deliver(missing,Array.Empty<SupplyWear.Need>(),ref guarantee,ref guaranteeQuantity);
                     yield return "parts/new fitting guarantee";
                 }
             }
@@ -345,12 +403,23 @@ namespace DragLab.Domain.Mechanics
             for(int n=0;n<engines;n++){
                 string model=models[(int)(Next(ref engineRandom)*models.Length)%models.Length];bool used=Next(ref engineRandom)<.6;if(!used&&!newModels.Add(model))used=true;selectedEngines.Add(Tuple.Create(model,used));
             }
-            for(int n=0;n<selectedEngines.Count;n++){state.engines.Add(CreateEngineOffer(p,selectedEngines[n].Item1,selectedEngines[n].Item2,prefix+"engine/"+n,ref engineQuantity));yield return "parts/engine offer";}
+            VehicleDefinition[] typedVehicleDefinitions=typed?Resources.LoadAll<VehicleDefinition>("Data/Vehicles"):null;
+            for(int n=0;n<selectedEngines.Count;n++){
+                var selected=selectedEngines[n];var id=prefix+"engine/"+n;
+                state.engines.Add(typed
+                    ?CreateEngineOffer(p,typedVehicleDefinitions.First(v=>v.spec.id==selected.Item1),selected.Item1,selected.Item2,id,ref engineQuantity)
+                    :CreateEngineOffer(p,selected.Item1,selected.Item2,id,ref engineQuantity));
+                yield return "parts/engine offer";
+            }
             Measured("engine offers",stamp);
         }
         public static EngineOffer CreateEngineOffer(PlayerProfile p,string model,bool used,string id,ref uint random)
         {
             var definition=Resources.LoadAll<VehicleDefinition>("Data/Vehicles").First(v=>v.spec.id==model);
+            return CreateEngineOffer(p,definition,model,used,id,ref random);
+        }
+        static EngineOffer CreateEngineOffer(PlayerProfile p,VehicleDefinition definition,string model,bool used,string id,ref uint random)
+        {
             double quantityRoll=Next(ref random);var offer=new EngineOffer{id=id,model=model,used=used,quantity=used?1:quantityRoll<.75?1:quantityRoll<.95?2:3};
             float health=used?(float)(Math.Floor((.45+Next(ref random)*.5)*1024)/1024):1;
             var tune=definition.CreateStockTune();var recipe=p.catalog.Recipe(model);var resolved=p.catalog.Resolve(model,recipe,tune);

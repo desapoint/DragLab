@@ -12,6 +12,14 @@ namespace DragLab.Domain.Mechanics
         public string carId;
         public List<PartCartLine> lines=new List<PartCartLine>();
         public List<ReservedPartSupply> supply=new List<ReservedPartSupply>();
+
+        internal CartReservationState Copy() => new CartReservationState
+        {
+            carId = carId, version = version, createdRun = createdRun, expiresRun = expiresRun,
+            generation = generation, lines = lines.Select(line => line.Copy()).ToList(),
+            supply = supply.Select(row => new ReservedPartSupply
+                { definitionId = row.definitionId, generation = row.generation, units = row.units }).ToList()
+        };
     }
     internal sealed class CartReservationCapturePreparation
     {

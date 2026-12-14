@@ -321,7 +321,8 @@ namespace DragLab.Domain.Mechanics
         // Inputs and specs must already be detached managed copies. ProductKey
         // text is only an equality token in the legacy path; typed values replace
         // it here without changing representative choice or market ordering.
-        internal static Group[] BuildTypedGroups(PartDefinition[] detachedDefinitions, VehicleSpec[] detachedSpecs)
+        internal static Group[] BuildTypedGroups(PartDefinition[] detachedDefinitions, VehicleSpec[] detachedSpecs,
+            PartCategory[] engineSlots = null)
         {
             if (detachedDefinitions == null) throw new ArgumentNullException(nameof(detachedDefinitions));
             if (detachedSpecs == null) throw new ArgumentNullException(nameof(detachedSpecs));
@@ -330,11 +331,13 @@ namespace DragLab.Domain.Mechanics
                 if (string.IsNullOrEmpty(definition?.id) || !ids.Add(definition.id))
                     throw new InvalidOperationException("Typed market grouping requires distinct authored definition IDs.");
             var partition = detachedDefinitions.GroupBy(PartProductValue.Capture, TypedProductComparer.Instance);
-            return FitOrderedGroups(partition, detachedSpecs).ToArray();
+            return FitOrderedGroups(partition, detachedSpecs, engineSlots).ToArray();
         }
 
-        static IEnumerable<Group> FitOrderedGroups(IEnumerable<IEnumerable<PartDefinition>> partition, VehicleSpec[] specs)
+        static IEnumerable<Group> FitOrderedGroups(IEnumerable<IEnumerable<PartDefinition>> partition, VehicleSpec[] specs,
+            PartCategory[] engineSlots = null)
         {
+            var slots = engineSlots ?? MechanicalCatalog.EngineSlots;
             // LINQ Min uses Comparer<string>.Default; the resulting group minima
             // are ordered ordinally, matching the legacy GroupBy/OrderBy path.
             foreach (var group in partition.OrderBy(group => group.Min(definition => definition.id), StringComparer.Ordinal))
@@ -345,7 +348,7 @@ namespace DragLab.Domain.Mechanics
                 int maximum = 1;
                 foreach (var spec in specs)
                 {
-                    if (!MechanicalCatalog.FitsDetached(spec, representative)) continue;
+                    if (!MechanicalCatalog.FitsDetached(spec, representative, slots)) continue;
                     fitting = true;
                     maximum = Math.Max(maximum, PartsMarket.Count(spec, representative));
                 }

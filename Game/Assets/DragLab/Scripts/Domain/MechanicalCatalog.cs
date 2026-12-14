@@ -92,6 +92,25 @@ namespace DragLab.Domain.Mechanics
             copy.RebuildIndexes();
             return copy;
         }
+        internal IEnumerable<object> CapturePurchaseCatalog(Action<MechanicalCatalog> complete)
+        {
+            var copy=new MechanicalCatalog();
+            int revision=AuthoringRevision;
+            foreach(var pair in specs)copy.specs.Add(pair.Key,pair.Value.Copy());
+            long started=System.Diagnostics.Stopwatch.GetTimestamp();
+            long budget=System.Diagnostics.Stopwatch.Frequency/500;
+            for(int i=0;i<parts.Count;i++)
+            {
+                copy.parts.Add(parts[i].Copy());
+                if(System.Diagnostics.Stopwatch.GetTimestamp()-started<budget)continue;
+                yield return "parts/catalogue capture";
+                if(revision!=AuthoringRevision)
+                    throw new InvalidOperationException("The catalogue changed during purchase preparation.");
+                started=System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+            copy.RebuildIndexes();
+            complete(copy);
+        }
         bool authoring;
         // Every supported authored-definition edit (including resource overrides)
         // rebuilds indexes, advancing this revision. Wear and inventory never do.
@@ -225,13 +244,16 @@ namespace DragLab.Domain.Mechanics
         }
         public static float Bore(VehicleSpec spec) { return spec.engineBoreMm > 0 ? spec.engineBoreMm : spec.id == "starter-hatch" ? 78 : spec.id == "sport-coupe" ? 86 : spec.id == "utility-pickup" ? 96 : 99; }
         public static string Interface(VehicleSpec spec, PartCategory category)
+            => Interface(spec, category, EngineSlot(category));
+
+        static string Interface(VehicleSpec spec, PartCategory category, bool engineSlot)
         {
             // The two injected four-cylinder engines share a fuel/control connector, not their piston geometry.
             if (category == PartCategory.Controls) return "controls-v1";
             if (category == PartCategory.FuelSystem && spec.combustion.fuelKind==FuelKind.Diesel) return CombustionHardware.Family(spec)+"/diesel-commonrail";
             if (category == PartCategory.FuelSystem && (spec.fuelSystemConverted ? spec.originalFueling : spec.engineBehavior.fueling) == FuelSystem.Injection) return spec.sound.cylinders == 4 ? "efi-gasoline-v1" : "efi-gasoline-" + spec.sound.cylinders + "-v1";
             if (category == PartCategory.Ignition && spec.sound.cylinders == 4) return "coil-four-v1";
-            return (EngineSlot(category)?CombustionHardware.Family(spec):CombustionHardware.Chassis(spec)) + "/" + category;
+            return (engineSlot?CombustionHardware.Family(spec):CombustionHardware.Chassis(spec)) + "/" + category;
         }
         public string Id(string model, PartCategory category, int stage = 0) { return model + "/" + category + "/" + stage; }
         void Author(VehicleSpec spec)
@@ -333,10 +355,16 @@ namespace DragLab.Domain.Mechanics
         internal bool FitsAuthoredModel(string model, PartDefinition part) => FitsDetached(specs[model], part);
         // Shared pure predicate: also safe to evaluate on detached authored snapshots.
         internal static bool FitsDetached(VehicleSpec spec, PartDefinition part)
+            => FitsDetached(spec, part, EngineSlots);
+
+        internal static bool FitsDetached(VehicleSpec spec, PartDefinition part, PartCategory[] engineSlots)
         {
             if(part?.awdHardware!=null&&part.awdHardware.version==1&&spec.drive!=DriveType.AWD)return false;
-            if(part==null || !SupportsSlot(spec,part.category) || part.fitment!=Interface(spec,part.category) || part.boreMm!=0 && Math.Abs(part.boreMm-Bore(spec))>=.01)return false;
-            if(EngineSlot(part.category)&&part.category!=PartCategory.Controls&&part.fuelKind!=spec.combustion.fuelKind)return false;
+            if(part==null || !SupportsSlot(spec,part.category))return false;
+            var category=part.category;
+            bool engineSlot=Array.IndexOf(engineSlots,category)>=0||ServiceHardware.IsCategory(category);
+            if(part.fitment!=Interface(spec,category,engineSlot) || part.boreMm!=0 && Math.Abs(part.boreMm-Bore(spec))>=.01)return false;
+            if(engineSlot&&category!=PartCategory.Controls&&part.fuelKind!=spec.combustion.fuelKind)return false;
             if(part.category!=PartCategory.Controls)return true;
             if(CombustionHardware.Diesel(spec))return part.supportsDiesel&&part.controllerCylinderCapacity>=spec.sound.cylinders;
             if(part.supportsDiesel)return false;

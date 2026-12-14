@@ -29,9 +29,15 @@ namespace DragLab.Domain.Mechanics
             if(entries.TryGetValue(key,out var cached)){Hits++;return cached;}
             // No catalogue construction, resource lookup or UnityEngine.Object is permitted in this job.
             if(!build.spec.hasInstalledParts)throw new InvalidOperationException("Inspection needs captured fitted hardware.");
-            var spec=build.spec.Copy();var tune=build.tune.Copy();var parts=offer.parts.Select(p=>p.Copy()).ToArray();var fluids=offer.fluids.Copy();double fuel=offer.fuel.litres;
-            var task=Task.Run(()=>{var car=new CarSimulation(spec,tune,new DriverSettings{wearMode=WearMode.None,throttleAssist=false},parts);car.SetFluids(fluids);car.SetMassInputs(tune.driverMassKg,tune.payloadMassKg,tune.payloadPositionM,tune.payloadHeightM,fuel);return Run(car);});Misses++;
+            var task=StartCaptured(offer,build);Misses++;
             if(entries.Count>=64)entries.Remove(order.Dequeue());entries.Add(key,task);order.Enqueue(key);return task;
+        }
+        internal static Task<Result> StartCaptured(VehicleOffer offer,BuildResolution build)
+        {
+            if(!build.spec.hasInstalledParts)throw new InvalidOperationException("Inspection needs captured fitted hardware.");
+            var spec=build.spec.Copy();var tune=build.tune.Copy();var parts=offer.parts.Select(p=>p.Copy()).ToArray();
+            var fluids=offer.fluids.Copy();double fuel=offer.fuel.litres;
+            return Task.Run(()=>{var car=new CarSimulation(spec,tune,new DriverSettings{wearMode=WearMode.None,throttleAssist=false},parts);car.SetFluids(fluids);car.SetMassInputs(tune.driverMassKg,tune.payloadMassKg,tune.payloadPositionM,tune.payloadHeightM,fuel);return Run(car);});
         }
         public static Result Run(CarSimulation car)
         {
