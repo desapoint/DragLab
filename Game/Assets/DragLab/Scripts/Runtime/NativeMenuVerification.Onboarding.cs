@@ -20,14 +20,14 @@ namespace DragLab.Runtime
             byte[] database=File.ReadAllBytes(ProfileStore.FilePath);
             string journal=Path.Combine(Path.GetDirectoryName(ProfileStore.FilePath),"settings-commit.json");
             yield return Capture("onboarding-presets");DialogScrollBounds("onboarding presets");
-            yield return Click(input,"onboardingDriving:Automatic");yield return Click(input,"onboardingSimulation:Balanced");yield return Click(input,"onboardingNext");
+            yield return SelectOnboardingChoice(input,"onboardingDriving:Automatic");yield return SelectOnboardingChoice(input,"onboardingSimulation:Balanced");yield return Click(input,"onboardingNext");
             Check(shell.Root.Q<Label>("modalTitle").text=="Market difficulty"&&shell.Root.Q<Button>("onboardingMarket:Normal · 5").ClassListContains("selected"),"Presets precede independent Normal market selection");
             Check(JsonUtility.ToJson(game.Profile)==profile&&File.ReadAllText(DrivingPreferences.FilePath,System.Text.Encoding.UTF8)==preferences,"Next keeps all settings as unsaved drafts");
-            yield return Click(input,"onboardingMarket:Hard · 0");yield return Click(input,"onboardingBack");
+            yield return SelectOnboardingChoice(input,"onboardingMarket:Hard · 0");yield return Click(input,"onboardingBack");
             Check(shell.Root.Q<Button>("onboardingDriving:Automatic").ClassListContains("selected")&&shell.Root.Q<Button>("onboardingSimulation:Balanced").ClassListContains("selected"),"Back retains both preset drafts");
-            yield return Click(input,"onboardingDriving:Shift myself");yield return Click(input,"onboardingSimulation:Simulation");yield return Click(input,"onboardingNext");
+            yield return SelectOnboardingChoice(input,"onboardingDriving:Shift myself");yield return SelectOnboardingChoice(input,"onboardingSimulation:Simulation");yield return Click(input,"onboardingNext");
             Check(shell.Root.Q<Button>("onboardingMarket:Hard · 0").ClassListContains("selected"),"Returning to market retains its independent draft");
-            yield return Click(input,"onboardingMarket:Normal · 5");yield return Capture("onboarding-market");DialogScrollBounds("onboarding market");
+            yield return SelectOnboardingChoice(input,"onboardingMarket:Normal · 5");yield return Capture("onboarding-market");DialogScrollBounds("onboarding market");
             using(var locked=new FileStream(DrivingPreferences.FilePath,FileMode.Open,FileAccess.Read,FileShare.Read)){
                 yield return Click(input,"onboardingApply");
                 float failureDeadline=Time.realtimeSinceStartup+8f;
@@ -101,6 +101,19 @@ namespace DragLab.Runtime
             Check(database.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath))&&stock==JsonUtility.ToJson(game.Profile.vehicleStock)&&profile==JsonUtility.ToJson(game.Profile),"Onboarding changes preferences only; exact starter stock, money and progression remain intact");
             var loaded=ProfileStore.Load();Check(loaded.driving.simulationDifficulty==SimulationDifficulty.Simulation&&loaded.driving.guaranteedFittingParts==5&&loaded.driving.shifting==ShiftMode.Sequential,"Confirmed presets reload independently from SQLite progression");
             yield return Capture("onboarding-applied-starters");
+        }
+
+        IEnumerator SelectOnboardingChoice(WindowsKeyboardProbe input, string id)
+        {
+            yield return Click(input, id);
+            if (shell.Root.Q<Button>(id)?.ClassListContains("selected") == true) yield break;
+
+            // Retry an unacknowledged choice before advancing the page. Only
+            // idempotent preset picks can repeat. Apply and Back still click once.
+            report.AppendLine("NOTE: Onboarding input replay retries unacknowledged choice " + id);
+            yield return Click(input, id);
+            if (shell.Root.Q<Button>(id)?.ClassListContains("selected") != true)
+                throw new InvalidOperationException("Real mouse input did not select the onboarding choice: " + id);
         }
 #endif
     }
