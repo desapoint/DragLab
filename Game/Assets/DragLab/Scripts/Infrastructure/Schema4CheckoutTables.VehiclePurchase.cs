@@ -42,6 +42,10 @@ namespace DragLab.Infrastructure
 
         static readonly Dictionary<string, Table> VehiclePurchaseByName =
             VehiclePurchaseTables.ToDictionary(table => table.Name, StringComparer.Ordinal);
+        static readonly Lazy<Table[]> Schema8Tables =
+            new Lazy<Table[]>(() => Schema7Tables.Concat(VehiclePurchaseTables).ToArray());
+        static readonly Lazy<Dictionary<string, Table>> Schema8ByName =
+            new Lazy<Dictionary<string, Table>>(() => Schema8Tables.Value.ToDictionary(table => table.Name, StringComparer.Ordinal));
 
         internal static TypedStateRecord[] ReadVehiclePurchaseRows(SqliteNative db)
             => ReadTables(db, VehiclePurchaseTables);
@@ -54,5 +58,15 @@ namespace DragLab.Infrastructure
 
         internal static void InsertVehiclePurchaseRows(SqliteNative db, IReadOnlyList<TypedStateRecord> rows)
             => InsertTables(db, rows, VehiclePurchaseTables, VehiclePurchaseByName);
+
+        // The caller reads and authenticates prior from this transaction before supplying desired.
+        internal static void ReconcileSchema8(SqliteNative db, IReadOnlyList<TypedStateRecord> prior,
+            IReadOnlyList<TypedStateRecord> desired)
+        {
+            if (db == null) throw new ArgumentNullException(nameof(db));
+            if (!db.IsInTransaction || db.Scalar("PRAGMA user_version") != "8")
+                throw new InvalidOperationException("Schema 8 reconciliation requires a caller-owned schema 8 transaction.");
+            Reconcile(db, prior, desired, Schema8Tables.Value, Schema8ByName.Value);
+        }
     }
 }

@@ -125,6 +125,7 @@ GENERATED_DIRS = (
     "reports/save-refactor/S10C/schema8-codec-package-20261214-170904-371",
     "reports/save-refactor/S10C/schema8-migration-20261214-181244-018",
     "reports/save-refactor/S10C/schema8-migration-package-20261214-181244-018",
+    "reports/save-refactor/S10C/schema8-reconcile-package-20261214-182015-228",
     "reports/v8-backfire-matrix-20261020/copied-run",
     "reports/bison-backfire-versions-20261020/copied-run",
     "reports/intake-levels-20261020/minus15db/copied-run",

@@ -347,9 +347,173 @@ namespace DragLab.Runtime
                 CheckSqlRejectsOwnerSubstitution(db, owner, check);
                 CheckNativeTuneReadBound(db, check);
             }
+            CheckSchema8Reconcile(Path.Combine(Path.GetDirectoryName(path), "schema8-reconcile.sqlite3"), rows, owner, check);
             CheckSqlRejectsMissingOwner(Path.Combine(Path.GetDirectoryName(path), "schema8-fk.sqlite3"), rows, check);
             CheckSqlRejectsOversizedBlob(Path.Combine(Path.GetDirectoryName(path), "schema8-blob.sqlite3"), rows, owner, catalog, check);
         }
+
+        static void CheckSchema8Reconcile(string path, TypedStateRecord[] rows, PlayerProfile owner,
+            Action<bool, string> check)
+        {
+            var priorProfileRows = Schema4CheckoutProfile.Capture(owner);
+            SqliteStateStore.CreateSchema8CodecStage(path);
+            using (var db = new SqliteNative(path, create: false))
+            {
+                db.Exec("BEGIN IMMEDIATE");
+                try
+                {
+                    InsertOwners(db, owner);
+                    Schema4CheckoutTables.Insert(db, priorProfileRows);
+                    Schema4CheckoutTables.InsertVehiclePurchaseRows(db, rows);
+                    db.Exec("COMMIT");
+                }
+                finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+
+                TypedStateRecord[] prior;
+                db.Exec("BEGIN");
+                try { prior = Schema4CheckoutTables.ReadSchema8RetainedRows(db).Concat(Schema4CheckoutTables.ReadVehiclePurchaseRows(db)).ToArray(); }
+                finally { db.Exec("ROLLBACK"); }
+
+                var used = owner.vehicleStock.listings.First(offer => offer.used);
+                int vehicleKind = TypedVehicleMarketRecords.VehicleOfferKind;
+                string deletedId = used.listingId;
+                var usedRows = rows.Where(row => IsOfferRow(row, vehicleKind, deletedId)).ToArray();
+                check(usedRows.Any(row => row.TableName == "seller_part_hardware")
+                    && usedRows.Any(row => row.TableName == "seller_part_conditions")
+                    && usedRows.Any(row => row.TableName == "seller_part_members"),
+                    "Reconciliation fixture deletes a used offer with hardware, condition, and member descendants");
+
+                var originalListings = owner.vehicleStock.listings.ToArray();
+                var originalPreparedOffers = owner.inventory.market.engines.ToArray();
+                EngineOffer appendedOffer;
+                TypedStateRecord[] desiredVehicleRows;
+                try
+                {
+                    owner.vehicleStock.listings.RemoveAll(offer => offer.listingId == deletedId);
+                    uint appendSeed = 0x810C2026;
+                    appendedOffer = PartsMarket.CreateEngineOffer(owner, owner.SelectedCar.vehicleId,
+                        false, "schema8-reconcile-appended-engine", ref appendSeed);
+                    owner.inventory.market.engines.Add(appendedOffer);
+                    desiredVehicleRows = TypedVehiclePurchaseProjection.Capture(owner)
+                        .Where(row => !IsOfferRow(row, vehicleKind, deletedId)).ToArray();
+                }
+                finally
+                {
+                    owner.vehicleStock.listings.Clear(); owner.vehicleStock.listings.AddRange(originalListings);
+                    owner.inventory.market.engines.Clear(); owner.inventory.market.engines.AddRange(originalPreparedOffers);
+                }
+                var retainedBefore = prior.Where(row => row.TableName == "part_hardware" || row.TableName == "part_conditions" ||
+                    row.TableName == "part_members").ToArray();
+                var normalized = Schema4CheckoutOrder.PreserveSchema8(prior,
+                    priorProfileRows.Concat(desiredVehicleRows.Reverse()).ToArray());
+
+                var baselineVehicleKeys = prior.Where(row => row.TableName == "market_offer_keys").ToArray();
+                var vehicleGapKeys = baselineVehicleKeys.Where(row => row.ReadInt64("offer_kind") == vehicleKind &&
+                    row.ReadText("offer_id") != deletedId).ToDictionary(row => row.ReadText("offer_id"), row => row.ReadInt64("offer_order"), StringComparer.Ordinal);
+                var preparedKeys = baselineVehicleKeys.Where(row => row.ReadInt64("offer_kind") == TypedVehicleMarketRecords.PreparedEngineOfferKind)
+                    .ToDictionary(row => row.ReadText("offer_id"), row => row.ReadInt64("offer_order"), StringComparer.Ordinal);
+                long expectedAppendedOrder = preparedKeys.Values.DefaultIfEmpty(-1).Max() + 1;
+                var normalizedAppended = normalized.Single(row => row.TableName == "market_offer_keys"
+                    && row.ReadInt64("offer_kind") == TypedVehicleMarketRecords.PreparedEngineOfferKind
+                    && row.ReadText("offer_id") == appendedOffer.id);
+                check(baselineVehicleKeys.Any(row => row.ReadInt64("offer_kind") == vehicleKind && row.ReadInt64("offer_order") == 0)
+                    && baselineVehicleKeys.Any(row => row.ReadInt64("offer_kind") == TypedVehicleMarketRecords.PreparedEngineOfferKind
+                        && row.ReadInt64("offer_order") == 0)
+                    && normalizedAppended.ReadInt64("offer_order") == expectedAppendedOrder,
+                    "Vehicle and prepared-engine offer kinds keep independent overlapping ordinals and append at the prepared tail");
+
+                // First run the exact reconciliation and inspect its cascades, then roll it back.
+                db.Exec("BEGIN IMMEDIATE");
+                try
+                {
+                    Schema4CheckoutTables.ReconcileSchema8(db, prior, normalized);
+                    var staged = Schema4CheckoutTables.ReadVehiclePurchaseRows(db);
+                    check(!staged.Any(row => IsOfferRow(row, vehicleKind, deletedId)),
+                        "Reconcile deletes the sold vehicle offer and its nonempty cascade closure");
+                    var stagedKeys = staged.Where(row => row.TableName == "market_offer_keys").ToArray();
+                    check(vehicleGapKeys.All(pair => stagedKeys.Single(row => row.ReadInt64("offer_kind") == vehicleKind
+                        && row.ReadText("offer_id") == pair.Key).ReadInt64("offer_order") == pair.Value),
+                        "Retained vehicle offers keep their original sparse ordinals after a deleted slot");
+                    check(preparedKeys.All(pair => stagedKeys.Single(row => row.ReadInt64("offer_kind") == TypedVehicleMarketRecords.PreparedEngineOfferKind
+                        && row.ReadText("offer_id") == pair.Key).ReadInt64("offer_order") == pair.Value)
+                        && stagedKeys.Single(row => row.TableName == "market_offer_keys" && row.ReadText("offer_id") == appendedOffer.id)
+                            .ReadInt64("offer_order") == expectedAppendedOrder,
+                        "Existing prepared-engine ordinals survive while the appended engine offer receives its next ordinal");
+                    var stagedRetained = Schema4CheckoutTables.ReadSchema8RetainedRows(db);
+                    check(retainedBefore.Select(row => row.HashHex()).OrderBy(value => value, StringComparer.Ordinal)
+                        .SequenceEqual(stagedRetained.Where(row => row.TableName == "part_hardware" || row.TableName == "part_conditions" ||
+                            row.TableName == "part_members").Select(row => row.HashHex()).OrderBy(value => value, StringComparer.Ordinal)),
+                        "Owned part hardware, condition, and member rows remain byte-exact through seller reconciliation");
+                    check(db.Query("PRAGMA foreign_key_check").Count == 0,
+                        "Reconciled seller and prepared-engine rows satisfy all deferred foreign keys");
+                }
+                finally { db.Exec("ROLLBACK"); }
+                db.Exec("BEGIN");
+                var rolledBack = Schema4CheckoutTables.ReadVehiclePurchaseRows(db);
+                db.Exec("COMMIT");
+                check(SameRecordHashes(rows, rolledBack), "Rollback restores the exact original vehicle and seller rows");
+
+                // A holder swap exercises the unique (kind, ordinal) staging path without deleting children.
+                var firstTwo = baselineVehicleKeys.Where(row => row.ReadInt64("offer_kind") == vehicleKind)
+                    .OrderBy(row => row.ReadInt64("offer_order")).Take(2).ToArray();
+                if (firstTwo.Length < 2) throw new InvalidDataException("Reconciliation fixture needs two vehicle offer keys.");
+                var swapped = prior.Select(row => row).ToArray();
+                int firstIndex = Array.FindIndex(swapped, row => row.TableName == "market_offer_keys" && row.RecordKey == firstTwo[0].RecordKey);
+                int secondIndex = Array.FindIndex(swapped, row => row.TableName == "market_offer_keys" && row.RecordKey == firstTwo[1].RecordKey);
+                swapped[firstIndex] = ReplaceField(swapped[firstIndex], TypedStateField.Int64("offer_order", firstTwo[1].ReadInt64("offer_order")));
+                swapped[secondIndex] = ReplaceField(swapped[secondIndex], TypedStateField.Int64("offer_order", firstTwo[0].ReadInt64("offer_order")));
+                var childrenBeforeSwap = rows.Where(row => row.TableName.StartsWith("seller_", StringComparison.Ordinal)
+                    || row.TableName == "vehicle_offer_history_notes").Select(row => row.HashHex()).OrderBy(value => value, StringComparer.Ordinal).ToArray();
+                db.Exec("BEGIN IMMEDIATE");
+                try
+                {
+                    Schema4CheckoutTables.ReconcileSchema8(db, prior, swapped);
+                    var swappedRows = Schema4CheckoutTables.ReadVehiclePurchaseRows(db);
+                    var swappedKeys = swappedRows.Where(row => row.TableName == "market_offer_keys").ToArray();
+                    check(swappedKeys.Single(row => row.RecordKey == firstTwo[0].RecordKey).ReadInt64("offer_order")
+                            == firstTwo[1].ReadInt64("offer_order")
+                        && swappedKeys.Single(row => row.RecordKey == firstTwo[1].RecordKey).ReadInt64("offer_order")
+                            == firstTwo[0].ReadInt64("offer_order"),
+                        "Reconcile applies the incoming per-kind ordinal swap exactly");
+                    var childHashes = swappedRows.Where(row => row.TableName.StartsWith("seller_", StringComparison.Ordinal)
+                        || row.TableName == "vehicle_offer_history_notes").Select(row => row.HashHex()).OrderBy(value => value, StringComparer.Ordinal).ToArray();
+                    check(childrenBeforeSwap.SequenceEqual(childHashes),
+                        "Unique-order holder swap updates offer keys without disturbing seller parts, condition, member, or history rows");
+                }
+                finally { db.Exec("ROLLBACK"); }
+                db.Exec("BEGIN");
+                var afterSwapRollback = Schema4CheckoutTables.ReadVehiclePurchaseRows(db);
+                db.Exec("COMMIT");
+                check(SameRecordHashes(rows, afterSwapRollback),
+                    "Holder-swap transaction rollback restores all original typed seller hashes");
+
+                // Commit the sale closure once and verify deterministic readback.
+                db.Exec("BEGIN IMMEDIATE");
+                try { Schema4CheckoutTables.ReconcileSchema8(db, prior, normalized); db.Exec("COMMIT"); }
+                finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+                db.Exec("BEGIN");
+                var committed = Schema4CheckoutTables.ReadVehiclePurchaseRows(db);
+                db.Exec("COMMIT");
+                check(!committed.Any(row => IsOfferRow(row, vehicleKind, deletedId))
+                    && committed.Any(row => row.TableName == "prepared_engine_offers" && row.ReadText("offer_id") == appendedOffer.id)
+                    && db.Query("PRAGMA foreign_key_check").Count == 0,
+                    "Committed reconciliation persists the seller deletion and prepared offer with valid relations");
+            }
+        }
+
+        static bool IsOfferRow(TypedStateRecord row, int kind, string offerId)
+        {
+            var fields = row.Fields();
+            var offerKind = fields.FirstOrDefault(field => field.Name == "offer_kind");
+            var offerKey = fields.FirstOrDefault(field => field.Name == "offer_id");
+            return offerKind != null && offerKey != null
+                && offerKind.Kind == TypedStateValueKind.Int64 && offerKind.Int64Value == kind
+                && offerKey.Kind == TypedStateValueKind.Text && offerKey.TextValue == offerId;
+        }
+
+        static bool SameRecordHashes(IReadOnlyList<TypedStateRecord> left, IReadOnlyList<TypedStateRecord> right)
+            => left.Select(row => row.HashHex()).OrderBy(value => value, StringComparer.Ordinal)
+                .SequenceEqual(right.Select(row => row.HashHex()).OrderBy(value => value, StringComparer.Ordinal));
 
         static void CheckSqlRejectsOwnerSubstitution(SqliteNative db, PlayerProfile owner, Action<bool, string> check)
         {

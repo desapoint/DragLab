@@ -1,6 +1,8 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
-**S10c schema-8 migration verified on disposable copies.** The Editor passed 45 migration assertions, including conversion of populated garage and seller records, rollback at four transaction boundaries, and rejection of corrupted or unsupported candidates. Selected slots still use schema 7. The next gate is the selected-slot storage handoff and the existing writer bridge. [Schema-8 migration evidence](save-refactor/EXECUTION.md#s10c-disposable-schema-8-migration).
+**S10c schema-8 relational updates verified in an isolated SQLite stage.** The Editor verified dependent-row deletion, unique-position swaps, retained sparse positions and exact rollback. Selected slots still use schema 7. The next gate connects the complete save capture and writer to the typed rows and verifies selected-slot handoff. [Reconciliation evidence](save-refactor/EXECUTION.md#s10c-schema-8-relational-reconciliation).
+
+**S10c schema-8 migration verified on disposable copies.** The Editor passed 45 migration assertions, including conversion of populated garage and seller records, rollback at four transaction boundaries, and rejection of corrupted or unsupported candidates. [Schema-8 migration evidence](save-refactor/EXECUTION.md#s10c-disposable-schema-8-migration).
 
 **S10c schema-8 row codecs verified in an isolated SQLite stage.** The Editor passed 7,329 assertions over the garage, vehicle and engine offer records, including a populated authenticated schema-7 predecessor. The two purchase regressions and matching Windows build passed. [Schema-8 codec evidence](save-refactor/EXECUTION.md#s10c-schema-8-row-codecs).
 

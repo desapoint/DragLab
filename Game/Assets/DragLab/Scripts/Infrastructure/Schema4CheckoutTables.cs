@@ -152,21 +152,25 @@ namespace DragLab.Infrastructure
 
         /// <summary>Reconcile these profile tables in-place. The caller owns the transaction.</summary>
         internal static void Reconcile(SqliteNative db, IReadOnlyList<TypedStateRecord> prior, IReadOnlyList<TypedStateRecord> desired)
+            => Reconcile(db, prior, desired, null, ByName);
+
+        static void Reconcile(SqliteNative db, IReadOnlyList<TypedStateRecord> prior, IReadOnlyList<TypedStateRecord> desired,
+            Table[] tables, IReadOnlyDictionary<string, Table> byName)
         {
             if (db == null) throw new ArgumentNullException(nameof(db));
             if (prior == null) throw new ArgumentNullException(nameof(prior));
             if (desired == null) throw new ArgumentNullException(nameof(desired));
             if (!db.IsInTransaction) throw new InvalidOperationException("Schema 4 checkout reconciliation requires a caller-owned transaction.");
 
-            var oldRows = IndexRows(prior, "prior");
-            var newRows = IndexRows(desired, "desired");
-            var applicableTables = TablesFor(db);
+            var oldRows = IndexRows(prior, "prior", byName);
+            var newRows = IndexRows(desired, "desired", byName);
+            var applicableTables = tables ?? TablesFor(db);
             var uniqueIndexes = ReadUniqueIndexes(db, applicableTables);
             // Free unique tuples before moving rows or inserting their new claimants.
             var deleteSet = FindUniqueHoldersToStage(oldRows, newRows, uniqueIndexes);
             foreach (var key in oldRows.Keys)
                 if (!newRows.ContainsKey(key)) deleteSet.Add(key);
-            if (deleteSet.Count != 0) ExpandCascadeClosure(oldRows, deleteSet, ReadCascadeForeignKeys(db, applicableTables));
+            if (deleteSet.Count != 0) ExpandCascadeClosure(oldRows, deleteSet, ReadCascadeForeignKeys(db, applicableTables, byName));
 
             // Delete the explicit affected closure child-first. Foreign keys stay ON;
             // deferred constraints permit owner/parent swaps within this transaction.
@@ -201,12 +205,13 @@ namespace DragLab.Infrastructure
             }
         }
 
-        static Dictionary<(string Table, string Key), TypedStateRecord> IndexRows(IReadOnlyList<TypedStateRecord> rows, string label)
+        static Dictionary<(string Table, string Key), TypedStateRecord> IndexRows(IReadOnlyList<TypedStateRecord> rows, string label,
+            IReadOnlyDictionary<string, Table> byName)
         {
             var result = new Dictionary<(string Table, string Key), TypedStateRecord>();
             foreach (var row in rows)
             {
-                if (row == null || !ByName.TryGetValue(row.TableName, out var table)) throw new InvalidDataException("Invalid " + label + " schema 4 row.");
+                if (row == null || !byName.TryGetValue(row.TableName, out var table)) throw new InvalidDataException("Invalid " + label + " checkout authority row.");
                 Validate(table, row);
                 var key = (row.TableName, row.RecordKey);
                 if (result.ContainsKey(key)) throw new InvalidDataException("Duplicate " + label + " schema 4 row key: " + row.TableName + ".");
@@ -298,8 +303,10 @@ namespace DragLab.Infrastructure
             return signature.ToString();
         }
 
-        static List<ForeignKey> ReadCascadeForeignKeys(SqliteNative db, IEnumerable<Table> selected)
+        static List<ForeignKey> ReadCascadeForeignKeys(SqliteNative db, IEnumerable<Table> selected,
+            IReadOnlyDictionary<string, Table> byName = null)
         {
+            byName ??= ByName;
             var result = new List<ForeignKey>();
             foreach (var child in selected)
             {
@@ -308,9 +315,9 @@ namespace DragLab.Infrastructure
                 {
                     var ordered = group.OrderBy(r => int.Parse(r[1], CultureInfo.InvariantCulture)).ToArray();
                     string parentTable = ordered[0][2];
-                    if (!ByName.ContainsKey(parentTable)) continue;
+                    if (!byName.TryGetValue(parentTable, out var parent)) continue;
                     var parentColumns = ordered.Select((row, i) => string.IsNullOrEmpty(row[4])
-                        ? ByName[parentTable].Columns[ByName[parentTable].Key[i]] : row[4]).ToArray();
+                        ? parent.Columns[parent.Key[i]] : row[4]).ToArray();
                     result.Add(new ForeignKey(child.Name, parentTable, ordered.Select(row => row[3]).ToArray(), parentColumns));
                 }
             }
