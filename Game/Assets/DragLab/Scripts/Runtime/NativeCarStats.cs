@@ -36,13 +36,19 @@ namespace DragLab.Runtime
                 panel=new NativeStatsPanel(comparedTo??inspection,units,NativeStatCatalog.Groups(comparedTo??inspection,comparedTo==null?null:inspection),collapsed,Info,decorate,comparedTo==null?null:inspection,comparisonDifferencesOnly) {name=panelName};
                 content.Insert(panelIndex,panel);
                 bool estimateStarted=false;
+                void PublishDrivingRows()
+                {
+                    panel.SetDrivingInspection(panel.Current.Driving,units,Info,panel.Proposed?.Driving);
+                    var performance=panel.Q("statsBody:Performance");
+                    if(performance!=null)ExcludeTabTraversal(performance);
+                }
                 void StartEstimate()
                 {
                     if(estimateStarted)return;estimateStarted=true;
                     var task=comparedTo==null?viewedDriving():selectedDriving();var next=comparedTo==null?null:viewedDriving();
                     bool completed=false,nextCompleted=next==null;
                     panel.Current.DrivingPending=true;if(panel.Proposed!=null)panel.Proposed.DrivingPending=true;
-                    panel.SetDrivingInspection(panel.Current.Driving,units,Info,panel.Proposed?.Driving);
+                    PublishDrivingRows();
                     IVisualElementScheduledItem polling=null;
                     void Complete() {
                         bool changed=false;
@@ -51,7 +57,7 @@ namespace DragLab.Runtime
                             try{snapshot.DrivingInspection=pending.GetAwaiter().GetResult();}catch(Exception error){snapshot.DrivingError=error.Message;}
                         }
                         Resolve(task,panel.Current,ref completed);if(next!=null)Resolve(next,panel.Proposed,ref nextCompleted);
-                        if(changed)panel.SetDrivingInspection(panel.Current.Driving,units,Info,panel.Proposed?.Driving);
+                        if(changed)PublishDrivingRows();
                         if(completed&&nextCompleted)polling?.Pause();
                     }
                     Complete();if(!completed||!nextCompleted)polling=panel.schedule.Execute(Complete).Every(100);

@@ -903,7 +903,7 @@ namespace DragLab.Runtime
                 Bounds bounds = layers[0].bounds; foreach (var layer in layers) bounds.Encapsulate(layer.bounds);
                 foreach (var layer in layers) {
                     var center=layer.transform.TransformPoint(layer.sprite.bounds.center);var size=Vector3.Scale(layer.sprite.bounds.size,layer.transform.lossyScale);
-                    var image = new Image { sprite = layer.sprite, tintColor = layer.color, scaleMode = ScaleMode.StretchToFill, pickingMode = PickingMode.Ignore };
+                    var image = new Image { sprite = layer.sprite, tintColor = layer.color, scaleMode = ScaleMode.StretchToFill, pickingMode = PickingMode.Ignore, tabIndex = -1 };
                     image.style.position = Position.Absolute;
                     image.style.left = Length.Percent((center.x-size.x*.5f-bounds.min.x)/bounds.size.x*100);
                     image.style.top = Length.Percent((bounds.max.y-center.y-size.y*.5f)/bounds.size.y*100);

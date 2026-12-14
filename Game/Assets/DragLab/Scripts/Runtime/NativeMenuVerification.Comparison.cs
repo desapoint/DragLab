@@ -78,7 +78,13 @@ namespace DragLab.Runtime
             yield return Click(input,compare);Check(shell.Root.Q<NativeStatsPanel>(panelId).Proposed==null&&shell.Root.Q<NativeDynoPlot>(plotId).Series[0].Id=="Current","Second Compare click restores the normal dyno and single-car stats");Check(shell.Root.Q<NativeStatsPanel>(panelId).Q("statsDifferencesOnly")==null,"Single-car stats do not expose a comparison-only filter");
             yield return Click(input,compare);Check(shell.Root.Q<NativeStatsPanel>(panelId).DifferencesOnly,"Re-entering comparison retains the UI-session filter choice");Check(shell.InspectionCaptureCount==captures&&shell.DealerProbeCount==probes,"Repeated comparison uses cached snapshots and stock estimates rather than rerunning on gestures");yield return Click(input,compare);
             Check(profile.selectedOwnedVehicleId==selected&&JsonUtility.ToJson(game.Profile)==before&&File.ReadAllBytes(ProfileStore.FilePath).SequenceEqual(disk),"Compare, hover, stats and info leave selection, money, parts, wear, resources and saved bytes unchanged");
-            Check(shell.Root.Query<VisualElement>().ToList().All(e=>e.tabIndex==-1),"Comparison controls preserve no Tab navigation");
+            var tabStops=shell.Root.Query<VisualElement>().ToList().Where(e=>e.tabIndex!=-1).Take(8).ToArray();
+            Check(tabStops.Length==0,"Comparison controls preserve no Tab navigation"+
+                (tabStops.Length==0?"":" / "+string.Join(", ",tabStops.Select(e=>e.GetType().Name+" "+e.name))));
+            var focused=shell.Root.panel.focusController.focusedElement;
+            yield return Key(input,0x09);
+            Check(ReferenceEquals(focused,shell.Root.panel.focusController.focusedElement),
+                "Tab leaves focus unchanged after comparison rows and car preview layers finish loading");
         }
         IEnumerator DifferenceFilterChecks(WindowsKeyboardProbe input,NativeStatsPanel panel,bool dealer)
         {
