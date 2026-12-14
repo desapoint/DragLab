@@ -6,7 +6,7 @@ namespace DragLab.Infrastructure
 {
     public static partial class ProfileStore
     {
-        const string CurrentSaveSuffix = ".v4.sqlite3";
+        internal const string CurrentSaveSuffix = ".v4.sqlite3";
         internal const string SelectedStorageLeaseName = ".draglab-storage-v4.lease";
         internal const string IncompatibleResetMarker = ".incompatible-reset";
         static SqliteNative selectedStorageLease;

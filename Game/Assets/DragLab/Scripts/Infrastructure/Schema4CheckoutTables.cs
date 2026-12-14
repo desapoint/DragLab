@@ -105,9 +105,7 @@ namespace DragLab.Infrastructure
             var result = new List<TypedStateRecord>();
             foreach (var table in TablesFor(db))
             {
-                var rows = db.QueryValues(table.SelectSql,
-                    table.Name == TypedActiveTuneRecord.Table || table.Name == TypedSavedSetupRecords.BlueprintTable
-                        ? TypedActiveTuneRecord.MaximumPayloadBytes : 0);
+                var rows = db.QueryValues(table.SelectSql, BlobByteLimit(table.Name));
                 foreach (var values in rows)
                 {
                     if (values.Length != table.Columns.Length) throw new InvalidDataException("Unexpected schema 4 column count in " + table.Name + ".");
@@ -367,6 +365,9 @@ namespace DragLab.Infrastructure
             }
             return TypedStateEncoding.CompositeKey(table.Key.Select(index => fields[index]).ToArray());
         }
+
+        static int BlobByteLimit(string table) => table == TypedActiveTuneRecord.Table || table == TypedSavedSetupRecords.BlueprintTable
+            ? TypedActiveTuneRecord.MaximumPayloadBytes : 0;
 
         static void Validate(Table table, TypedStateRecord row)
         {

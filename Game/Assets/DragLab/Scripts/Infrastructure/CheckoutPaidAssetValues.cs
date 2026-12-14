@@ -21,7 +21,7 @@ namespace DragLab.Infrastructure
             return PrepareDeltas(sale.Changes, InventorySaleCommandAssembly.ExistingIdentity, baseline, keepUnchanged: true);
         }
 
-        static IReadOnlyList<CheckoutRowDelta> PrepareDeltas(OrderedCartApplyResult changes,
+        internal static IReadOnlyList<CheckoutRowDelta> PrepareDeltas(OrderedCartApplyResult changes,
             Func<CartApplyIdentityRef, string> resolve, CheckoutDurableBaseline baseline, bool keepUnchanged = false)
         {
             if (baseline == null) throw new ArgumentNullException(nameof(baseline));

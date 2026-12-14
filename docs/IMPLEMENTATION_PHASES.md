@@ -1,6 +1,8 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
-**S10b detached setup transition verified.** The staged load fits sets and individual corners in order, preserves retained parts and fluids, and calculates purchases against a private supply ledger. Unity passed 2,043 checks across 52 cars. Packaged Windows checkout passed 72 checks. The scoped SQLite writer and live setup confirmation follow. [S10b transition evidence](save-refactor/EXECUTION.md#s10b-detached-setup-transition).
+**S10b saved-setup storage verified.** The SQLite transaction commits hardware, tune, stock, cash and its receipt together. Unity passed 35 storage checks and 2,043 setup regressions across 52 cars. The matching Windows player passed 72 checkout checks. The next checkpoint connects the native setup confirmation and save recovery. [S10b storage evidence](save-refactor/EXECUTION.md#s10b-scoped-setup-storage-transaction).
+
+**S10b detached setup transition verified.** The staged load fits sets and individual corners in order, preserves retained parts and fluids, and calculates purchases against a private supply ledger. Unity passed 2,043 checks across 52 cars. Packaged Windows checkout passed 72 checks. [S10b transition evidence](save-refactor/EXECUTION.md#s10b-detached-setup-transition).
 
 **S10b schema-7 cutover verified on Windows.** Normal saves now use typed setup blueprints, including upgrades from schema 6 and authenticated recovery. Four Editor suites passed 705 checks. The matching Windows player passed 3,384 real-input checks. The next increment is scoped setup loading. [S10b cutover evidence](save-refactor/EXECUTION.md#s10b-ordinary-selected-slot-cutover).
 

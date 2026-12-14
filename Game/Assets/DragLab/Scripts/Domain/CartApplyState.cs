@@ -230,6 +230,11 @@ namespace DragLab.Domain.Mechanics
             get { Check();if(catalogRead==null){if(ownsCatalogRead){catalogSource=SourceProfile.catalog;catalogRead=new ScopedCartCatalogRead(catalogSource);}else catalogRead=borrowedCatalog;market=checkoutAliases==null?ScopedMarketReadSet.OpenBorrowed(SourceProfile,catalogRead):ScopedMarketReadSet.OpenBorrowedForCheckout(SourceProfile,catalogRead,checkoutAliases);if(usingCartReservationOverride.HasValue)market.SetUsingCartReservation(usingCartReservationOverride.Value);supply=new ScopedCartApplySupply(market);allocator=new CandidateIdentityAllocator(this);}return catalogRead; }
         }
         public ICartApplySupply Supply { get { _=Catalog;return supply; } }
+        internal void InspectLiveStockAliases()
+        {
+            _ = Catalog;
+            market.InspectLiveAliases();
+        }
         internal bool TryReadPaymentStockSource(string definitionId, out (int Ordinal, int Units, int DeliveryPercent) source,
             bool inspectLiveAliases=false)
         {

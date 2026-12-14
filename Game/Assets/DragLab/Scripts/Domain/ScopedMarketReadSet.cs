@@ -146,6 +146,12 @@ namespace DragLab.Domain.Mechanics
             return ResolveStock(request).Snapshot;
         }
 
+        internal void InspectLiveAliases()
+        {
+            Check();
+            forceCheckoutAliases = true;
+        }
+
         // The Cart source fence needs the first shelf position and source
         // values. It does not consume stock or track all aliased positions.
         internal bool TryReadStockSource(PartDefinition request, out (int Ordinal, int Units, int DeliveryPercent) source,
@@ -153,10 +159,10 @@ namespace DragLab.Domain.Mechanics
         {
             Check();
             var market = owner.inventory.market;
-            if (inspectLiveAliases) forceCheckoutAliases = true;
-            if (stockIndex == null && (market.index == null || inspectLiveAliases))
+            if (inspectLiveAliases) InspectLiveAliases();
+            if (stockIndex == null && (market.index == null || forceCheckoutAliases))
             {
-                try { EnsureColdStockIndex(market, inspectLiveAliases); }
+                try { EnsureColdStockIndex(market, forceCheckoutAliases); }
                 catch (ArgumentException)
                 {
                     // A malformed cold index cannot prove a missing or resolved
@@ -396,7 +402,7 @@ namespace DragLab.Domain.Mechanics
 
         NewPartStock ResolveStockRow(PartDefinition request)
         {
-            Check();var market=owner.inventory.market;EnsureColdStockIndex(market);
+            Check();var market=owner.inventory.market;EnsureColdStockIndex(market, forceCheckoutAliases);
             if(TryIndexedStock(market,request.id,out var stock))return stock;
             using var measure=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.MarketStockFallback);
             var product=PartProductValue.Capture(request);

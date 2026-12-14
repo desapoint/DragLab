@@ -68,7 +68,7 @@ namespace DragLab.Infrastructure
             string where = string.Join(" AND ", scope.Select(key => key.Column + "=?"));
             string order = string.Join(",", table.Key.Select(key => table.Columns[key]));
             return db.QueryValues("SELECT " + columns + " FROM " + table.Name + " WHERE " + where + " ORDER BY " + order,
-                    table.Name == TypedActiveTuneRecord.Table ? TypedActiveTuneRecord.MaximumPayloadBytes : 0,
+                    BlobByteLimit(table.Name),
                     scope.Select(key => key.Value).ToArray())
                 .Select(row => MaterializeScoped(table, row)).ToArray();
         }
@@ -78,7 +78,7 @@ namespace DragLab.Infrastructure
             string sql = "SELECT " + string.Join(",", table.Columns) + " FROM " + table.Name + " WHERE " +
                 string.Join(" AND ", table.Key.Select((column, i) => table.Columns[column] + "=?" + (i + 1).ToString(CultureInfo.InvariantCulture))) +
                 " LIMIT 2";
-            var rows = db.QueryValues(sql, table.Name == TypedActiveTuneRecord.Table ? TypedActiveTuneRecord.MaximumPayloadBytes : 0, keyValues);
+            var rows = db.QueryValues(sql, BlobByteLimit(table.Name), keyValues);
             if (rows.Count > 1) throw new InvalidDataException("Scoped primary-key lookup returned multiple rows.");
             if (rows.Count == 0) return null;
             return MaterializeScoped(table, rows[0]);

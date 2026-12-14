@@ -260,6 +260,8 @@ namespace DragLab.Domain.Mechanics
         internal static bool SameStoredPartValues(PartInstance a, PartInstance b)
             => PartSame(a, b, true, compareMemberArrayType: false);
 
+        internal static bool SameStoredElementValues(EngineElement a, EngineElement b) => ElementSame(a, b, true);
+
         static bool PartSame(PartInstance a, PartInstance b, bool x, bool compareMemberArrayType = true)
         {
             if(a==null||b==null)return a==b;if(x&&ReferenceEquals(a,b))return true;

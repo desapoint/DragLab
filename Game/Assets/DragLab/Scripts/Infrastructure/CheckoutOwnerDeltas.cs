@@ -23,7 +23,7 @@ namespace DragLab.Infrastructure
                 sale.RetiredEngineId, sale.MountedCarId);
         }
 
-        static IReadOnlyList<CheckoutRowDelta> Prepare(OrderedCartApplyResult changes,
+        internal static IReadOnlyList<CheckoutRowDelta> Prepare(OrderedCartApplyResult changes,
             Func<CartApplyIdentityRef, string> resolve, CheckoutDurableBaseline baseline, string retiredEngineId,
             string saleCarId = null)
         {

@@ -70,7 +70,7 @@ namespace DragLab.Domain.Mechanics
         public static SetupPlan Preview(PlayerProfile p, string carId, string setupId)
             => Preview(p, carId, setupId, null);
 
-        static SetupPlan Preview(PlayerProfile p, string carId, string setupId, CartApplyWorkingSet projectedSupply)
+        internal static SetupPlan Preview(PlayerProfile p, string carId, string setupId, CartApplyWorkingSet projectedSupply)
         {
             var car = p.cars.Find(c => c.instanceId == carId) ?? throw new InvalidOperationException("Car no longer exists.");
             var setup = Find(p, setupId);
@@ -202,15 +202,19 @@ namespace DragLab.Domain.Mechanics
         internal static OrderedCartApplyResult StageApply(PlayerProfile owner, string carId, string setupId,
             long quotedRevision, bool buyMissing, out string[] generatedIds, int quotedCost = -1)
         {
-            SavedVehicleSetup setup;
+            var setup = Find(owner, setupId);
             SetupPlan plan;
-            using (var pricing = new CartApplyWorkingSet(owner))
+            using (var pricing = OpenSetupWorkingSet(owner))
             {
-                pricing.SetUsingCartReservation(false);
-                (_, setup, plan) = PrepareApply(owner, carId, setupId, quotedRevision, buyMissing, quotedCost, pricing);
+                (_, _, plan) = PrepareApply(owner, carId, setupId, quotedRevision, buyMissing, quotedCost, pricing);
             }
-            using var state = CartApplyWorkingSet.OpenPayment(owner);
-            state.SetUsingCartReservation(false);
+            return StageApply(owner, carId, setup, plan, out generatedIds);
+        }
+
+        static OrderedCartApplyResult StageApply(PlayerProfile owner, string carId, SavedVehicleSetup setup, SetupPlan plan,
+            out string[] generatedIds)
+        {
+            using var state = OpenSetupWorkingSet(owner);
             var car = InstalledPartTransition.MutableCar(state, carId);
             var catalog = state.Catalog;
             int cash = state.Cash;
@@ -272,6 +276,26 @@ namespace DragLab.Domain.Mechanics
             if (state.Cash != checked(cash - plan.cost)) throw new InvalidOperationException("Setup price and actual purchases differ.");
             generatedIds = state.CapturePayableIds();
             return state.CaptureChanges();
+        }
+
+        internal static OrderedCartApplyResult StageApply(PlayerProfile owner, SetupLoadAcceptance acceptance,
+            out string[] generatedIds)
+        {
+            if (acceptance == null) throw new ArgumentNullException(nameof(acceptance));
+            var plan = acceptance.ValidateForStage(owner);
+            return StageApply(owner, acceptance.CarId, Find(owner, acceptance.SetupId), plan, out generatedIds);
+        }
+
+        internal static CartApplyWorkingSet OpenSetupWorkingSet(PlayerProfile owner)
+        {
+            var state = CartApplyWorkingSet.OpenPayment(owner);
+            try
+            {
+                state.SetUsingCartReservation(false);
+                state.InspectLiveStockAliases();
+                return state;
+            }
+            catch { state.Dispose(); throw; }
         }
 
         static void RecordSetupPurchase<T>(CartApplyWorkingSet state, string carId, int row, CartApplyBranch branch,
