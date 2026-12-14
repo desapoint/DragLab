@@ -119,12 +119,19 @@ GENERATED_DIRS = (
     "reports/save-refactor/S10B/setup-load-activation-fixture",
     "reports/save-refactor/S10C/vehicle-purchase-transfer-fixture",
     "reports/save-refactor/S10C/typed-market-layout-fixture",
+    "reports/v8-backfire-matrix-20261020/copied-run",
+    "reports/bison-backfire-versions-20261020/copied-run",
+    "reports/intake-levels-20261020/minus15db/copied-run",
 )
 VERSIONED_EVIDENCE = "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv"
 MIXTURE_EVIDENCE = "reports/mixture-backfire-20261020/case-summary.csv"
 CORRECTED_AUDIO_EVIDENCE = (
     "reports/audio-corrected-stats-20261021/reference/rebased-inputs-matrix.csv",
     "reports/audio-corrected-stats-20261021/diagnostics/verification.txt",
+)
+INTAKE_LEVEL_EVIDENCE = (
+    "reports/intake-levels-20261020/minus15db/verification.txt",
+    "reports/intake-levels-20261020/minus9db/verification.txt",
 )
 NESTED_EVIDENCE = (
     "reports/condition-afterfire-20261021/reports/audio-verification.txt",
@@ -146,6 +153,16 @@ GENERATED_FILES = (
     "reports/v8-backfire-matrix-20261020/verification.txt",
     "reports/v8-backfire-matrix-20261020/independent-verification.txt",
     "reports/v8-backfire-matrix-20261020/upstream-verification.txt",
+    "reports/v8-backfire-matrix-20261020/jobs.json",
+    "reports/v8-backfire-matrix-20261020/csharp-manifest.json",
+    "reports/bison-backfire-versions-20261020/manifest.json",
+    "reports/natural-intake-20261020/manifest.json",
+    "reports/intake-body-20261020/manifest.json",
+    "reports/intake-rush-20261020/manifest.json",
+    "reports/intake-levels-20261020/minus15db/manifest.json",
+    "reports/intake-levels-20261020/minus27db/verification.txt",
+    "reports/isolated-backfire-sources-20261020/exhaust-impulse.f64",
+    "reports/exhaust-waveguide-20261022/impulse-48000-open-50.f64",
     "reports/audio-matrix-20261015/CurrentDsp.cs",
     "reports/audio-matrix-20261015/cases.json",
     "reports/unity-audio-reference-20261021/03-i4-turbo-hiss.audio-trace.json",
@@ -187,6 +204,7 @@ GENERATED_FILES = (
 ROSTER = Path("Game/Assets/DragLab/Resources/Sprites/Vehicles/roster")
 ROSTER_ASSET = ROSTER / "model/body-paint.png"
 REQUIRED_PATHS = (
+    "AGENTS.md",
     "Game/Assets/TestFixture.cs",
     "Game/Assets/Vehicle.asset",
     "Game/Assets/Tests/NestedFixture.cs",
@@ -215,6 +233,16 @@ REQUIRED_PATHS = (
     "reports/shared-backfire-audition-20261020/coverage-matrix.csv",
     "reports/afterfire-envelope-preview-20261021/selected-reactions-matrix.csv",
     "reports/tempest-envelope-sequence-20261021/independent-verification.txt",
+    "reports/v8-backfire-matrix-20261020/csharp-verification.txt",
+    "reports/v8-backfire-matrix-20261020/unity-verification.txt",
+    "reports/bison-backfire-versions-20261020/CHANGES.md",
+    "reports/bison-backfire-versions-20261020/verification.txt",
+    "reports/natural-intake-20261020/verification.txt",
+    "reports/intake-body-20261020/artifact-verification.txt",
+    "reports/intake-rush-20261020/verification.txt",
+    "reports/intake-levels-20261020/CHANGES.md",
+    *INTAKE_LEVEL_EVIDENCE,
+    "reports/isolated-backfire-sources-20261020/verification.txt",
     "reports/roster-cel-v1/build-manifest.txt",
     "reports/afterfire-lab-v3-20261021/javascript-reference.txt",
     "reports/axle-failures/verification.txt",
@@ -337,7 +365,7 @@ def main():
         ignored_source.write_text("Generated C# source\n", encoding="utf-8")
         subprocess.run(
             ["git", "add", "--force", "--", VERSIONED_EVIDENCE, MIXTURE_EVIDENCE,
-             *NESTED_EVIDENCE, *CORRECTED_AUDIO_EVIDENCE],
+             *NESTED_EVIDENCE, *CORRECTED_AUDIO_EVIDENCE, *INTAKE_LEVEL_EVIDENCE],
             cwd=fixture, check=True,
         )
         extra_receipt = Path(VERSIONED_EVIDENCE).with_name("pre-query-domain-sha256.txt")

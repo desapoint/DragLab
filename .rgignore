@@ -81,9 +81,6 @@ __pycache__/
 /reports/race-timing-audit/failed-diagnostic.txt
 /reports/part-statistics-fixes-20261021/remaining-regression-verification.txt
 /reports/phases/3g/fresh-career-loss-diagnostic.txt
-/reports/v8-backfire-matrix-20261020/verification.txt
-/reports/v8-backfire-matrix-20261020/independent-verification.txt
-/reports/v8-backfire-matrix-20261020/upstream-verification.txt
 /reports/phases/*/validation-*/
 /reports/phases/*/save-fixture-*/
 /reports/phases/2c/contract-fixture/
@@ -190,6 +187,25 @@ __pycache__/
 # The HTML reference test writes raw Float32 samples and its input manifest
 # beside versioned test receipts. The test reads these by their exact paths.
 /reports/afterfire-lab-v3-20261021/reference-manifest.json
+# Earlier audio tests leave generated manifests and packaged/copy trees alongside
+# their flat receipts. Playback and packaging use the manifests by exact path.
+/reports/v8-backfire-matrix-20261020/*
+!/reports/v8-backfire-matrix-20261020/CHANGES.md
+!/reports/v8-backfire-matrix-20261020/artifact-verification.txt
+!/reports/v8-backfire-matrix-20261020/csharp-verification.txt
+!/reports/v8-backfire-matrix-20261020/unity-verification.txt
+/reports/bison-backfire-versions-20261020/*
+!/reports/bison-backfire-versions-20261020/CHANGES.md
+!/reports/bison-backfire-versions-20261020/verification.txt
+/reports/natural-intake-20261020/manifest.json
+/reports/intake-body-20261020/manifest.json
+/reports/intake-rush-20261020/manifest.json
+/reports/intake-levels-20261020/minus*/
+!/reports/intake-levels-20261020/minus15db/
+!/reports/intake-levels-20261020/minus9db/
+/reports/intake-levels-20261020/minus*/*
+!/reports/intake-levels-20261020/minus15db/verification.txt
+!/reports/intake-levels-20261020/minus9db/verification.txt
 
 # Roster verification and preview packaging keep these flat receipts.
 /reports/roster-cel-v1/*
@@ -284,6 +300,7 @@ __pycache__/
 /reports/**/*.png
 /reports/**/*.wav
 /reports/**/*.f32
+/reports/**/*.f64
 /reports/**/*.flac
 /reports/**/*.cue
 /reports/**/*.zip
@@ -317,7 +334,6 @@ __pycache__/
 !/reports/career-races-20261022/*/verification.txt
 !/reports/condition-afterfire-20261021/regressions/*.txt
 !/reports/condition-afterfire-20261021/reports/*-verification.txt
-!/reports/intake-levels-20261020/minus*/verification.txt
 !/reports/inventory-commerce/pacing-summary.csv
 !/reports/mixture-backfire-20261020/case-summary.csv
 !/reports/native-business-20261022/domain/business-matrix.csv
