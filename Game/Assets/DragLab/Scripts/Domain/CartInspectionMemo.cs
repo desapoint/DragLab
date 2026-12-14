@@ -66,6 +66,10 @@ namespace DragLab.Domain.Mechanics
                 return true;
             }
 
+            internal bool ContainsExact(string id, PartDefinition current)
+                => id == null ? current == null : definitions.TryGetValue(id, out var captured) && (captured == null ? current == null :
+                    MarketCatalogLayout.SameAuthoredDefinition(captured, current));
+
             internal bool SameCaptured(DefinitionReads other)
             {
                 if (other == null || definitions.Count != other.definitions.Count) return false;

@@ -245,7 +245,7 @@ namespace DragLab.Domain.Mechanics
             return certificate!=null&&certificate.Matches(profile,catalog);
         }
 
-        static bool TryCopyOffer(VehicleOffer source,out VehicleOffer copy)
+        internal static bool TryCopyOffer(VehicleOffer source,out VehicleOffer copy)
         {
             copy=null;
             if(source==null||source.stock==null||source.fuel==null||source.fluids==null||source.parts==null||source.historyNotes==null)return false;
@@ -276,7 +276,7 @@ namespace DragLab.Domain.Mechanics
             return true;
         }
 
-        static bool SameOffer(VehicleOffer a,VehicleOffer b)
+        internal static bool SameOffer(VehicleOffer a,VehicleOffer b)
         {
             if(a==null||b==null)return a==b;
             if(a.model!=b.model||a.paint!=b.paint||a.listingId!=b.listingId||a.used!=b.used||!F64(a.mileageKm,b.mileageKm)||

@@ -117,6 +117,7 @@ GENERATED_DIRS = (
     "reports/save-refactor/S10B/setup-preview-staged-apply-fixture",
     "reports/save-refactor/S10B/setup-load-storage-fixture",
     "reports/save-refactor/S10B/setup-load-activation-fixture",
+    "reports/save-refactor/S10C/vehicle-purchase-transfer-fixture",
 )
 VERSIONED_EVIDENCE = "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv"
 MIXTURE_EVIDENCE = "reports/mixture-backfire-20261020/case-summary.csv"

@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c vehicle quote and seller transfer verified on Windows.** The typed check binds a real seller listing and prepares the purchased build with its original condition and individual parts. The Editor passed 90 assertions. The matching Windows player passed 281 current-save dealership checks. The next checkpoint prepares the seeded market changes for purchase. [S10c evidence](save-refactor/EXECUTION.md#s10c-vehicle-quote-and-seller-transfer).
+
 **S10b native saved-setup load verified on Windows.** Load and Buy & load use the selected-save worker and publish after the SQLite commit is confirmed. Unity passed 37 storage checks and 2,095 setup checks across 52 cars. The final Windows package passed 121 real-input setup checks and 72 checkout checks. The next S10 command is vehicle purchase. [S10b native activation evidence](save-refactor/EXECUTION.md#s10b-native-setup-load-activation).
 
 **S10b saved-setup storage verified.** The SQLite transaction commits hardware, tune, stock, cash and its receipt together. Unity passed 35 storage checks and 2,043 setup regressions across 52 cars. The matching Windows player passed 72 checkout checks. The next checkpoint connects the native setup confirmation and save recovery. [S10b storage evidence](save-refactor/EXECUTION.md#s10b-scoped-setup-storage-transaction).

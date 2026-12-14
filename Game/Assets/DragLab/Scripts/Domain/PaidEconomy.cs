@@ -88,12 +88,19 @@ namespace DragLab.Domain.Mechanics
         { if (!MechanicsSchema.Finite(requested) || requested < 0) throw new InvalidOperationException("Quantity must be finite and nonnegative."); return Math.Min(requested, Math.Max(0, free)); }
         public static int DealerPrice(MechanicalCatalog catalog, OperatingPolicy costs, ValuationPolicy values, VehicleOffer offer)
         {
+            using var definitions = CartApplyCatalogReaders.Live(catalog);
+            return DealerPrice(catalog, costs, values, offer, definitions);
+        }
+
+        internal static int DealerPrice(MechanicalCatalog catalog, OperatingPolicy costs, ValuationPolicy values,
+            VehicleOffer offer, ICartCatalogRead definitions)
+        {
             costs.Validate(); values.Validate(); if (offer == null || offer.price <= 0 || offer.cataloguePrice<0 || offer.stock == null || offer.reputation < 0) throw new InvalidOperationException("Invalid dealership offer.");
             var spec = catalog.Spec(offer.model); var model = values.models.Find(m => m.model == offer.model);
             double bare = model == null ? values.defaultBareChassis : model.bareChassis;
             double engine = 0, road = 0;
             foreach (var slot in catalog.Recipe(offer.model, offer.stock)) {
-                var d = catalog.Find(slot.Value); var quality = values.qualities.Find(q => q.quality == d.quality);
+                var d = definitions.FindDefinition(slot.Value); var quality = values.qualities.Find(q => q.quality == d.quality);
                 double loose = d.price * values.usedPartFraction * (quality == null ? 1 : quality.factor);
                 if (MechanicalCatalog.EngineSlot(slot.Key)) engine += loose; else road += loose;
             }
@@ -104,7 +111,7 @@ namespace DragLab.Domain.Mechanics
             double carOffer = values.buyers.Max(b => ((engine + road) * b.parts + bare) * Math.Max(1, b.car) * (model == null ? 1 : model.carDemand));
             if(offer.parts!=null&&offer.parts.Count>0){
                 engineOffer=chassisOffer=carOffer=0;
-                foreach(var buyer in values.buyers){double e=0,r=0;foreach(var p in offer.parts){var d=catalog.Find(p.definitionId);double value=Valuations.PartValue(p,d,values,buyer,new List<ValuationLine>(),catalog);if(MechanicalCatalog.EngineSlot(d.category))e+=value;else r+=value;}
+                foreach(var buyer in values.buyers){double e=0,r=0;foreach(var p in offer.parts){var d=definitions.FindDefinition(p.definitionId);double value=Valuations.PartValue(p,d,values,buyer,null,definitions);if(MechanicalCatalog.EngineSlot(d.category))e+=value;else r+=value;}
                     engineOffer=Math.Max(engineOffer,e*Math.Max(1,buyer.engine)*(model?.engineDemand??1));chassisOffer=Math.Max(chassisOffer,(r+bare)*Math.Max(1,buyer.chassis)*(model?.chassisDemand??1));carOffer=Math.Max(carOffer,(e+r+bare)*Math.Max(1,buyer.car)*(model?.carDemand??1));}
             }
             double suppliedFluids = (offer.parts!=null&&offer.parts.Count>0?offer.fuel.litres:spec.fuel.capacityLitres) * costs.fuelPerLitre + (offer.parts!=null&&offer.parts.Count>0?offer.fluids.oilLitres:spec.fluids.oilCapacityLitres) * costs.oilPerLitre + (offer.parts!=null&&offer.parts.Count>0?offer.fluids.coolantLitres:spec.fluids.coolantCapacityLitres) * costs.coolantPerLitre;
