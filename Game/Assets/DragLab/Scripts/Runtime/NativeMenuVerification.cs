@@ -134,6 +134,12 @@ namespace DragLab.Runtime
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-shine-only-verify")>=0){yield return AngledShineChecks(input);yield break;}
                 if(Array.IndexOf(Environment.GetCommandLineArgs(),"--draglab-mobile-only-verify")>=0){yield return MobileAccessChecks(input);yield break;}
                 if(game.Profile.firstPurchasePending)yield return StarterPurchaseChecks(input);
+                if (Array.IndexOf(args, "--draglab-setup-load-only-verify") >= 0)
+                {
+                    yield return Click(input, "navTuning");
+                    yield return SetupLibraryChecks(input, verifyProjection: false);
+                    yield break;
+                }
                 if(Array.IndexOf(args,"--draglab-typed-checkout-only-verify")>=0){yield return TypedCheckoutActivationChecks(input);yield break;}
                 if(Array.IndexOf(args,"--draglab-checkout-workshop-only-verify")>=0){yield return TypedCheckoutWorkshopInteropChecks(input);yield break;}
                 if(Array.IndexOf(args,"--draglab-inventory-move-only-verify")>=0){yield return InventoryMoveOnlyChecks(input);yield break;}

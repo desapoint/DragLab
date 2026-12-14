@@ -212,9 +212,9 @@ namespace DragLab.Domain.Mechanics
         }
 
         static OrderedCartApplyResult StageApply(PlayerProfile owner, string carId, SavedVehicleSetup setup, SetupPlan plan,
-            out string[] generatedIds)
+            out string[] generatedIds, ICartCatalogRead reader = null, ScopedMarketReadSet.CheckoutAliasRead aliases = null)
         {
-            using var state = OpenSetupWorkingSet(owner);
+            using var state = OpenSetupWorkingSet(owner, reader, aliases);
             var car = InstalledPartTransition.MutableCar(state, carId);
             var catalog = state.Catalog;
             int cash = state.Cash;
@@ -282,13 +282,18 @@ namespace DragLab.Domain.Mechanics
             out string[] generatedIds)
         {
             if (acceptance == null) throw new ArgumentNullException(nameof(acceptance));
-            var plan = acceptance.ValidateForStage(owner);
-            return StageApply(owner, acceptance.CarId, Find(owner, acceptance.SetupId), plan, out generatedIds);
+            using var catalog = new CartApplyWorkingSet.ScopedCartCatalogRead(owner.catalog);
+            using var aliases = new ScopedMarketReadSet.CheckoutAliasRead(owner);
+            SetupPlan plan;
+            using (var pricing = OpenSetupWorkingSet(owner, catalog, aliases))
+                plan = acceptance.ValidateForStage(owner, pricing);
+            return StageApply(owner, acceptance.CarId, Find(owner, acceptance.SetupId), plan, out generatedIds, catalog, aliases);
         }
 
-        internal static CartApplyWorkingSet OpenSetupWorkingSet(PlayerProfile owner)
+        internal static CartApplyWorkingSet OpenSetupWorkingSet(PlayerProfile owner, ICartCatalogRead catalog = null,
+            ScopedMarketReadSet.CheckoutAliasRead aliases = null)
         {
-            var state = CartApplyWorkingSet.OpenPayment(owner);
+            var state = CartApplyWorkingSet.OpenPayment(owner, catalog, aliases);
             try
             {
                 state.SetUsingCartReservation(false);

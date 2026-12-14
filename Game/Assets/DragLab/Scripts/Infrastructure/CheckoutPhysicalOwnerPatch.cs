@@ -93,12 +93,18 @@ namespace DragLab.Infrastructure
 
         internal static PreparedValues PrepareValues(CheckoutDurableBaseline baseline, TypedCheckoutWriteCommand command)
         {
-            if (baseline == null || command == null) throw new ArgumentNullException();
+            if (command == null) throw new ArgumentNullException(nameof(command));
+            return PrepareValues(baseline, command.Rows);
+        }
+
+        internal static PreparedValues PrepareValues(CheckoutDurableBaseline baseline, IReadOnlyList<CheckoutRowDelta> deltas)
+        {
+            if (baseline == null || deltas == null) throw new ArgumentNullException();
 
             var rows = baseline.Rows.ToDictionary(row => (row.TableName, row.RecordKey));
             var touched = baseline.Request.AssetIds.ToHashSet(StringComparer.Ordinal);
             var changedRoots = new HashSet<string>(StringComparer.Ordinal);
-            foreach (CheckoutRowDelta delta in command.Rows)
+            foreach (CheckoutRowDelta delta in deltas)
             {
                 string table = delta.Key.TableName;
                 if (table == TypedPartRecord.HardwareTable || table == TypedPartRecord.ConditionTable ||

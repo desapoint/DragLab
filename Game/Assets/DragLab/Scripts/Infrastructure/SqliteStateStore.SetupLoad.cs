@@ -36,6 +36,25 @@ namespace DragLab.Infrastructure
         internal static TypedCheckoutWriteOutcome ReconcileSetupLoad(TypedSetupLoadCommand command)
             => ExecuteSetupLoad(command, write: false);
 
+        internal static bool VerifySetupLoadOriginalInputs(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt owner,
+            TypedSetupLoadInputs inputs)
+        {
+            try
+            {
+                lock (gate)
+                {
+                    using var db = OpenSetupLoadView(binding.CanonicalPath, write: false);
+                    VerifySetupLoadSchema(db, binding.CanonicalPath);
+                    VerifyCheckoutBaselineFence(db, binding, owner, inputs.CarId);
+                    VerifySetupLoadInputs(db, inputs);
+                    RequireSetupLoadGeneration(binding.CanonicalPath, owner.Generation);
+                    db.Exec("COMMIT");
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+
         static TypedCheckoutWriteOutcome ExecuteSetupLoad(TypedSetupLoadCommand command, bool write)
         {
             if (command == null)

@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10b native saved-setup load verified on Windows.** Load and Buy & load use the selected-save worker and publish after the SQLite commit is confirmed. Unity passed 37 storage checks and 2,095 setup checks across 52 cars. The final Windows package passed 121 real-input setup checks and 72 checkout checks. The next S10 command is vehicle purchase. [S10b native activation evidence](save-refactor/EXECUTION.md#s10b-native-setup-load-activation).
+
 **S10b saved-setup storage verified.** The SQLite transaction commits hardware, tune, stock, cash and its receipt together. Unity passed 35 storage checks and 2,043 setup regressions across 52 cars. The matching Windows player passed 72 checkout checks. The next checkpoint connects the native setup confirmation and save recovery. [S10b storage evidence](save-refactor/EXECUTION.md#s10b-scoped-setup-storage-transaction).
 
 **S10b detached setup transition verified.** The staged load fits sets and individual corners in order, preserves retained parts and fluids, and calculates purchases against a private supply ledger. Unity passed 2,043 checks across 52 cars. Packaged Windows checkout passed 72 checks. [S10b transition evidence](save-refactor/EXECUTION.md#s10b-detached-setup-transition).

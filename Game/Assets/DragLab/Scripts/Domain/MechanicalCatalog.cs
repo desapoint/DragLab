@@ -105,6 +105,8 @@ namespace DragLab.Domain.Mechanics
         {
             lock(indexLock){var next=new Dictionary<string,IndexedPart>(StringComparer.Ordinal);for(int i=0;i<parts.Count;i++)if(!next.ContainsKey(parts[i].id))next[parts[i].id]=new IndexedPart{value=parts[i],position=i};partIndex=next;indexedPartCount=parts.Count;unchecked{authoringRevision++;}}
         }
+        // Authored vehicle specs belong to this catalog for its lifetime. Callers
+        // receive a detached spec even when resolving or tuning an installed build.
         public VehicleSpec Spec(string id) { return specs[id].Copy(); }
         public PartDefinition Find(string id)
         {

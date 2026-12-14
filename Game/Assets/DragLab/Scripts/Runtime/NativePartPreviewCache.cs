@@ -58,6 +58,7 @@ namespace DragLab.Runtime
         long typedNodeSerial;
         readonly Dictionary<string,CarInspection> inspections=new Dictionary<string,CarInspection>();
         readonly NativeSteadyOutputCache steadyCache=new NativeSteadyOutputCache();
+        readonly CartInspectionMemo setupCurrent = new CartInspectionMemo();
         readonly Dictionary<string,PlayerProfile> plans=new Dictionary<string,PlayerProfile>();
         readonly Dictionary<string,NativePartEntry> comparisons=new Dictionary<string,NativePartEntry>();
         readonly LinkedList<string> recent=new LinkedList<string>();
@@ -71,6 +72,28 @@ namespace DragLab.Runtime
         // This cache is independent of the current car/profile revision. Only the exact
         // engine inputs participate in its key, so chassis and tire edits retain output.
         internal Func<double,InspectionSteadyPoint> SteadyOutput(InductionProfile induction)=>steadyCache.For(induction);
+
+        internal CarInspection InspectSetupCurrent(PlayerProfile owner, OwnedCar car)
+        {
+            var catalog = owner.catalog;
+            var input = ConcreteInstalledBuildInput.Capture(owner, car);
+            using var reader = new CartApplyWorkingSet.ScopedCartCatalogRead(catalog);
+            var format = CultureInfo.CurrentCulture.NumberFormat;
+            var cached = setupCurrent.Find(catalog, reader, input, false, format);
+            if (cached != null)
+            {
+                Hits++;
+                return cached;
+            }
+            Misses++;
+
+            var reads = new CartInspectionMemo.DefinitionReads();
+            reader.ObserveDefinition = reads.Record;
+            var inspection = NativePartBrowser.Inspect(input.Inspection(reader), this);
+            setupCurrent.Store(catalog, catalog.AuthoringRevision, input, false, format, reads, inspection);
+            return inspection;
+        }
+
         internal static string Fingerprint(string text){using(var sha=SHA256.Create())return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(text)));}
         // A vehicle's physical inspection should not expire when cash, another
         // car, market stock, selected-car ID or the global revision changes.

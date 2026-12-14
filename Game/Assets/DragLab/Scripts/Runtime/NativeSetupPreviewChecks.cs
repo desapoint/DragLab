@@ -322,15 +322,44 @@ namespace DragLab.Runtime
                     bool stale=false;try{quote.Validate(committed);}catch(InvalidOperationException){stale=true;}check(stale,"A completed setup quote cannot be replayed: "+vehicle.spec.id+" / "+scope);
                 }
                 string owned=p.componentsPart(PartCategory.HeadIntake).instanceId;string upgraded=PartOperations.Buy(p,catalog,car.instanceId,catalog.Id(car.vehicleId,PartCategory.HeadIntake,1),true);string setup=SavedSetups.Save(p,car.instanceId,"Missing kit",SetupScope.WholeCar);PartOperations.Install(p,catalog,car.instanceId,owned);PartOperations.Sell(p,catalog,upgraded);
-                var purchase=NativeSetupLoadQuote.Capture(p,setup);int cash=p.cash;PlayerProfile bought;string problem;
+                NativeSetupLoadQuote purchase;
+                using (RuntimeDataEncodingProbe.Measure("setup load review"))
+                {
+                    long encoded = RuntimeDataEncodingProbe.CurrentThreadJsonCallCount;
+                    purchase = NativeSetupLoadQuote.Capture(p, setup, new NativePartPreviewCache());
+                    purchase.Validate(p);
+                    check(encoded == RuntimeDataEncodingProbe.CurrentThreadJsonCallCount,
+                        "Setup review and its current-car inspection use typed inputs: " + vehicle.spec.id);
+                }
+                int cash=p.cash;PlayerProfile bought;string problem;
                 bool paid=MechanicsTransactions.Try(p,catalog,p.revision,q=>SavedSetups.Apply(q,purchase.CarId,purchase.SetupId,purchase.Revision,purchase.BuyMissing,purchase.Cost),q=>true,out bought,out problem);
                 check(paid&&purchase.BuyMissing&&bought.cash==cash-purchase.Cost&&bought.parts.Any(i=>i.instanceId==owned&&i.location==PartLocation.Inventory&&i.condition.health==.61f),"Explicit buy/load charges only missing hardware and retains the worn original: "+vehicle.spec.id+" / "+problem);
-                foreach(string change in new[]{"fuel","tune","blueprint","condition","price","hardware"}){
-                    var copy=EngineWorkshop.Copy(p);var d=catalog.Find(catalog.Id(car.vehicleId,PartCategory.HeadIntake,1));int price=d.price;float power=d.power;
-                    try{if(change=="fuel")copy.SelectedCar.fuel.litres+=1;else if(change=="tune")copy.SelectedCar.tune.driverMassKg+=1;else if(change=="blueprint")copy.savedSetups.Last().tune.launchRpm+=1;else if(change=="condition")copy.componentsPart(PartCategory.HeadIntake).condition.health=.4f;else if(change=="price")d.price++;else d.power+=.01f;
-                        bool stale=false;try{purchase.Validate(copy);}catch(InvalidOperationException){stale=true;}check(stale,"Review rejects unrevisioned "+change+" changes: "+vehicle.spec.id);
-                    }finally{if(change=="price")d.price=price;else if(change=="hardware")d.power=power;}
+                var intake = p.componentsPart(PartCategory.HeadIntake);
+                var definition = catalog.Find(catalog.Id(car.vehicleId, PartCategory.HeadIntake, 1));
+                var savedTune = p.savedSetups.Last().tune;
+                var fuel = car.fuel.litres;
+                var driverMass = car.tune.driverMassKg;
+                var launch = savedTune.launchRpm;
+                var health = intake.condition.health;
+                var price = definition.price;
+                var power = definition.power;
+                void CheckSameOwner(string name, Action change, Action restore)
+                {
+                    change();
+                    try
+                    {
+                        bool stale = false;
+                        try { purchase.Validate(p); } catch (InvalidOperationException) { stale = true; }
+                        check(stale, "Review rejects unrevisioned " + name + " changes on the same owner: " + vehicle.spec.id);
+                    }
+                    finally { restore(); }
                 }
+                CheckSameOwner("fuel", () => car.fuel.litres++, () => car.fuel.litres = fuel);
+                CheckSameOwner("tune", () => car.tune.driverMassKg++, () => car.tune.driverMassKg = driverMass);
+                CheckSameOwner("blueprint", () => savedTune.launchRpm++, () => savedTune.launchRpm = launch);
+                CheckSameOwner("condition", () => intake.condition.health = .4f, () => intake.condition.health = health);
+                CheckSameOwner("price", () => definition.price++, () => definition.price = price);
+                CheckSameOwner("hardware", () => definition.power += .01f, () => definition.power = power);
                 p.cash=0;bool refused=false;try{NativeSetupLoadQuote.Capture(p,setup);}catch(InvalidOperationException){refused=true;}check(refused,"An unaffordable plan cannot open an actionable load quote: "+vehicle.spec.id);
             }
         }

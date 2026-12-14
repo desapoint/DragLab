@@ -4,9 +4,9 @@ Baseline `88dd9d6`. This checkpoint converts the native Load and Buy & load acti
 
 ## Current entry points
 
-- `NativeSetupLoadQuote.Capture` opens the review for the selected car and setup. `Validate` currently fingerprints the whole player profile, the car specification and every catalogue part through `JsonUtility`.
-- `NativeSetupPreview.Capture` builds the inspection from a bounded projection of the selected car, its fitted hardware and the chosen replacements. The Tuning browser can call it before the player opens confirmation.
-- `PrototypeGame.LoadNativeSetup` rejects a dirty tune, a pending route change or a cart with lines. It invokes `CommitParts` and `SavedSetups.Apply` on a full-profile transaction candidate.
+- `NativeSetupLoadQuote.Capture` opens the review for the selected car and setup. The displayed plan comes from the same typed acceptance used for admission. The quote also binds the reviewed owner and save selection epoch.
+- `NativeSetupPreview.Capture` builds the inspection from a bounded projection of the selected car, its fitted hardware and the chosen replacements. Its current-car cache compares detached fitted inputs and the authored definitions used by the inspection.
+- `PrototypeGame.BeginNativeSetupLoad` rejects a dirty tune, a pending action or a cart with lines. It admits the accepted setup through the selected-owner lease. SQLite preparation, the write and receipt reconciliation use the inventory operation worker.
 - `SavedSetups.Preview` resolves the blueprint scope against the selected car and mounted hardware. It prefers the matching usable fitted set, then an owned eligible set ordered by remaining condition and ordinal ID, then new supply. `SavedTireFitments.Plan` resolves mismatched wheel and tire corners from the corresponding exact usable loose units or new stock.
 - `SavedSetups.Apply` removes omitted in-scope hardware, fits the accepted sets, applies the individual wheel and tire positions, then resolves and clamps the tune against the resulting build. It retains removed parts, per-member conditions and actual liquids.
 
@@ -22,7 +22,9 @@ The selected save owns blueprint values and ordering in the typed schema-7 table
 
 `SetupLoadAcceptance` captures the ordered selection and reviewed values on the owner thread. `TypedSetupLoadCommand.Capture` repeats that selection and detaches the operation. Its preparation phase reads authenticated SQLite rows and derives the write set from the staged physical deltas. The writer checks the blueprint, fitted bindings and parts, eligible replacements, mounted engine, tune, fluids, funds, market epoch, stock aliases and holds again in the transaction. It reads the few selected-car identity and fuel fields still stored in the authenticated residual records. All changed hardware, tune, stock, cash and receipt records are typed.
 
-The operation receipt records the accepted digest and both owner versions. Setup load advances cash and the ledger together with ownership, while preserving the paid clock and economy history. Live confirmation will acquire the selected-owner lease, dispatch the detached preparation and write through the existing worker, and publish the matching result through the existing save recovery controls.
+The operation receipt records the accepted digest and both owner versions. Setup load advances cash and the ledger together with ownership, while preserving the paid clock and economy history. The game publishes a bounded typed patch only after the durable receipt and live before-images match, then refreshes the selected setup and tuning draft. An exact rollback enables a fresh review, an uncertain result enables Check save, and a committed result with conflicting live inputs enables Recover save.
+
+Review, confirmation, worker preparation, payment and ordinary publication use typed values. Explicit Recover save uses the shared controlled save reload, which still reconstructs the existing residual profile records before restoring typed authority. Setup Save, Rename and Delete retain their separate paths.
 
 ## Checkpoint boundaries
 

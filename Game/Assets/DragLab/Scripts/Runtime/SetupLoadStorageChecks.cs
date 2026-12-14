@@ -163,6 +163,20 @@ namespace DragLab.Runtime
                 preview.tires.Where(line => line.purchase && line.supply != null).Sum(line => line.supply.expressUnits);
             Check(acceptance.TotalCost > 0 && preview.deliveryFee > 0 && quotedLocal > 0 && quotedExpress > 0,
                 "accepted buy and load quote combines stocked units with priced express delivery");
+            var expressOnly = command.Inputs.Supply.First(supply => supply.Quote.LocalUnits == 0 && supply.Quote.ExpressUnits > 0);
+            var shelf = profile.inventory.market.parts[expressOnly.Position];
+            int originalRate = shelf.deliveryPercent;
+            bool changedExpressStale = false;
+            try
+            {
+                shelf.deliveryPercent = originalRate == 10 ? 9 : originalRate + 1;
+                try { acceptance.ValidateBeforePublication(profile); }
+                catch (InvalidOperationException) { changedExpressStale = true; }
+            }
+            finally { shelf.deliveryPercent = originalRate; }
+            Check(changedExpressStale, "a same-revision express-only shelf change blocks live publication even without a stock debit");
+            Check(SqliteStateStore.VerifySetupLoadOriginalInputs(binding, state.OwnerReceipt, command.Inputs),
+                "the exact durable owner and inputs can be verified without a setup write");
             var preserved = UnchangedRows(path, command);
             var committed = SqliteStateStore.CommitSetupLoad(command);
             Check(committed.Status == TypedCheckoutCommitStatus.Committed && committed.DurableCommit == state.Commit + 1,
@@ -377,6 +391,8 @@ namespace DragLab.Runtime
             var sameOwnerRejected = SqliteStateStore.CommitSetupLoad(sameOwnerCommand);
             Check(sameOwnerAfter.OwnerReceipt.CommitId == sameOwnerBefore.OwnerReceipt.CommitId &&
                 sameOwnerAfter.OwnerReceipt.LedgerRevision == sameOwnerBefore.OwnerReceipt.LedgerRevision &&
+                !SqliteStateStore.VerifySetupLoadOriginalInputs(sameOwnerCommand.ExpectedBinding,
+                    sameOwnerBefore.OwnerReceipt, sameOwnerCommand.Inputs) &&
                 sameOwnerRejected.Status == TypedCheckoutCommitStatus.Rejected,
                 "an authenticated durable blueprint change at the exact same owner revision rejects the accepted command");
 

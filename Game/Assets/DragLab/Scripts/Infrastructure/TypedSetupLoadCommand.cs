@@ -19,6 +19,7 @@ namespace DragLab.Infrastructure
         internal readonly IReadOnlyList<CheckoutRowDelta> Rows;
         internal readonly IReadOnlyList<string> GeneratedIds;
         internal readonly TypedStateRecord EconomyBefore, EconomyAfter, OperationReceipt;
+        internal readonly TypedSetupLoadPublication.PreparedValues Publication;
         internal string CarId => Inputs.CarId;
 
         // Live selection is only touched on the owner thread. Capture can be
@@ -77,13 +78,15 @@ namespace DragLab.Infrastructure
                 var request = TypedSetupLoadDeltas.Request(staged, ids, inputs.CarId, inputs.AssetIds, engine, inputs.StockOrders);
                 var baseline = SqliteStateStore.ReadSetupLoadBaseline(binding, owner, request, inputs);
                 var rows = TypedSetupLoadDeltas.Prepare(staged, ids, inputs.CarId, cost, baseline);
-                return new TypedSetupLoadCommand(binding, owner, identity, inputs, rows, ids, cost, acceptedUtcTicks);
+                return new TypedSetupLoadCommand(binding, owner, identity, inputs, rows, ids, cost, acceptedUtcTicks, baseline);
             }
+
+            internal bool VerifyOriginalOwner() => SqliteStateStore.VerifySetupLoadOriginalInputs(binding, owner, inputs);
         }
 
         TypedSetupLoadCommand(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt owner, StateCommandIdentity identity,
             TypedSetupLoadInputs inputs, IReadOnlyList<CheckoutRowDelta> rows,
-            string[] ids, int cost, long acceptedUtcTicks)
+            string[] ids, int cost, long acceptedUtcTicks, CheckoutDurableBaseline baseline)
         {
             ExpectedBinding = binding;
             ExpectedOwner = owner;
@@ -100,6 +103,7 @@ namespace DragLab.Infrastructure
                 economy.LastEconomyUtcTicks).AsStateRecord();
             OperationReceipt = CreateReceipt(identity, acceptedUtcTicks);
             TypedCheckoutReceiptRecords.ReadOperation(OperationReceipt);
+            Publication = TypedSetupLoadPublication.PrepareValues(this, baseline);
         }
 
         TypedStateRecord CreateReceipt(StateCommandIdentity identity, long acceptedUtcTicks)

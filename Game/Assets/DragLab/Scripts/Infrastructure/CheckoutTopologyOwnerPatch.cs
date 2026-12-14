@@ -57,8 +57,14 @@ namespace DragLab.Infrastructure
 
         internal static PreparedValues PrepareValues(CheckoutDurableBaseline baseline, TypedCheckoutWriteCommand command)
         {
-            if (baseline == null) throw new ArgumentNullException(nameof(baseline));
             if (command == null) throw new ArgumentNullException(nameof(command));
+            return PrepareValues(baseline, command.Rows);
+        }
+
+        internal static PreparedValues PrepareValues(CheckoutDurableBaseline baseline, IReadOnlyList<CheckoutRowDelta> deltas)
+        {
+            if (baseline == null) throw new ArgumentNullException(nameof(baseline));
+            if (deltas == null) throw new ArgumentNullException(nameof(deltas));
             var patch = new CheckoutTopologyOwnerPatch();
             var changedBindingOwners = new HashSet<string>(StringComparer.Ordinal);
             var desired = new Dictionary<(string Table, string Key), TypedStateRecord>();
@@ -78,7 +84,7 @@ namespace DragLab.Infrastructure
                 if (IsTopology(row.TableName) && row.TableName != TypedOwnerPlacementRecords.BindingTable)
                     patch.expected[(row.TableName, row.RecordKey)] = row;
 
-            foreach (CheckoutRowDelta delta in command.Rows)
+            foreach (CheckoutRowDelta delta in deltas)
             {
                 string table = delta.Key.TableName;
                 if (!IsTopology(table)) continue;
@@ -123,7 +129,7 @@ namespace DragLab.Infrastructure
             foreach (string id in changedBindingOwners)
             {
                 var rows = bindingRows[id];
-                var keys = command.Rows.Where(d => d.Key.TableName == TypedOwnerPlacementRecords.BindingTable && (d.Before ?? d.After).ReadText("owner_id") == id);
+                var keys = deltas.Where(d => d.Key.TableName == TypedOwnerPlacementRecords.BindingTable && (d.Before ?? d.After).ReadText("owner_id") == id);
                 foreach (var d in keys) { if (d.After == null) rows.Remove((d.Key.TableName, d.Key.RecordKey)); else rows[(d.Key.TableName, d.Key.RecordKey)] = d.After; }
                 var slots = RestoreBindings(rows.Values).ToList();
                 if (patch.cars.TryGetValue(id, out CarEdit ce)) { ce.SetSlots = true; ce.Slots = slots; }
@@ -157,7 +163,7 @@ namespace DragLab.Infrastructure
                 }
             }
             // Explicit removals are assignments too (notably engine-owned fluids on attachment).
-            foreach (CheckoutRowDelta d in command.Rows.Where(d => d.Key.TableName == TypedFluidStateRecord.Table && d.After == null))
+            foreach (CheckoutRowDelta d in deltas.Where(d => d.Key.TableName == TypedFluidStateRecord.Table && d.After == null))
             {
                 var fluid = TypedFluidStateRecord.FromStateRecord(d.Before);
                 if (fluid.OwnerKind == "engine") { var edit = patch.engines[fluid.OwnerId]; edit.SetFluids = true; edit.Fluids = null; }

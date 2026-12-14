@@ -29,6 +29,11 @@ namespace DragLab.Domain.Mechanics
         readonly UnitValue[] units;
         readonly SetupLoadStockSource[] stock;
         readonly HoldValue hold;
+        readonly int catalogRevision;
+        readonly MechanicalCatalog catalogSource;
+        readonly PartCategory[] engineSlots;
+        readonly CartInspectionMemo.DefinitionReads definitions;
+        readonly int marketGeneration, marketSeed, completedRuns;
 
         internal string CarId { get; }
         internal string SetupId { get; }
@@ -36,9 +41,10 @@ namespace DragLab.Domain.Mechanics
         internal long StorageCommit { get; }
         internal int TotalCost => plan.Cost;
         internal bool BuyMissing { get; }
-        readonly HashSet<string> wantedParts, wantedUnits;
+        readonly HashSet<string> fittedParts, wantedParts, wantedUnits;
 
-        SetupLoadAcceptance(PlayerProfile owner, string carId, string setupId, bool buyMissing, SetupPlan accepted)
+        SetupLoadAcceptance(PlayerProfile owner, string carId, string setupId, bool buyMissing, SetupPlan accepted,
+            CartInspectionMemo.DefinitionReads definitions, CartApplyWorkingSet pricing)
         {
             if (owner == null) throw new ArgumentNullException(nameof(owner));
             var car = owner.cars.Find(c => c.instanceId == carId)
@@ -58,31 +64,57 @@ namespace DragLab.Domain.Mechanics
             beforeFuel=car.fuel?.Copy();cash=owner.cash;reputation=owner.reputation;
             bindings=(car.installed?.slots??new List<SlotBinding>()).Select(BindingValue.Capture).ToArray();
             setup = SetupValue.Capture(blueprint); plan = PlanValue.Capture(accepted);
+            marketGeneration = owner.inventory.market.generation;
+            marketSeed = owner.inventory.market.seed;
+            completedRuns = owner.vehicleStock.completedRuns;
+            fittedParts = bindings.Select(binding => binding.PartId).ToHashSet(StringComparer.Ordinal);
             wantedParts = setup.Parts.Select(part => part.Definition).ToHashSet(StringComparer.Ordinal);
             wantedUnits = setup.Parts.SelectMany(part => (part.Wheels ?? Array.Empty<string>())
                 .Concat(part.Tires ?? Array.Empty<string>())).ToHashSet(StringComparer.Ordinal);
-            candidates = ReadCandidates(owner);
-            units = ReadUnits(owner);
-            stock = CaptureStockSources(owner, accepted);
+            candidates = ReadCandidates(owner).Select(CandidateValue.Capture).ToArray();
+            units = ReadUnits(owner).Select(UnitValue.Capture).ToArray();
+            catalogSource = owner.catalog;
+            catalogRevision = catalogSource.AuthoringRevision;
+            engineSlots = (PartCategory[])MechanicalCatalog.EngineSlots.Clone();
+            this.definitions = definitions;
+            stock = CaptureStockSources(owner, PurchasedDefinitions(accepted), pricing);
             hold = HoldValue.Capture(owner.inventory?.cart);
         }
 
         internal static SetupLoadAcceptance Capture(PlayerProfile owner, string carId, string setupId, bool buyMissing)
+            => Capture(owner, carId, setupId, buyMissing, out _);
+
+        internal static SetupLoadAcceptance Capture(PlayerProfile owner, string carId, string setupId, bool buyMissing,
+            out SetupPlan preview)
         {
             if (owner == null) throw new ArgumentNullException(nameof(owner));
-            var preview = LiveDetachedPlan(owner, carId, setupId);
+            var definitions = new CartInspectionMemo.DefinitionReads();
+            using var catalog = new CartApplyWorkingSet.ScopedCartCatalogRead(owner.catalog) { ObserveDefinition = definitions.Record };
+            using var pricing = SavedSetups.OpenSetupWorkingSet(owner, catalog);
+            preview = SavedSetups.Preview(owner, carId, setupId, pricing);
             if (preview.errors.Count != 0) throw new InvalidOperationException(string.Join("; ", preview.errors));
             if (preview.Missing > 0 && !buyMissing)
                 throw new InvalidOperationException("Missing parts: preview and use Buy missing + apply.");
-            return new SetupLoadAcceptance(owner, carId, setupId, buyMissing, preview);
+            // Resolve visits the mapped parts. Inspect also depends on each
+            // fitted wheel and tire specification when the pack has overrides.
+            var car = owner.cars.Single(value => value.instanceId == carId);
+            using var installed = InstalledPartLookup.Capture(owner.parts, car.installed.slots);
+            for (int i = 0; i < installed.Count; i++)
+            {
+                var part = installed.EntryAt(i).Part;
+                if (part == null) continue;
+                foreach (var member in part.condition?.elements ?? Array.Empty<EngineElement>())
+                    if (!string.IsNullOrEmpty(member?.definitionId)) catalog.FindDefinition(member.definitionId);
+            }
+            return new SetupLoadAcceptance(owner, carId, setupId, buyMissing, preview, definitions, pricing);
         }
 
-        static SetupLoadStockSource[] CaptureStockSources(PlayerProfile owner, SetupPlan plan)
+        static IEnumerable<string> PurchasedDefinitions(SetupPlan plan) => plan.lines.Where(line => line.purchase)
+            .Select(line => line.definitionId).Concat(plan.tires.Where(line => line.purchase).Select(line => line.definitionId))
+            .Distinct(StringComparer.Ordinal);
+
+        static SetupLoadStockSource[] CaptureStockSources(PlayerProfile owner, IEnumerable<string> ids, CartApplyWorkingSet pricing)
         {
-            using var pricing = new CartApplyWorkingSet(owner);
-            pricing.SetUsingCartReservation(false);
-            var ids=plan.lines.Where(l=>l.purchase).Select(l=>l.definitionId)
-                .Concat(plan.tires.Where(l=>l.purchase).Select(l=>l.definitionId)).Distinct(StringComparer.Ordinal);
             var rows=new List<SetupLoadStockSource>();
             foreach(var id in ids)
             {
@@ -100,8 +132,36 @@ namespace DragLab.Domain.Mechanics
 
         internal SetupPlan ValidateForStage(PlayerProfile owner)
         {
+            if (owner == null) throw new ArgumentNullException(nameof(owner));
+            using var pricing = SavedSetups.OpenSetupWorkingSet(owner);
+            return ValidateForStage(owner, pricing);
+        }
+
+        internal SetupPlan ValidateForStage(PlayerProfile owner, CartApplyWorkingSet pricing)
+        {
+            ValidateBefore(owner, pricing.Catalog);
+            var current = SavedSetups.Preview(owner, CarId, SetupId, pricing);
+            if (current.errors.Count != 0 || (!BuyMissing && current.Missing > 0) ||
+                !plan.Matches(current) || !stock.SequenceEqual(CaptureStockSources(owner, PurchasedDefinitions(current), pricing)))
+                throw new InvalidOperationException("Setup plan or quote changed. Preview again.");
+            return current;
+        }
+
+        internal void ValidateBeforePublication(PlayerProfile owner)
+        {
+            using var pricing = SavedSetups.OpenSetupWorkingSet(owner);
+            ValidateBefore(owner, pricing.Catalog);
+            if (!stock.SequenceEqual(CaptureStockSources(owner, stock.Select(source => source.DefinitionId), pricing)))
+                throw new InvalidOperationException("The reviewed setup supply changed while saving.");
+        }
+
+        void ValidateBefore(PlayerProfile owner, ICartCatalogRead catalog)
+        {
             if (owner == null || owner.revision != Revision || owner.storageCommit != StorageCommit ||
-                owner.selectedOwnedVehicleId != selectedCarAtCapture)
+                owner.selectedOwnedVehicleId != selectedCarAtCapture || !ReferenceEquals(owner.catalog, catalogSource) ||
+                catalogSource.AuthoringRevision != catalogRevision || !engineSlots.SequenceEqual(MechanicalCatalog.EngineSlots) ||
+                owner.inventory.market.generation != marketGeneration || owner.inventory.market.seed != marketSeed ||
+                owner.vehicleStock.completedRuns != completedRuns || owner.runCheckpoints.Any(run => !run.settled))
                 throw new InvalidOperationException("Setup review is stale. Preview again.");
             var car = owner.cars.Find(c => c.instanceId == CarId);
             var blueprint = owner.savedSetups.Find(s => s.id == SetupId);
@@ -115,26 +175,34 @@ namespace DragLab.Domain.Mechanics
             var currentEngine=string.IsNullOrEmpty(engineAssemblyId)?null:owner.engines.Find(e=>e.instanceId==engineAssemblyId);
             if((currentEngine!=null)!=engineExists||currentEngine?.parentVehicleId!=engineParentId||currentEngine?.storageId!=engineStorageId)
                 throw new InvalidOperationException("Mounted engine placement changed. Preview again.");
-            if (!candidates.SequenceEqual(ReadCandidates(owner)) || !units.SequenceEqual(ReadUnits(owner)) ||
+            if (!MatchesCandidates(owner) || !MatchesUnits(owner) ||
                 !hold.Matches(owner.inventory?.cart))
                 throw new InvalidOperationException("Setup winners or supply changed. Preview again.");
-            var current = LiveDetachedPlan(owner, CarId, SetupId);
-            if (current.errors.Count != 0 || (!BuyMissing && current.Missing > 0) ||
-                !plan.Matches(current) || !StockSourcesMatch(owner, current))
-                throw new InvalidOperationException("Setup plan or quote changed. Preview again.");
-            return current;
+            if (!definitions.Matches(catalog))
+                throw new InvalidOperationException("Reviewed part specifications changed. Preview again.");
         }
 
-        CandidateValue[] ReadCandidates(PlayerProfile owner)
+        IEnumerable<PartInstance> ReadCandidates(PlayerProfile owner) => owner.parts.Where(part => part != null &&
+            (fittedParts.Contains(part.instanceId) || part.location == PartLocation.Inventory && wantedParts.Contains(part.definitionId)));
+
+        IEnumerable<LooseEngineElement> ReadUnits(PlayerProfile owner) => owner.looseEngineElements
+            .Where(unit => unit != null && wantedUnits.Contains(unit.definitionId));
+
+        bool MatchesCandidates(PlayerProfile owner)
         {
-            var fitted = bindings.Select(binding => binding.PartId).ToHashSet(StringComparer.Ordinal);
-            return owner.parts.Where(part => part != null && (fitted.Contains(part.instanceId) ||
-                part.location == PartLocation.Inventory && wantedParts.Contains(part.definitionId)))
-                .Select(CandidateValue.Capture).ToArray();
+            int i = 0;
+            foreach (var part in ReadCandidates(owner))
+                if (i >= candidates.Length || !candidates[i++].Matches(part)) return false;
+            return i == candidates.Length;
         }
 
-        UnitValue[] ReadUnits(PlayerProfile owner) => owner.looseEngineElements
-            .Where(unit => unit != null && wantedUnits.Contains(unit.definitionId)).Select(UnitValue.Capture).ToArray();
+        bool MatchesUnits(PlayerProfile owner)
+        {
+            int i = 0;
+            foreach (var unit in ReadUnits(owner))
+                if (i >= units.Length || !units[i++].Matches(unit)) return false;
+            return i == units.Length;
+        }
 
         static bool SameFuel(FuelState a, FuelState b) => a == null || b == null ? a == b :
             BitConverter.DoubleToInt64Bits(a.litres) == BitConverter.DoubleToInt64Bits(b.litres) &&
@@ -189,28 +257,19 @@ namespace DragLab.Domain.Mechanics
             internal static bool Same(QuoteValue a, QuoteValue b) => a == null || b == null ? a == b :
                 a.Cost == b.Cost && a.Fee == b.Fee && a.Local == b.Local && a.Express == b.Express;
         }
-        sealed class CandidateValue : IEquatable<CandidateValue>
+        sealed class CandidateValue
         {
-            internal string Id,Definition; internal PartInstance Part;
-            internal static CandidateValue Capture(PartInstance p)=>new CandidateValue{Id=p.instanceId,Definition=p.definitionId,Part=p.Copy()};
-            public bool Equals(CandidateValue x)=>x!=null&&Id==x.Id&&Definition==x.Definition&&ReservedBuildValues.SameStoredPartValues(Part,x.Part);
+            internal PartInstance Part;
+            internal static CandidateValue Capture(PartInstance part) => new CandidateValue { Part = part.Copy() };
+            internal bool Matches(PartInstance part) => ReservedBuildValues.SameStoredPartValues(Part, part);
         }
-        sealed class UnitValue : IEquatable<UnitValue>
+        sealed class UnitValue
         {
             internal string Id,Definition,Storage; internal int Price; internal bool Tire; internal EngineElement Element;
             internal static UnitValue Capture(LooseEngineElement u)=>new UnitValue{Id=u.element?.id,Definition=u.definitionId,Storage=u.storageId,Price=u.unitPrice,Tire=u.tireUnit,Element=u.element?.Copy()};
-            public bool Equals(UnitValue x) => x != null && Id == x.Id && Definition == x.Definition && Storage == x.Storage &&
-                Price == x.Price && Tire == x.Tire && ReservedBuildValues.SameStoredElementValues(Element, x.Element);
-        }
-        bool StockSourcesMatch(PlayerProfile owner, SetupPlan plan)
-        {
-            var current=CaptureStockSources(owner,plan);
-            return stock.SequenceEqual(current);
-        }
-        static SetupPlan LiveDetachedPlan(PlayerProfile owner,string carId,string setupId)
-        {
-            using var pricing = SavedSetups.OpenSetupWorkingSet(owner);
-            return SavedSetups.Preview(owner,carId,setupId,pricing);
+            internal bool Matches(LooseEngineElement unit) => Id == unit.element?.id && Definition == unit.definitionId &&
+                Storage == unit.storageId && Price == unit.unitPrice && Tire == unit.tireUnit &&
+                ReservedBuildValues.SameStoredElementValues(Element, unit.element);
         }
         sealed class HoldValue
         {
@@ -248,6 +307,7 @@ namespace DragLab.Domain.Mechanics
     internal sealed class SetupLoadStockSource : IEquatable<SetupLoadStockSource>
     {
         readonly string definitionId;
+        internal string DefinitionId => definitionId;
         readonly int ordinal, units, initialUnits, deliveryPercent, generation;
         readonly bool discovered;
         readonly string[] aliases;

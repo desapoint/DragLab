@@ -50,7 +50,7 @@ namespace DragLab.Runtime
         {
             if(route!="Tuning"&&route!="Settings")setupLibraryOpen=false;
             setupPage.EnableInClassList("hidden",route!="Tuning"||!setupLibraryOpen);if(route!="Tuning"||!setupLibraryOpen)return;
-            var p=game.Profile;if(!p.savedSetups.Any(s=>s.id==setupSelectedId))setupSelectedId=null;string key=p.revision+"/"+p.SelectedCar?.instanceId+"/"+setupSelectedId+"/"+JsonUtility.ToJson(SharedUnitSettings.Current);
+            var p=game.Profile;if(!p.savedSetups.Any(s=>s.id==setupSelectedId))setupSelectedId=null;var units=SharedUnitSettings.Current;string key=p.revision+"/"+p.SelectedCar?.instanceId+"/"+setupSelectedId+"/"+units.speed+"/"+units.pressure+"/"+units.torque;
             RefreshSetupLoadAction();
             if(setupLibraryProfile==p&&setupLibraryKey==key)return;setupLibraryProfile=p;setupLibraryKey=key;
             foreach(var surface in setupSurfaces)surfaces.Remove(surface);setupSurfaces.Clear();setupGrid.Clear();setupCards.Clear();

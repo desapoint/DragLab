@@ -118,6 +118,7 @@ namespace DragLab.Runtime
             inventoryMoveCart = CartRowsSnapshot.Capture(cart);
             inventoryMoveCartOwner = cartOwner;
             tuneApplyStatusVisible = inventoryMovePublication is TuneApplyPublication;
+            setupLoadStatusVisible = inventoryMovePublication is SetupLoadPublication;
             SetInventoryMoveState(NativeInventoryMoveState.Pending, pendingMessage);
             return true;
         }
@@ -141,7 +142,8 @@ namespace DragLab.Runtime
                             CompleteInventoryMove(inventoryMovePublication.SuccessMessage(false));
                         else
                             SetInventoryMoveState(NativeInventoryMoveState.Recover, tuneApplyStatusVisible ?
-                                "Tune and paint were saved. Recover the saved values to continue." : publishError);
+                                "Tune and paint were saved. Recover the saved values to continue." : setupLoadStatusVisible ?
+                                "The setup was saved. Recover the saved build to continue." : publishError);
                         break;
                     case TypedInventoryMoveStatus.Unknown:
                         SetInventoryMoveState(NativeInventoryMoveState.CheckSave,
@@ -170,6 +172,7 @@ namespace DragLab.Runtime
                 }
             }
             nativeMenu?.UpdateEngineInventoryMoveDialog();
+            nativeMenu?.UpdateSetupLoadDialog();
         }
 
         internal void ResolveNativeInventoryMove()
@@ -247,7 +250,8 @@ namespace DragLab.Runtime
                 return;
             }
             UseRecoveredInventoryMoveOwner(refreshed);
-            CompleteInventoryMove(tuneApplyStatusVisible ? "Garage reloaded. Review the tune again." : "Garage reloaded. Review the move again.");
+            CompleteInventoryMove(tuneApplyStatusVisible ? "Garage reloaded. Review the tune again." : setupLoadStatusVisible ?
+                "Garage reloaded. Review the setup again." : "Garage reloaded. Review the move again.");
         }
 
         void UseRecoveredInventoryMoveOwner(PlayerProfile recovered, bool retainDraft = false)
@@ -276,7 +280,7 @@ namespace DragLab.Runtime
             inventoryMoveReloadBinding = null;
             InvalidateCheckoutViews();
             SetInventoryMoveState(NativeInventoryMoveState.Succeeded, message);
-            if (tuneApplyStatusVisible) ResetTuneDraftAfterPublication();
+            if (tuneApplyStatusVisible || setupLoadStatusVisible) ResetTuneDraftAfterPublication();
         }
 
         void SetInventoryMoveState(NativeInventoryMoveState state, string status)

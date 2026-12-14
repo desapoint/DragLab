@@ -14,12 +14,17 @@ namespace DragLab.Infrastructure
         TypedInventorySaleReceipt saleCommand;
         TypedTuneApplyCommand tuneApplyCommand;
         SqliteStateOwnerReceipt saleExpectedOwner;
+        TypedSetupLoadCommand setupLoadCommand;
+        SqliteStateOwnerReceipt setupLoadExpectedOwner;
+        TypedSetupLoadPublication.PreparedValues setupLoadPublication;
+        TypedSetupLoadPublication.LivePatch setupLoadLivePatch;
+        Task<(TypedSetupLoadCommand Command, TypedInventoryMoveOutcome Outcome)> pendingSetupLoad;
         Task<(TypedInventorySaleReceipt Command, TypedInventoryMoveOutcome Outcome)> pendingSale;
         Task<TypedInventoryMoveOutcome> pending;
         internal TypedOwnerLease Lease { get; private set; }
         internal TypedInventoryMoveOutcome Outcome { get; private set; }
-        internal bool IsRunning => pending != null || pendingSale != null;
-        public bool HasPending => command != null || memberCommand != null || rebuildCommand != null || saleExpectedOwner != null || tuneApplyCommand != null;
+        internal bool IsRunning => pending != null || pendingSale != null || pendingSetupLoad != null;
+        public bool HasPending => command != null || memberCommand != null || rebuildCommand != null || saleExpectedOwner != null || tuneApplyCommand != null || setupLoadExpectedOwner != null;
         public bool HasCommittedOutcome => !IsRunning && Outcome?.Status == TypedInventoryMoveStatus.Committed;
 
         internal bool TryBegin(PlayerProfile profile,
@@ -189,8 +194,60 @@ namespace DragLab.Infrastructure
             return began;
         }
 
+        internal bool TryBeginSetupLoad(PlayerProfile profile, SetupLoadAcceptance acceptance, out string error)
+        {
+            if (HasPending || acceptance == null)
+            {
+                error = "A setup load is already awaiting its save result or has no accepted review.";
+                return false;
+            }
+            bool began = ProfileStore.TryBeginTypedOperation(profile, this,
+                (TypedOwnerLease lease, TypedSaveSlotBinding binding, out string reason) =>
+                {
+                    if (!ProfileStore.TryGetPreparingCommandOwner(profile, lease, out var exact, out var receipt) ||
+                        !binding.Matches(exact) || acceptance.Revision != receipt.LedgerRevision ||
+                        acceptance.StorageCommit != receipt.CommitId)
+                    {
+                        reason = "The selected save changed. Review the setup load again.";
+                        return false;
+                    }
+                    try
+                    {
+                        var preparation = TypedSetupLoadCommand.Capture(profile, acceptance, exact, receipt,
+                            Guid.NewGuid().ToString("N"), RuntimeEntropy.UtcNow.Ticks);
+                        var dispatched = Task.Run(() => PrepareAndCommitSetupLoad(preparation, receipt));
+                        setupLoadExpectedOwner = receipt;
+                        pendingSetupLoad = dispatched;
+                        reason = null;
+                        return true;
+                    }
+                    catch (Exception failure)
+                    {
+                        reason = failure.Message;
+                        return false;
+                    }
+                }, out var acquired, out error);
+            Lease = acquired;
+            return began;
+        }
+
         internal void Poll()
         {
+            if (pendingSetupLoad != null)
+            {
+                if (!pendingSetupLoad.IsCompleted) return;
+                var completed = pendingSetupLoad;
+                pendingSetupLoad = null;
+                try
+                {
+                    var result = completed.GetAwaiter().GetResult();
+                    setupLoadCommand = result.Command;
+                    setupLoadPublication = result.Command?.Publication;
+                    Outcome = result.Outcome;
+                }
+                catch (Exception failure) { Outcome = Unknown(failure.Message, Outcome); }
+                return;
+            }
             if (pendingSale != null)
             {
                 if (!pendingSale.IsCompleted) return;
@@ -220,7 +277,10 @@ namespace DragLab.Infrastructure
             var prior = Outcome;
             var sale = saleCommand;
             var tune = tuneApplyCommand;
-            try { pending = sale != null
+            var setup = setupLoadCommand;
+            try { pending = setup != null
+                    ? Task.Run(() => SetupLoadOutcome(setup, SqliteStateStore.ReconcileSetupLoad(setup)))
+                    : sale != null
                     ? Task.Run(() => ReconcileSale(sale))
                     : tune != null
                     ? Task.Run(() => TuneApplyOutcome(tune, SqliteStateStore.ReconcileTuneApply(tune), reconciliation: true))
@@ -236,6 +296,30 @@ namespace DragLab.Infrastructure
         internal bool VerifyRecoveredTuneApply(SqliteStateOwnerReceipt recovered)
             => tuneApplyCommand != null && HasCommittedOutcome && recovered != null &&
                 SqliteStateStore.VerifyRecoveredTuneApply(tuneApplyCommand, recovered);
+
+        internal bool VerifyRecoveredSetupLoad(SqliteStateOwnerReceipt recovered)
+            => setupLoadCommand != null && HasCommittedOutcome && recovered != null &&
+                SqliteStateStore.VerifyRecoveredSetupLoad(setupLoadCommand, recovered);
+
+        internal bool SetupLoadMatchesLive(PlayerProfile owner)
+        {
+            if (setupLoadCommand == null || setupLoadPublication == null || owner == null ||
+                !HasCommittedOutcome || Outcome.RequiresRecovery ||
+                !ReferenceEquals(Lease?.Profile, owner) ||
+                !SameSetupLoadReceipt(Outcome.NextOwner, setupLoadCommand.NextOwner)) return false;
+            try
+            {
+                setupLoadLivePatch ??= TypedSetupLoadPublication.PrepareLive(owner, setupLoadPublication);
+                return setupLoadLivePatch.Matches(setupLoadPublication);
+            }
+            catch { return false; }
+        }
+
+        internal void ApplySetupLoad(PlayerProfile owner)
+        {
+            if (!SetupLoadMatchesLive(owner)) throw new InvalidOperationException("The setup load publication is no longer current.");
+            setupLoadLivePatch.Apply(setupLoadPublication);
+        }
 
         internal bool VerifyRecoveredEngineRebuild(SqliteStateOwnerReceipt recovered)
         {
@@ -282,6 +366,10 @@ namespace DragLab.Infrastructure
             memberCommand = null;
             rebuildCommand = null;
             tuneApplyCommand = null;
+            setupLoadCommand = null;
+            setupLoadExpectedOwner = null;
+            setupLoadPublication = null;
+            setupLoadLivePatch = null;
             saleCommand = null;
             saleExpectedOwner = null;
             Outcome = null;
@@ -291,8 +379,52 @@ namespace DragLab.Infrastructure
 
         TypedInventoryMoveOutcome Unknown(string error, TypedInventoryMoveOutcome prior)
             => new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown,
-                saleExpectedOwner ?? rebuildCommand?.ExpectedOwner ?? memberCommand?.ExpectedOwner ?? command?.ExpectedOwner,
+                setupLoadExpectedOwner ?? saleExpectedOwner ?? rebuildCommand?.ExpectedOwner ?? memberCommand?.ExpectedOwner ?? command?.ExpectedOwner,
                 prior?.NextOwner, error, prior?.BeforeDigest, prior?.AfterDigest);
+
+        static (TypedSetupLoadCommand Command, TypedInventoryMoveOutcome Outcome) PrepareAndCommitSetupLoad(
+            TypedSetupLoadCommand.Preparation preparation, SqliteStateOwnerReceipt expectedOwner)
+        {
+            TypedSetupLoadCommand request;
+            try { request = preparation.Prepare(); }
+            catch (Exception error)
+            {
+                bool ownerUnchanged = preparation.VerifyOriginalOwner();
+                var status = ownerUnchanged ? TypedInventoryMoveStatus.RolledBack : TypedInventoryMoveStatus.Stale;
+                return (null, new TypedInventoryMoveOutcome(status, expectedOwner,
+                    ownerUnchanged ? expectedOwner : null, error.Message));
+            }
+            try { return (request, SetupLoadOutcome(request, SqliteStateStore.CommitSetupLoad(request))); }
+            catch (Exception error)
+            {
+                return (request, new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, request.ExpectedOwner, null, error.Message));
+            }
+        }
+
+        static TypedInventoryMoveOutcome SetupLoadOutcome(TypedSetupLoadCommand setup, TypedCheckoutWriteOutcome result)
+        {
+            switch (result.Status)
+            {
+                case TypedCheckoutCommitStatus.Committed:
+                case TypedCheckoutCommitStatus.Replayed:
+                    return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Committed, setup.ExpectedOwner,
+                        setup.NextOwner, null, requiresRecovery: result.DurableCommit != setup.NextOwner.CommitId);
+                case TypedCheckoutCommitStatus.NotCommitted:
+                    return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.RolledBack, setup.ExpectedOwner,
+                        setup.ExpectedOwner, result.Error);
+                case TypedCheckoutCommitStatus.Rejected:
+                    return new TypedInventoryMoveOutcome(result.OwnerUnchanged ? TypedInventoryMoveStatus.RolledBack :
+                        TypedInventoryMoveStatus.Stale, setup.ExpectedOwner, result.OwnerUnchanged ? setup.ExpectedOwner : null, result.Error);
+                case TypedCheckoutCommitStatus.IntentMismatch:
+                    return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Stale, setup.ExpectedOwner, null, result.Error);
+                default:
+                    return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, setup.ExpectedOwner, null, result.Error);
+            }
+        }
+
+        static bool SameSetupLoadReceipt(SqliteStateOwnerReceipt a, SqliteStateOwnerReceipt b)
+            => a != null && b != null && a.CommitId == b.CommitId && a.Generation == b.Generation &&
+                a.LedgerRevision == b.LedgerRevision && a.ContentRevision == b.ContentRevision && a.PhysicsIdentity == b.PhysicsIdentity;
 
         static (TypedInventorySaleReceipt Command, TypedInventoryMoveOutcome Outcome) PrepareAndCommitSale(
             TypedSaveSlotBinding binding, SqliteStateOwnerReceipt owner, InventorySaleTransition sale, string operationId)

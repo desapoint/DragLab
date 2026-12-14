@@ -47,6 +47,7 @@ GENERATED_DIRS = (
     "reports/tempest-envelope-sequence-20261021/copied-capture",
     "reports/roster-cel-v1/copied-verification",
     "reports/player-fixtures",
+    "reports/player-fixtures/s10b-setup-load-activation-fixture",
     "reports/scene-fixtures",
     "reports/interface-screenshots",
     "reports/interface-comparison",
@@ -115,6 +116,7 @@ GENERATED_DIRS = (
     "reports/save-refactor/S10B/blueprint-handoff-cutover-fixture",
     "reports/save-refactor/S10B/setup-preview-staged-apply-fixture",
     "reports/save-refactor/S10B/setup-load-storage-fixture",
+    "reports/save-refactor/S10B/setup-load-activation-fixture",
 )
 VERSIONED_EVIDENCE = "reports/save-refactor/S06D2B1L1D/PHYSICAL_REACHABLE_MEMBERS.tsv"
 MIXTURE_EVIDENCE = "reports/mixture-backfire-20261020/case-summary.csv"

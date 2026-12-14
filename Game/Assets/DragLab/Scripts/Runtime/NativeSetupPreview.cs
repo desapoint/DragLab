@@ -21,14 +21,16 @@ namespace DragLab.Runtime
         internal SetupPlan Plan;
         internal CarInspection Current,Proposed;
         internal string Unavailable;
-        internal static NativeSetupPreview Capture(PlayerProfile profile,OwnedCar car,SavedVehicleSetup setup,NativePartPreviewCache cache=null)
+        internal static NativeSetupPreview Capture(PlayerProfile profile, OwnedCar car, SavedVehicleSetup setup,
+            NativePartPreviewCache cache = null, SetupPlan acceptedPlan = null)
         {
             var result=new NativeSetupPreview();
             if(car==null){result.Unavailable="Select a car in Garage to compare.";return result;}
-            result.Plan=SavedSetups.Preview(profile,car.instanceId,setup.id);
+            using var pricing = acceptedPlan == null ? SavedSetups.OpenSetupWorkingSet(profile) : null;
+            result.Plan = acceptedPlan ?? SavedSetups.Preview(profile, car.instanceId, setup.id, pricing);
             if(!string.IsNullOrEmpty(car.engineAssemblyId)){
-                cache?.Bind(profile,car);
-                result.Current=cache==null?NativePartBrowser.Inspect(InspectionBuild.Capture(profile,car),cache):cache.Inspection("current",()=>NativePartBrowser.Inspect(InspectionBuild.Capture(profile,car)));
+                result.Current = cache == null ? NativePartBrowser.Inspect(InspectionBuild.Capture(profile, car)) :
+                    cache.InspectSetupCurrent(profile, car);
             }
             if(result.Plan.resolution==null){result.Unavailable=string.Join("\n",result.Plan.errors);return result;}
             if(result.Current==null){result.Unavailable="Attach an engine to compare this setup.";return result;}
