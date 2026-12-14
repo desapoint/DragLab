@@ -9,7 +9,7 @@
 /Game/[Ll]ogs/
 /Game/UserSettings/
 /Game/Builds/
-/Game/build/
+/Game/[Bb]uild/
 /Game/.utmp/
 /Game/Il2CppOutputProject/
 /Game/.cxx/
@@ -261,7 +261,7 @@ __pycache__/
 /reports/**/[Ll]ogs/
 /reports/**/UserSettings/
 /reports/**/Builds/
-/reports/**/build/
+/reports/**/[Bb]uild/
 /reports/**/MemoryCaptures/
 /reports/**/Recordings/
 /reports/**/.utmp/

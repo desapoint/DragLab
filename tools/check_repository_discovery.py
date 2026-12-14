@@ -1,6 +1,7 @@
 """Check that repository discovery keeps tracked paths and prunes test output."""
 
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ GENERATED_DIRS = (
     ".aws",
     ".codex",
     "Game/Builds",
+    "Game/Build",
     "Game/Library",
     "Game/.gradle",
     "Game/Il2CppOutputProject",
@@ -84,6 +86,7 @@ GENERATED_DIRS = (
     "reports/copied-run/renamed-project/Logs",
     "reports/copied-run/renamed-project/UserSettings",
     "reports/copied-run/renamed-project/Builds",
+    "reports/another-run/renamed-project/Build",
     "reports/copied-run/renamed-project/build",
     "reports/copied-run/renamed-project/MemoryCaptures",
     "reports/copied-run/renamed-project/Recordings",
@@ -341,7 +344,16 @@ def main():
         config.write_text("--no-ignore\n--glob=*.cs\n", encoding="utf-8")
         with (fixture / ".rgignore").open("a", encoding="utf-8") as rules:
             rules.write("\n/Game/Assets/Ignored.cs\n/Game/Assets/Generated/\n")
-        with patch.dict("os.environ", {"RIPGREP_CONFIG_PATH": str(config)}):
+        # Keep the ripgrep override in its subprocess. Rebuilding os.environ
+        # on Windows can drop empty inherited Git config values.
+        run = subprocess.run
+
+        def run_with_rg_config(command, **options):
+            if command[0] == "rg":
+                options["env"] = {**os.environ, "RIPGREP_CONFIG_PATH": str(config)}
+            return run(command, **options)
+
+        with patch("repository_discovery.subprocess.run", side_effect=run_with_rg_config):
             direct = source_files(fixture, assets, ".cs")
             nested = source_files(fixture, assets, ".cs", recursive=True)
             vehicles = source_files(fixture, assets, ".asset")
