@@ -43,7 +43,7 @@ namespace DragLab.Infrastructure
             if (!File.Exists(authority)) AtomicText(authority, "7");
         }
 
-        static void CreateEmptySchema7Stage(string path)
+        internal static void CreateEmptySchema7Stage(string path)
         {
             RequirePreparedSelectedSchema7();
             CreateEmptySchema6Stage(path);
@@ -199,12 +199,12 @@ namespace DragLab.Infrastructure
             FailureInjection?.Invoke(stage + ":ddl");
 
             Schema4CheckoutTables.Insert(db, blueprintRows);
-            ApplySavedSetupColdProjection(db, originalCold, expectedCold);
+            ApplySelectedColdProjection(db, originalCold, expectedCold);
             FailureInjection?.Invoke(stage + ":legacy-stripped");
 
             var residualCold = Rows(db);
             Schema4ColdProjection.VerifyNoSavedSetups(residualCold.Values);
-            RequireSameLegacyRows(expectedCold, residualCold.Values);
+            RequireSameLegacyRows(expectedCold, residualCold.Values, "Schema 7 migration changed cold records outside the saved setup family.");
             var typed = ReadAllTypedRecords(db);
             var checkout = Schema4CheckoutTables.Read(db);
             RequireSameSavedSetupRows(blueprintRows, checkout.Where(row => TypedSavedSetupRecords.IsSavedSetupTable(row.TableName)));
@@ -241,12 +241,13 @@ namespace DragLab.Infrastructure
             FailureInjection?.Invoke(stage + ":validated");
         }
 
-        static void ApplySavedSetupColdProjection(SqliteNative db, Dictionary<string, StateRows.Row> original,
+        static void ApplySelectedColdProjection(SqliteNative db, Dictionary<string, StateRows.Row> original,
             List<StateRows.Row> expected)
         {
             var next = expected.ToDictionary(row => row.Id, StringComparer.Ordinal);
             using (var remove = db.Prepare("DELETE FROM state_records WHERE collection=? AND record_key=?"))
             using (var update = db.Prepare("UPDATE state_records SET ordinal=?,payload=? WHERE collection=? AND record_key=?"))
+            using (var insert = db.Prepare("INSERT INTO state_records(collection,record_key,ordinal,payload) VALUES(?,?,?,?)"))
             {
                 foreach (var prior in original.Values)
                 {
@@ -254,6 +255,8 @@ namespace DragLab.Infrastructure
                     else if (prior.order != replacement.order || prior.json != replacement.json)
                         update.Execute(replacement.order, replacement.json, prior.path, prior.key);
                 }
+                foreach (var row in expected)
+                    if (!original.ContainsKey(row.Id)) insert.Execute(row.path, row.key, row.order, row.json);
             }
         }
 
@@ -271,13 +274,13 @@ namespace DragLab.Infrastructure
                 throw new InvalidDataException(message);
         }
 
-        static void RequireSameLegacyRows(IEnumerable<StateRows.Row> expected, IEnumerable<StateRows.Row> actual)
+        static void RequireSameLegacyRows(IEnumerable<StateRows.Row> expected, IEnumerable<StateRows.Row> actual, string message)
         {
             var left = (expected ?? Array.Empty<StateRows.Row>()).ToDictionary(row => row.Id, StringComparer.Ordinal);
             var right = (actual ?? Array.Empty<StateRows.Row>()).ToDictionary(row => row.Id, StringComparer.Ordinal);
             if (left.Count != right.Count || left.Any(pair => !right.TryGetValue(pair.Key, out var row) ||
                 row.order != pair.Value.order || row.json != pair.Value.json))
-                throw new InvalidDataException("Schema 7 migration changed cold records outside the saved setup family.");
+                throw new InvalidDataException(message);
         }
 
         static void ApplySchema7Tables(SqliteNative db)

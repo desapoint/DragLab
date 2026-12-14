@@ -726,7 +726,7 @@ namespace DragLab.Infrastructure
                 }
             }
         }
-        static SqliteStateLoadResult ReadStateSnapshot(SqliteNative db,PlayerProfile migratedProfile,Func<SqliteStateLoadResult,PlayerProfile> materializeLoaded,out Dictionary<string,StateRows.Row> legacyRows,bool allowEmptyNull=false,bool verifyV3Relations=false,TypedStateRecord[] schema4Rows=null,IReadOnlyList<CheckoutReceiptDigest> receiptIntegrity=null)
+        static SqliteStateLoadResult ReadStateSnapshot(SqliteNative db,PlayerProfile migratedProfile,Func<SqliteStateLoadResult,PlayerProfile> materializeLoaded,out Dictionary<string,StateRows.Row> legacyRows,bool allowEmptyNull=false,bool verifyV3Relations=false,TypedStateRecord[] schema4Rows=null,IReadOnlyList<CheckoutReceiptDigest> receiptIntegrity=null,IEnumerable<StateRows.Row> legacyProfileRows=null)
         {
             if(int.TryParse(Meta(db,"profile_contract"),out int contract)&&contract>MechanicsOwnership.SaveVersion)
                 throw new NotSupportedException("Newer logical save contract; writes blocked.");
@@ -758,7 +758,9 @@ namespace DragLab.Infrastructure
                     throw new InvalidDataException("Validated profile is missing durable owner metadata.");
                 ownerReceipt=new SqliteStateOwnerReceipt(commit,generation,ledgerRevision,contentRevision,physicsIdentity);
             }
-            string legacyJson=legacyRows.Count==0&&typedData.Economy==null?"{}":StateRows.Restore(legacyRows.Values);
+            // The schema-8 owner-details extension participates in the same row
+            // authentication above and is applied separately to typed car cores.
+            string legacyJson=legacyRows.Count==0&&typedData.Economy==null?"{}":StateRows.Restore(legacyProfileRows??legacyRows.Values);
             var result=new SqliteStateLoadResult(legacyJson,typedData,commit,generation,ownerReceipt,migratedProfile);
             if(materializeLoaded!=null)
             {

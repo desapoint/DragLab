@@ -46,6 +46,12 @@ namespace DragLab.Infrastructure
         internal static TypedStateRecord[] ReadVehiclePurchaseRows(SqliteNative db)
             => ReadTables(db, VehiclePurchaseTables);
 
+        internal static TypedStateRecord[] ReadSchema8RetainedRows(SqliteNative db)
+            => ReadTables(db, Schema7Tables);
+
+        internal static bool IsVehiclePurchaseTable(string name)
+            => VehiclePurchaseByName.ContainsKey(name);
+
         internal static void InsertVehiclePurchaseRows(SqliteNative db, IReadOnlyList<TypedStateRecord> rows)
             => InsertTables(db, rows, VehiclePurchaseTables, VehiclePurchaseByName);
     }

@@ -64,7 +64,8 @@ namespace DragLab.Infrastructure
         // Restore into a private shell. The established typed part, mount, tune,
         // fluid and paint projections apply after this owner-core reconstruction.
         internal static void Restore(PlayerProfile staged, IReadOnlyList<TypedStateRecord> rows,
-            IReadOnlyList<(string Id, string Kind, string Definition)> ownerProjection, TypedStateRecord epoch)
+            IReadOnlyList<(string Id, string Kind, string Definition)> ownerProjection, TypedStateRecord epoch,
+            bool awaitingPhysicalAuthority = false)
         {
             if (staged?.inventory == null || staged.catalog == null)
                 throw new ArgumentException("A private profile with an inventory and authored catalog is required.", nameof(staged));
@@ -86,7 +87,7 @@ namespace DragLab.Infrastructure
             input.RequireConsumed();
             restored.firstPurchasePending = firstPurchase;
             ValidateGarageJobs(restored.cars, staged.business);
-            ValidateCatalogAndIdentities(restored, staged);
+            if (!awaitingPhysicalAuthority) ValidateCatalogAndIdentities(restored, staged);
 
             staged.cars = restored.cars;
             staged.engines = restored.engines;
@@ -96,6 +97,8 @@ namespace DragLab.Infrastructure
             staged.firstPurchasePending = firstPurchase;
             staged.inventory.market = partsMarket;
         }
+
+        internal static void ValidateMaterializedAuthority(PlayerProfile profile) => ValidateCatalogAndIdentities(profile, profile);
 
         static void ValidateCatalogAndIdentities(PlayerProfile restored, PlayerProfile staged)
         {

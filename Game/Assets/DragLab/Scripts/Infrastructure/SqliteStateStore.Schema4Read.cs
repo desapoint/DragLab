@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
 using UnityEngine;
@@ -68,11 +69,15 @@ namespace DragLab.Infrastructure
                 throw new InvalidDataException("Expected the exact schema 4 predecessor.");
             bool typedRebuilds = version >= SelectedSchema5Version;
             bool typedPaints = version >= SelectedSchema6Version;
-            bool typedSetups = version == SelectedSchema7Version;
+            bool typedSetups = version >= SelectedSchema7Version;
+            bool typedVehicles = version == SelectedSchema8Version;
             bool empty = db.Scalar("SELECT COUNT(*) FROM profile_economy") == "0";
             if (!empty && !verifiedVersion.HasValue) ValidateSelectedLogicalContract(db);
 
-            TypedStateRecord[] checkoutRows = Schema4CheckoutTables.Read(db);
+            TypedStateRecord[] checkoutRows = typedVehicles
+                ? Schema4CheckoutTables.ReadSchema8RetainedRows(db) : Schema4CheckoutTables.Read(db);
+            TypedStateRecord[] vehicleRows = typedVehicles
+                ? Schema4CheckoutTables.ReadVehiclePurchaseRows(db) : Array.Empty<TypedStateRecord>();
             var coldRows = Rows(db);
             Schema4ColdProjection.VerifyCold(coldRows.Values);
             if (typedRebuilds) Schema4ColdProjection.VerifyNoRebuilds(coldRows.Values);
@@ -83,8 +88,15 @@ namespace DragLab.Infrastructure
             long commit = VerifyMigrationClock(db, "commit_id", !empty);
             long revision = VerifyMigrationClock(db, "ledger_revision", !empty);
             var receiptIntegrity = TypedCheckoutReceiptStorage.ReadCanonicalHistory(db, generation, commit, revision);
-            if (empty && checkoutRows.Length != 0)
+            if (empty && (checkoutRows.Length != 0 || vehicleRows.Length != 0))
                 throw new InvalidDataException("Empty bootstrap contains schema 4 profile authority rows.");
+            IReadOnlyDictionary<string, string> vehicleDetails = null;
+            IEnumerable<StateRows.Row> legacyProfileRows = typedVehicles
+                ? Schema4ColdProjection.ConsumeSchema8OwnedCarDetails(coldRows.Values, vehicleRows
+                    .Where(row => row.TableName == TypedGarageRecords.CarTable).Select(row => row.ReadText("car_id")).ToArray(),
+                    out vehicleDetails)
+                : null;
+            var authorityRows = typedVehicles ? checkoutRows.Concat(vehicleRows).ToArray() : checkoutRows;
             return ReadStateSnapshot(db, null, loaded =>
             {
                 if (loaded.TypedData == null || loaded.TypedData.Economy == null)
@@ -92,6 +104,16 @@ namespace DragLab.Infrastructure
                 var cold = JsonUtility.FromJson<PlayerProfile>(loaded.LegacyJson);
                 if (cold == null) throw new InvalidDataException("Schema 4 cold profile could not be decoded.");
                 cold.storageCommit = loaded.Commit;
+                if (typedVehicles)
+                {
+                    var epochs = checkoutRows.Where(row => row.TableName == TypedMarketRecords.EpochTable).ToArray();
+                    if (epochs.Length != 1) throw new InvalidDataException("Exactly one commerce epoch is required in schema 8.");
+                    var owners = db.Query("SELECT id,kind,definition_id FROM owners")
+                        .Select(row => (row[0], row[1], row[2])).ToArray();
+                    cold.catalog = catalog;
+                    TypedVehiclePurchaseProjection.Restore(cold, vehicleRows, owners, epochs[0], awaitingPhysicalAuthority: true);
+                    Schema4ColdProjection.ApplySchema8OwnedCarDetails(cold, vehicleDetails);
+                }
                 // Restore placement/physical authority before v3 fluid/economy payloads.
                 Schema4CheckoutProfile.Restore(cold, checkoutRows);
                 if (typedRebuilds) TypedEngineRebuildRecords.Restore(cold, checkoutRows, catalog);
@@ -99,9 +121,10 @@ namespace DragLab.Infrastructure
                 if (typedSetups) cold.savedSetups = new List<SavedVehicleSetup>(
                     TypedSavedSetupRecords.Restore(checkoutRows, catalog));
                 loaded.TypedData.ApplyTo(cold);
+                if (typedVehicles) TypedVehiclePurchaseProjection.ValidateMaterializedAuthority(cold);
                 LegacyProfileDecoder.ValidateLoadedV12(cold, catalog);
                 return cold;
-            }, out _, true, true, checkoutRows, receiptIntegrity);
+            }, out _, true, true, authorityRows, receiptIntegrity, legacyProfileRows);
         }
 
         // Recover a retained command from a verified primary without running the
@@ -171,11 +194,12 @@ namespace DragLab.Infrastructure
                 throw new InvalidDataException("Expected the exact schema 4 predecessor.");
         }
 
-        static int VerifySelectedAuthorityIdentity(SqliteNative db, bool allowSchema7 = false)
+        static int VerifySelectedAuthorityIdentity(SqliteNative db, bool allowSchema7 = false, bool allowSchema8 = false)
         {
             string storedVersion = db.Scalar("PRAGMA user_version");
             bool schema7 = allowSchema7 && storedVersion == SelectedSchema7Version.ToString(CultureInfo.InvariantCulture);
-            if ((!IsSelectedAuthorityVersion(storedVersion) && !schema7) ||
+            bool schema8 = allowSchema8 && storedVersion == SelectedSchema8Version.ToString(CultureInfo.InvariantCulture);
+            if ((!IsSelectedAuthorityVersion(storedVersion) && !schema7 && !schema8) ||
                 db.Scalar("PRAGMA application_id") != ApplicationId.ToString(CultureInfo.InvariantCulture))
                 throw new InvalidDataException("Selected save database identity is invalid.");
             int version = int.Parse(storedVersion, CultureInfo.InvariantCulture);
@@ -194,10 +218,14 @@ namespace DragLab.Infrastructure
                 (history[5][0] != "6" || history[5][1] != TypedCarPaintRecord.Schema6MigrationName ||
                     history[5][2] != TypedCarPaintRecord.Schema6MigrationChecksum))
                 throw new NotSupportedException("Schema 6 car paint migration history does not match this build.");
-            if (schema7 &&
+            if (version >= SelectedSchema7Version &&
                 (history[6][0] != "7" || history[6][1] != SelectedSchema7MigrationName ||
                     history[6][2] != SelectedSchema7MigrationChecksum))
                 throw new NotSupportedException("Schema 7 saved setup migration history does not match this build.");
+            if (schema8 &&
+                (history[7][0] != "8" || history[7][1] != SelectedSchema8MigrationName ||
+                    history[7][2] != SelectedSchema8MigrationChecksum))
+                throw new NotSupportedException("Schema 8 vehicle purchase migration history does not match this build.");
             RequireTriggerFreeMigrationSchema(db);
             return version;
         }
