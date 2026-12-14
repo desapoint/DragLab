@@ -22,6 +22,24 @@ namespace DragLab.Domain.Mechanics
         // No Unity objects, catalog mutations or JsonUtility calls cross the boundary.
         sealed class DetachedInput {internal PartDefinition part;internal string key;}
         sealed class DetachedGroup {internal string representative;internal List<string> ids;internal int maximum;internal bool deliverable;}
+        sealed class TypedProductComparer : IEqualityComparer<PartProductValue>
+        {
+            internal static readonly TypedProductComparer Instance = new TypedProductComparer();
+
+            public bool Equals(PartProductValue left, PartProductValue right)
+            {
+                if (!left.TryProductEquivalent(right, out bool equivalent))
+                    throw new InvalidOperationException("Typed market grouping could not compare an authored product value.");
+                return equivalent;
+            }
+
+            public int GetHashCode(PartProductValue value)
+            {
+                if (!value.TryGetProductHashCode(out int hash))
+                    throw new InvalidOperationException("Typed market grouping does not support an authored product value.");
+                return hash;
+            }
+        }
         sealed class GroupDraft
         {
             internal PartDefinition definition;
@@ -291,29 +309,52 @@ namespace DragLab.Domain.Mechanics
 
         static DetachedGroup[] BuildDetachedGroups(DetachedInput[] inputs,VehicleSpec[] specs)
         {
-            // Exactly the former LINQ semantics: default-comparer Min for the
-            // group order, ordinal ID for the representative and alias list.
-            var source=inputs.GroupBy(d=>d.key,StringComparer.Ordinal)
-                .OrderBy(g=>g.Min(d=>d.part.id),StringComparer.Ordinal).ToArray();
-            var groups=new DetachedGroup[source.Length];
-            for(int i=0;i<source.Length;i++)
+            var partition = inputs.GroupBy(input => input.key, StringComparer.Ordinal)
+                .Select(group => group.Select(input => input.part));
+            return FitOrderedGroups(partition, specs).Select(group => new DetachedGroup
             {
-                var sourceGroup=source[i];
-                var definition=sourceGroup.OrderBy(d=>d.part.id,StringComparer.Ordinal).First().part;
-                bool fitting=false;int maximum=1;
-                foreach(var spec in specs)
-                    if(MechanicalCatalog.FitsDetached(spec,definition))
-                    {
-                        fitting=true;
-                        maximum=Math.Max(maximum,PartsMarket.Count(spec,definition));
-                    }
-                groups[i]=new DetachedGroup{
-                    representative=definition.id,
-                    ids=sourceGroup.Select(d=>d.part.id).OrderBy(id=>id,StringComparer.Ordinal).ToList(),
-                    maximum=maximum,deliverable=fitting
+                representative = group.definition.id, ids = group.ids,
+                maximum = group.maximum, deliverable = group.deliverable
+            }).ToArray();
+        }
+
+        // Inputs and specs must already be detached managed copies. ProductKey
+        // text is only an equality token in the legacy path; typed values replace
+        // it here without changing representative choice or market ordering.
+        internal static Group[] BuildTypedGroups(PartDefinition[] detachedDefinitions, VehicleSpec[] detachedSpecs)
+        {
+            if (detachedDefinitions == null) throw new ArgumentNullException(nameof(detachedDefinitions));
+            if (detachedSpecs == null) throw new ArgumentNullException(nameof(detachedSpecs));
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var definition in detachedDefinitions)
+                if (string.IsNullOrEmpty(definition?.id) || !ids.Add(definition.id))
+                    throw new InvalidOperationException("Typed market grouping requires distinct authored definition IDs.");
+            var partition = detachedDefinitions.GroupBy(PartProductValue.Capture, TypedProductComparer.Instance);
+            return FitOrderedGroups(partition, detachedSpecs).ToArray();
+        }
+
+        static IEnumerable<Group> FitOrderedGroups(IEnumerable<IEnumerable<PartDefinition>> partition, VehicleSpec[] specs)
+        {
+            // LINQ Min uses Comparer<string>.Default; the resulting group minima
+            // are ordered ordinally, matching the legacy GroupBy/OrderBy path.
+            foreach (var group in partition.OrderBy(group => group.Min(definition => definition.id), StringComparer.Ordinal))
+            {
+                var aliases = group.OrderBy(definition => definition.id, StringComparer.Ordinal).ToArray();
+                var representative = aliases[0];
+                bool fitting = false;
+                int maximum = 1;
+                foreach (var spec in specs)
+                {
+                    if (!MechanicalCatalog.FitsDetached(spec, representative)) continue;
+                    fitting = true;
+                    maximum = Math.Max(maximum, PartsMarket.Count(spec, representative));
+                }
+                yield return new Group
+                {
+                    definition = representative, ids = aliases.Select(definition => definition.id).ToList(),
+                    maximum = maximum, deliverable = fitting
                 };
             }
-            return groups;
         }
         internal static void ClearForVerification(MechanicalCatalog catalog)=>layouts.Remove(catalog);
 
