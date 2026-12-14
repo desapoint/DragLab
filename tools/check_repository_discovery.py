@@ -121,6 +121,8 @@ GENERATED_DIRS = (
     "reports/save-refactor/S10C/typed-market-layout-fixture",
     "reports/save-refactor/S10C/vehicle-purchase-market-fixture-20261214-131842417",
     "reports/save-refactor/S10C/vehicle-purchase-market-package-20261214-131842417",
+    "reports/save-refactor/S10C/schema8-vehicle-codec-20261214-170904-371",
+    "reports/save-refactor/S10C/schema8-codec-package-20261214-170904-371",
     "reports/v8-backfire-matrix-20261020/copied-run",
     "reports/bison-backfire-versions-20261020/copied-run",
     "reports/intake-levels-20261020/minus15db/copied-run",

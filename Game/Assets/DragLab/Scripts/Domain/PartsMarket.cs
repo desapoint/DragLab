@@ -673,7 +673,13 @@ namespace DragLab.Domain.Mechanics
             using (CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PartsMarketIdentityValidation))
                 ids=ExistingMarketIdentitySet(p);
             using var engineTiming=CartQueryWorkTiming.Measure(CartQueryWorkTiming.Phase.PartsMarketEngineValidation);
-            foreach(var o in m.engines){if(o==null||string.IsNullOrWhiteSpace(o.id)||!ids.Add(o.id)||!ids.Add(o.engine?.instanceId??"")||o.quantity<0||o.quantity>3||o.used&&o.quantity>1||o.price<1||o.engine==null||o.engine.vehicleDefinitionId!=o.model||!string.IsNullOrEmpty(o.engine.parentVehicleId)||o.parts==null||o.parts.Count==0||o.engine.slots==null||o.engine.slots.Count!=o.parts.Count)return "Invalid engine stock.";
+            return ValidatePreparedEngineOffers(m.engines,profileCatalog,ids,validatePart);
+        }
+
+        internal static string ValidatePreparedEngineOffers(List<EngineOffer> offers, ICartCatalogRead profileCatalog,
+            HashSet<string> ids, Func<PartInstance, string> validatePart)
+        {
+            foreach(var o in offers){if(o==null||string.IsNullOrWhiteSpace(o.id)||!ids.Add(o.id)||!ids.Add(o.engine?.instanceId??"")||o.quantity<0||o.quantity>3||o.used&&o.quantity>1||o.price<1||o.engine==null||o.engine.vehicleDefinitionId!=o.model||!string.IsNullOrEmpty(o.engine.parentVehicleId)||o.parts==null||o.parts.Count==0||o.engine.slots==null||o.engine.slots.Count!=o.parts.Count)return "Invalid engine stock.";
                 var map=new Dictionary<PartCategory,string>();foreach(var i in o.parts){var d=profileCatalog.FindDefinition(i.definitionId);if(d==null||!MechanicalCatalog.EngineSlot(d.category)||!profileCatalog.FitsModel(o.model,d)||(validatePart==null?i.Validate():validatePart(i))!=null||!ids.Add(i.instanceId)||i.ownerId!=o.engine.instanceId||i.location!=PartLocation.Assembly||map.ContainsKey(d.category)||!o.engine.slots.Any(s=>s.partInstanceId==i.instanceId&&s.slot==d.category.ToString()))return "Invalid offered engine component.";map.Add(d.category,d.id);foreach(var e in i.condition.elements)if(!ids.Add(e.id)||!EngineElements.FaultAllowed(d.category,e))return "Invalid offered engine descendant.";}
                 if(profileCatalog.Recipe(o.model).Any(v=>MechanicalCatalog.EngineSlot(v.Key)&&!map.ContainsKey(v.Key))||o.engine.fluids==null||o.engine.fluids.Validate(profileCatalog.Spec(o.model).fluids)!=null||o.engine.tune==null)return "Incomplete offered engine.";
             }return null;

@@ -99,11 +99,14 @@ namespace DragLab.Infrastructure
         internal static bool Contains(string table) => table != null && ByName.ContainsKey(table);
 
         internal static TypedStateRecord[] Read(SqliteNative db)
+            => ReadTables(db, null);
+
+        static TypedStateRecord[] ReadTables(SqliteNative db, IReadOnlyList<Table> tables)
         {
             if (db == null) throw new ArgumentNullException(nameof(db));
             if (!db.IsInTransaction) throw new InvalidOperationException("Schema 4 checkout reads require a caller-owned transaction.");
             var result = new List<TypedStateRecord>();
-            foreach (var table in TablesFor(db))
+            foreach (var table in tables ?? TablesFor(db))
             {
                 var rows = db.QueryValues(table.SelectSql, BlobByteLimit(table.Name));
                 foreach (var values in rows)
@@ -120,6 +123,10 @@ namespace DragLab.Infrastructure
         }
 
         internal static void Insert(SqliteNative db, IReadOnlyList<TypedStateRecord> rows)
+            => InsertTables(db, rows, Schema7Tables, ByName);
+
+        static void InsertTables(SqliteNative db, IReadOnlyList<TypedStateRecord> rows,
+            IReadOnlyList<Table> tables, IReadOnlyDictionary<string, Table> byName)
         {
             if (db == null) throw new ArgumentNullException(nameof(db));
             if (rows == null) throw new ArgumentNullException(nameof(rows));
@@ -129,13 +136,13 @@ namespace DragLab.Infrastructure
             foreach (var row in rows)
             {
                 if (row == null) throw new ArgumentException("Rows cannot contain null.", nameof(rows));
-                if (!ByName.TryGetValue(row.TableName, out var table)) throw new InvalidDataException("Unknown schema 4 profile table: " + row.TableName);
+                if (!byName.TryGetValue(row.TableName, out var table)) throw new InvalidDataException("Unknown schema 4 profile table: " + row.TableName);
                 Validate(table, row);
                 if (!keys.Add((table.Name, row.RecordKey))) throw new InvalidDataException("Duplicate schema 4 row key: " + table.Name + ".");
                 if (!validated.TryGetValue(table, out var group)) validated.Add(table, group = new List<TypedStateRecord>());
                 group.Add(row);
             }
-            foreach (var table in Schema7Tables)
+            foreach (var table in tables)
             {
                 if (!validated.TryGetValue(table, out var group)) continue;
                 using (var statement = db.Prepare(table.InsertSql))
@@ -366,7 +373,8 @@ namespace DragLab.Infrastructure
             return TypedStateEncoding.CompositeKey(table.Key.Select(index => fields[index]).ToArray());
         }
 
-        static int BlobByteLimit(string table) => table == TypedActiveTuneRecord.Table || table == TypedSavedSetupRecords.BlueprintTable
+        static int BlobByteLimit(string table) => table == TypedActiveTuneRecord.Table || table == TypedSavedSetupRecords.BlueprintTable ||
+            table == "vehicle_dealer_offers" || table == "prepared_engine_offers"
             ? TypedActiveTuneRecord.MaximumPayloadBytes : 0;
 
         static void Validate(Table table, TypedStateRecord row)
@@ -380,7 +388,7 @@ namespace DragLab.Infrastructure
                 if (!string.Equals(fields[i].Name, table.Columns[i], StringComparison.Ordinal) ||
                     (fields[i].Kind == TypedStateValueKind.Null ? char.IsUpper(kind) : char.ToUpperInvariant(kind) != KindChar(fields[i].Kind)))
                     throw new InvalidDataException("Unexpected schema 4 field shape in " + table.Name + ".");
-                if ((table.Name == TypedActiveTuneRecord.Table || table.Name == TypedSavedSetupRecords.BlueprintTable) && fields[i].Kind == TypedStateValueKind.Blob &&
+                if (BlobByteLimit(table.Name) > 0 && fields[i].Kind == TypedStateValueKind.Blob &&
                     (fields[i].BlobBytes.Length < TypedActiveTuneRecord.BasePayloadBytes || fields[i].BlobBytes.Length > TypedActiveTuneRecord.MaximumPayloadBytes))
                     throw new InvalidDataException("Active tune BLOB is outside its versioned bounds.");
             }

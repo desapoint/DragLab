@@ -1,0 +1,467 @@
+#if UNITY_EDITOR
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using DragLab.Domain;
+using DragLab.Domain.Mechanics;
+using DragLab.Infrastructure;
+using UnityEngine;
+
+namespace DragLab.Runtime
+{
+    /// <summary>Isolated codec, SQLite, and owner-projection checks for dormant schema 8.</summary>
+    public static class Schema8VehiclePurchaseCodecChecks
+    {
+        const int Seed = 20261214;
+        const long Now = 638000000000000000L;
+        static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+
+        public static void RunStandalone(string outputFolder, StringBuilder report)
+        {
+            if (string.IsNullOrWhiteSpace(outputFolder)) throw new ArgumentException("A unique schema-8 codec output folder is required.", nameof(outputFolder));
+            if (report == null) throw new ArgumentNullException(nameof(report));
+            if (File.Exists(Path.Combine(outputFolder, "verification.txt"))) throw new IOException("Refusing to overwrite schema-8 codec evidence.");
+            Directory.CreateDirectory(outputFolder);
+            string database = Path.Combine(outputFolder, "schema8-codec.sqlite3");
+            if (File.Exists(database)) throw new IOException("Refusing to overwrite the schema-8 codec database.");
+            int assertions = 0;
+            void Check(bool pass, string message)
+            {
+                assertions++;
+                report.AppendLine((pass ? "PASS " : "FAIL ") + message);
+                if (!pass) throw new InvalidDataException("Schema-8 vehicle codec: " + message);
+            }
+
+            report.AppendLine("S10C_SCHEMA8_VEHICLE_PURCHASE_CODEC_V1");
+            report.AppendLine("Unity=" + Application.unityVersion + " SQLite=" + SqliteNative.Version);
+            try
+            {
+                var catalog = MechanicsTransactions.Catalog();
+                if (catalog == null || catalog.parts == null || catalog.parts.Count == 0)
+                    throw new InvalidOperationException("Authored mechanics catalogue is unavailable.");
+
+                var empty = NewProfile(catalog);
+                var emptyRows = TypedVehiclePurchaseProjection.Capture(empty);
+                CheckRoundTrip(empty, emptyRows, catalog, outputFolder, "first-purchase-empty", Check);
+                Check(!emptyRows.Any(row => row.TableName == "owned_car_core") && empty.firstPurchasePending,
+                    "First-purchase profile keeps empty garage and pending flag");
+
+                var owner = NewProfile(catalog);
+                var starter = owner.vehicleStock.listings.FirstOrDefault(item => item.firstStarter)
+                    ?? throw new InvalidDataException("Seeded market has no starter listing.");
+                string carId = VehicleCollection.Buy(owner, catalog, starter);
+                owner.revision++;
+                var car = owner.cars.Single(item => item.instanceId == carId);
+                car.customName = "Équipe Juniper 漢";
+                car.usedHistory.Add("Dealer record — naïve café 漢");
+                owner.engines.Single(item => item.instanceId == car.engineAssemblyId).customName = "Moteur 夜";
+                var holdItem = owner.inventory.dealer.First(item => item.Id != null);
+                CartReservations.Capture(owner, car.instanceId, new[]
+                {
+                    new PartCartLine { action = CartAction.BuyUsed, assetId = holdItem.Id }
+                });
+                Check(CartReservations.HoldsUsed(owner, holdItem.Id), "Owned test profile has an active used stock reservation");
+
+                var used = owner.vehicleStock.listings.FirstOrDefault(item => item.used)
+                    ?? throw new InvalidDataException("Seeded post-purchase market has no used listing.");
+                if (!used.inspected) VehicleInspection.Reveal(owner, used);
+                used.historyNotes.Add("Inspection — très propre 漢");
+                // IEEE negative zero is a valid zero fuel sentinel in the value codec.
+                used.fuel.litres = BitConverter.Int64BitsToDouble(long.MinValue);
+
+                if (owner.inventory.market.engines.Count == 0)
+                {
+                    uint random = 0x51A8C0DE;
+                    owner.inventory.market.engines.Add(PartsMarket.CreateEngineOffer(owner, car.vehicleId, false,
+                        "schema8-engine-offer", ref random));
+                }
+                var engineOffer = owner.inventory.market.engines[0];
+                Check(engineOffer.engine != null && engineOffer.parts.Count > 0,
+                    "Prepared engine offer includes its exact assembly and fitted hardware");
+
+                var rows = TypedVehiclePurchaseProjection.Capture(owner);
+                Check(rows.Any(row => row.TableName == "vehicle_dealer_offers" && row.ReadInt64("used") == 1 && row.ReadInt64("inspected") == 1),
+                    "Inspected used seller offer is included");
+                Check(rows.Any(row => row.TableName == "prepared_engine_offers"), "Prepared engine offer is included");
+                Check(rows.Any(row => row.TableName == "owned_car_history_notes" && row.ReadText("note").Contains("漢")),
+                    "Owned-car Unicode history is captured exactly");
+                Check(rows.Any(row => row.TableName == "vehicle_offer_history_notes" && row.ReadText("note_text").Contains("漢")),
+                    "Seller Unicode history is captured exactly");
+                var negativeZero = rows.Single(row => row.TableName == "vehicle_dealer_offers"
+                    && row.ReadText("offer_id") == used.listingId);
+                Check(negativeZero.ReadInt64("fuel_litres_bits") == long.MinValue,
+                    "Negative-zero seller fuel sentinel retains its IEEE bits");
+                CheckSellerPhysicalShape(owner, Check);
+
+                CheckSchema7Effective(owner, catalog, outputFolder, Check);
+                CheckRoundTrip(owner, rows, catalog, outputFolder, "purchased-garage", Check);
+                CheckRejected(owner, catalog, "duplicate row", rows.Concat(new[] { rows[0] }).ToArray(), Check);
+                var core = rows.First(row => row.TableName == "owned_car_core");
+                var damagedCore = ReplaceField(core, TypedStateField.Text("definition_id", "corrupt-model"));
+                CheckRejected(owner, catalog, "corrupt authenticated core row",
+                    rows.Select(row => ReferenceEquals(row, core) ? damagedCore : row).ToArray(), Check);
+                var ownerProjection = Owners(owner);
+                var wrongModel = ownerProjection.ToArray();
+                int carOwner = Array.FindIndex(wrongModel, item => item.Kind == "car");
+                wrongModel[carOwner] = (wrongModel[carOwner].Id, "car", "compatible-but-wrong-model");
+                CheckRestoreRejected(owner, rows, wrongModel, "owner definition substitution", Check);
+                var wrongKind = ownerProjection.ToArray();
+                wrongKind[carOwner] = (wrongKind[carOwner].Id, "engine", wrongKind[carOwner].Definition);
+                CheckRestoreRejected(owner, rows, wrongKind, "owner kind substitution", Check);
+
+                CheckSqlite(database, rows, owner, catalog, Check);
+                report.AppendLine("RESULT PASS assertions=" + assertions.ToString(CultureInfo.InvariantCulture));
+                Debug.Log("Schema-8 vehicle purchase codec checks passed: " + outputFolder);
+            }
+            catch (Exception error)
+            {
+                report.AppendLine("RESULT FAIL assertions=" + assertions.ToString(CultureInfo.InvariantCulture));
+                report.AppendLine(error.ToString());
+                throw;
+            }
+            finally
+            {
+                File.WriteAllText(Path.Combine(outputFolder, "verification.txt"), report.ToString(), Utf8);
+            }
+        }
+
+        static PlayerProfile NewProfile(MechanicalCatalog catalog)
+        {
+            var profile = PlayerProfile.NewGame(Now);
+            profile.catalog = catalog;
+            profile.cash = 100000000;
+            profile.reputation = 100000;
+            VehicleListings.Initialize(profile, catalog, Seed);
+            MechanicsOwnership.Ensure(profile, catalog);
+            return profile;
+        }
+
+        static (string Id, string Kind, string Definition)[] Owners(PlayerProfile profile)
+            => profile.cars.Select(car => (car.instanceId, "car", car.vehicleId))
+                .Concat(profile.engines.Select(engine => (engine.instanceId, "engine", engine.vehicleDefinitionId))).ToArray();
+
+        static void CheckRoundTrip(PlayerProfile source, TypedStateRecord[] rows, MechanicalCatalog catalog,
+            string outputFolder, string label, Action<bool, string> check)
+        {
+            var shell = PlayerProfile.NewGame(Now);
+            shell.catalog = catalog;
+            shell.business = source.business;
+            var hold = shell.inventory.cart = source.inventory.cart?.Copy();
+            TypedVehiclePurchaseProjection.Restore(shell, rows.Reverse().ToArray(), Owners(source),
+                TypedMarketRecords.CaptureEpoch(source.inventory.market, source.vehicleStock));
+            var recaptured = TypedVehiclePurchaseProjection.Capture(shell);
+            check(rows.Select(row => row.HashHex()).OrderBy(hash => hash, StringComparer.Ordinal)
+                .SequenceEqual(recaptured.Select(row => row.HashHex()).OrderBy(hash => hash, StringComparer.Ordinal)),
+                label + " canonical row hashes survive capture, reverse-order restore, and recapture");
+            check(source.cars.Select(car => car.instanceId).SequenceEqual(shell.cars.Select(car => car.instanceId))
+                && source.engines.Select(engine => engine.instanceId).SequenceEqual(shell.engines.Select(engine => engine.instanceId)),
+                label + " owner list order is restored from authenticated core ordinals");
+            check(source.vehicleStock.listings.Select(offer => offer.listingId).SequenceEqual(shell.vehicleStock.listings.Select(offer => offer.listingId))
+                && source.inventory.market.engines.Select(offer => offer.id).SequenceEqual(shell.inventory.market.engines.Select(offer => offer.id)),
+                label + " vehicle and prepared-engine offer ordering survives");
+            if (hold != null)
+                check(ReferenceEquals(hold, shell.inventory.cart) && CartReservations.Active(shell) &&
+                    hold.lines.All(line => CartReservations.HoldsUsed(shell, line.assetId)),
+                    label + " preserves the existing reservation against the restored market clock");
+            foreach (var sourceOffer in source.vehicleStock.listings)
+            {
+                var restoredOffer = shell.vehicleStock.listings.Single(offer => offer.listingId == sourceOffer.listingId);
+                check(SamePhysicalParts(sourceOffer.parts, restoredOffer.parts),
+                    label + " seller physical member bits, array shapes, and order survive for " + sourceOffer.listingId);
+            }
+            foreach (var sourceOffer in source.inventory.market.engines)
+            {
+                var restoredOffer = shell.inventory.market.engines.Single(offer => offer.id == sourceOffer.id);
+                check(SamePhysicalParts(sourceOffer.parts, restoredOffer.parts),
+                    label + " prepared-engine physical member bits, array shapes, and order survive for " + sourceOffer.id);
+            }
+        }
+
+        static void CheckRejected(PlayerProfile owner, MechanicalCatalog catalog,
+            string label, IReadOnlyList<TypedStateRecord> corrupt, Action<bool, string> check)
+        {
+            bool rejected = false;
+            try
+            {
+                var shell = PlayerProfile.NewGame(Now); shell.catalog = catalog;
+                TypedVehiclePurchaseProjection.Restore(shell, corrupt, Owners(owner),
+                    TypedMarketRecords.CaptureEpoch(owner.inventory.market, owner.vehicleStock));
+            }
+            catch (InvalidDataException) { rejected = true; }
+            check(rejected, label + " rejected before publication");
+        }
+
+        static void CheckRestoreRejected(PlayerProfile owner, IReadOnlyList<TypedStateRecord> rows,
+            IReadOnlyList<(string Id, string Kind, string Definition)> owners, string label, Action<bool, string> check)
+        {
+            bool rejected = false;
+            try
+            {
+                var shell = PlayerProfile.NewGame(Now); shell.catalog = owner.catalog;
+                TypedVehiclePurchaseProjection.Restore(shell, rows, owners,
+                    TypedMarketRecords.CaptureEpoch(owner.inventory.market, owner.vehicleStock));
+            }
+            catch (InvalidDataException) { rejected = true; }
+            check(rejected, label + " rejected against authenticated cores");
+        }
+
+        static void CheckSchema7Effective(PlayerProfile owner, MechanicalCatalog catalog, string outputFolder,
+            Action<bool, string> check)
+        {
+            string path = Path.Combine(outputFolder, "schema7-effective-predecessor.sqlite3");
+            if (File.Exists(path)) throw new IOException("Refusing to overwrite the schema-7 codec predecessor.");
+            SqliteStateStore.PrepareSelectedSchema7();
+            var snapshot = SqliteStateStore.CaptureSchema4Legacy(owner, Application.version, null,
+                SqliteStateStore.SelectedSchema7Version);
+            SqliteStateStore.WriteSelectedSchema4(path, snapshot);
+            var loaded = SqliteStateStore.ReadSelectedSchema7(path, catalog).LoadedProfile
+                ?? throw new InvalidDataException("Authenticated schema-7 effective predecessor did not load a profile.");
+            loaded.catalog = catalog;
+            check(SqliteStateStore.CurrentSelectedSchemaVersion == SqliteStateStore.SelectedSchema7Version,
+                "Schema-8 codec checkpoint keeps selected routing active on authenticated schema 7");
+            var effectiveRows = TypedVehiclePurchaseProjection.Capture(loaded);
+            CheckRoundTrip(loaded, effectiveRows, catalog, outputFolder, "schema7-authenticated-effective", check);
+        }
+
+        static void CheckSellerPhysicalShape(PlayerProfile source, Action<bool, string> check)
+        {
+            var rows = TypedVehiclePurchaseProjection.Capture(source);
+            foreach (var offer in source.vehicleStock.listings)
+            {
+                var ordered = offer.parts.Select((part, index) => PhysicalShape(part, index)).ToArray();
+                check(ordered.Select(item => item.Order).SequenceEqual(Enumerable.Range(0, ordered.Length)),
+                    "Seller part order is explicit for " + offer.listingId);
+                foreach (var part in offer.parts)
+                {
+                    var condition = part.condition;
+                    int expectedArrayKind = condition.elements == null ? 0
+                        : condition.elements.GetType() == typeof(TireCondition[]) ? 2 : 1;
+                    var conditionRow = rows.Single(row => row.TableName == "seller_part_conditions"
+                        && row.ReadText("part_id") == part.instanceId);
+                    check(conditionRow.ReadInt64("member_array_kind") == expectedArrayKind,
+                        "Seller null/engine/tire member-array discriminator is explicit for " + part.instanceId);
+                    check(condition.elements == null || condition.elements.Select(member => member.id).Distinct(StringComparer.Ordinal).Count() == condition.elements.Length,
+                        "Seller element identities are distinct and ordered for " + part.instanceId);
+                    check(condition.tires == null || condition.tires.Select(member => member.id).Distinct(StringComparer.Ordinal).Count() == condition.tires.Length,
+                        "Seller tire identities are distinct and ordered for " + part.instanceId);
+                }
+            }
+        }
+
+        static (int Order, string Id) PhysicalShape(PartInstance part, int order) => (order, part.instanceId);
+
+        static bool SamePhysicalParts(IReadOnlyList<PartInstance> left, IReadOnlyList<PartInstance> right)
+        {
+            if (left == null || right == null || left.Count != right.Count) return left == null && right == null;
+            for (int i = 0; i < left.Count; i++)
+            {
+                var a = left[i]; var b = right[i];
+                if (a == null || b == null || a.instanceId != b.instanceId || a.definitionId != b.definitionId || a.slot != b.slot
+                    || a.location != b.location || a.ownerId != b.ownerId || a.storageId != b.storageId
+                    || !SameCondition(a.condition, b.condition)
+                    || !SameMembers(a.condition.elements, b.condition.elements) || !SameMembers(a.condition.tires, b.condition.tires)) return false;
+            }
+            return true;
+        }
+
+        static bool SameMembers(EngineElement[] left, EngineElement[] right)
+        {
+            if (left == null || right == null) return left == null && right == null;
+            if (left.GetType() != right.GetType() || left.Length != right.Length) return false;
+            for (int i = 0; i < left.Length; i++)
+                if (left[i] == null || right[i] == null || left[i].id != right[i].id || left[i].definitionId != right[i].definitionId
+                    || left[i].role != right[i].role || left[i].cylinder != right[i].cylinder || left[i].valve != right[i].valve
+                    || left[i].fault != right[i].fault || BitConverter.SingleToInt32Bits(left[i].severity) != BitConverter.SingleToInt32Bits(right[i].severity)
+                    || !SameDouble(left[i].health, right[i].health)
+                    || !SameDouble(left[i].wearRemainder, right[i].wearRemainder)) return false;
+            return true;
+        }
+
+        static bool SameMembers(TireCondition[] left, TireCondition[] right)
+        {
+            if (left == null || right == null) return left == null && right == null;
+            if (left.Length != right.Length) return false;
+            for (int i = 0; i < left.Length; i++)
+                if (left[i] == null || right[i] == null || left[i].id != right[i].id || left[i].definitionId != right[i].definitionId
+                    || left[i].failed != right[i].failed || left[i].failureReason != right[i].failureReason
+                    || !SameDouble(left[i].health, right[i].health) || !SameDouble(left[i].consumedLife, right[i].consumedLife)
+                    || !SameDouble(left[i].temperatureC, right[i].temperatureC) || !SameDouble(left[i].slipEnergyJ, right[i].slipEnergyJ)
+                    || !SameDouble(left[i].distanceM, right[i].distanceM) || !SameDouble(left[i].lastContactWorkJ, right[i].lastContactWorkJ)
+                    || !SameDouble(left[i].runningSeconds, right[i].runningSeconds)
+                    || left[i].role != right[i].role || left[i].cylinder != right[i].cylinder || left[i].valve != right[i].valve
+                    || left[i].fault != right[i].fault || BitConverter.SingleToInt32Bits(left[i].severity) != BitConverter.SingleToInt32Bits(right[i].severity)
+                    || !SameDouble(left[i].wearRemainder, right[i].wearRemainder)) return false;
+            return true;
+        }
+
+        static bool SameCondition(ComponentCondition left, ComponentCondition right)
+            => left != null && right != null && BitConverter.SingleToInt32Bits(left.health) == BitConverter.SingleToInt32Bits(right.health)
+                && left.failed == right.failed && left.failureReason == right.failureReason
+                && SameDouble(left.runningSeconds, right.runningSeconds) && SameDouble(left.distanceM, right.distanceM)
+                && SameDouble(left.stressExposure, right.stressExposure) && SameDouble(left.temperatureC, right.temperatureC)
+                && SameDouble(left.slipEnergyJ, right.slipEnergyJ) && SameDouble(left.deposits, right.deposits)
+                && SameDouble(left.leakSeverity, right.leakSeverity) && SameDouble(left.adjustmentError, right.adjustmentError)
+                && SameDouble(left.serviceWearRemainder, right.serviceWearRemainder) && left.serviceCount == right.serviceCount
+                && left.reconditionCount == right.reconditionCount && left.lastService == right.lastService
+                && ((left.clutch == null && right.clutch == null) || (left.clutch != null && right.clutch != null
+                    && left.clutch.version == right.clutch.version && SameDouble(left.clutch.oilLitres, right.clutch.oilLitres)
+                    && SameDouble(left.clutch.oilCondition, right.clutch.oilCondition)));
+
+        static bool SameDouble(double left, double right)
+            => BitConverter.DoubleToInt64Bits(left) == BitConverter.DoubleToInt64Bits(right);
+
+        static void CheckSqlite(string path, TypedStateRecord[] rows, PlayerProfile owner, MechanicalCatalog catalog,
+            Action<bool, string> check)
+        {
+            SqliteStateStore.CreateSchema8CodecStage(path);
+            using (var db = new SqliteNative(path, create: false))
+            {
+                check(db.Scalar("PRAGMA user_version") == "8"
+                    && db.Scalar("SELECT COUNT(*) FROM owned_car_core") == "0",
+                    "Disposable verified schema-7 predecessor migrates to an empty schema-8 codec stage");
+                db.Exec("BEGIN IMMEDIATE");
+                try
+                {
+                    InsertOwners(db, owner);
+                    Schema4CheckoutTables.InsertVehiclePurchaseRows(db, rows.Reverse().ToArray());
+                    db.Exec("COMMIT");
+                }
+                finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+                db.Exec("BEGIN");
+                var stored = Schema4CheckoutTables.ReadVehiclePurchaseRows(db);
+                var storedOwners = db.Query("SELECT id,kind,definition_id FROM owners ORDER BY id")
+                    .Select(row => (Id: row[0], Kind: row[1], Definition: row[2])).ToArray();
+                db.Exec("COMMIT");
+                check(rows.Select(row => row.HashHex()).OrderBy(hash => hash, StringComparer.Ordinal)
+                    .SequenceEqual(stored.Select(row => row.HashHex()).OrderBy(hash => hash, StringComparer.Ordinal)),
+                    "Schema-8 SQL stores and reads every typed row with stable canonical hashes");
+                var restored = PlayerProfile.NewGame(Now); restored.catalog = catalog;
+                TypedVehiclePurchaseProjection.Restore(restored, stored, storedOwners,
+                    TypedMarketRecords.CaptureEpoch(owner.inventory.market, owner.vehicleStock));
+                check(TypedVehiclePurchaseProjection.Capture(restored).Select(row => row.HashHex()).OrderBy(hash => hash, StringComparer.Ordinal)
+                    .SequenceEqual(rows.Select(row => row.HashHex()).OrderBy(hash => hash, StringComparer.Ordinal)),
+                    "SQL read composes with owner projection and typed market epoch");
+                CheckSqlRejectsOwnerSubstitution(db, owner, check);
+                CheckNativeTuneReadBound(db, check);
+            }
+            CheckSqlRejectsMissingOwner(Path.Combine(Path.GetDirectoryName(path), "schema8-fk.sqlite3"), rows, check);
+            CheckSqlRejectsOversizedBlob(Path.Combine(Path.GetDirectoryName(path), "schema8-blob.sqlite3"), rows, owner, catalog, check);
+        }
+
+        static void CheckSqlRejectsOwnerSubstitution(SqliteNative db, PlayerProfile owner, Action<bool, string> check)
+        {
+            bool rejected = false;
+            db.Exec("BEGIN IMMEDIATE");
+            try
+            {
+                var car = owner.SelectedCar;
+                string otherModel = owner.vehicleStock.listings.First(offer => offer.model != car.vehicleId).model;
+                using (var update = db.Prepare("UPDATE owners SET definition_id=? WHERE id=?"))
+                    update.Execute(otherModel, car.instanceId);
+                var projection = db.Query("SELECT id,kind,definition_id FROM owners ORDER BY id")
+                    .Select(row => (Id: row[0], Kind: row[1], Definition: row[2])).ToArray();
+                var privateShell = PlayerProfile.NewGame(Now);
+                privateShell.catalog = owner.catalog;
+                var stored = Schema4CheckoutTables.ReadVehiclePurchaseRows(db);
+                try
+                {
+                    TypedVehiclePurchaseProjection.Restore(privateShell, stored, projection,
+                        TypedMarketRecords.CaptureEpoch(owner.inventory.market, owner.vehicleStock));
+                }
+                catch (InvalidDataException) { rejected = true; }
+            }
+            finally { db.Exec("ROLLBACK"); }
+            check(rejected, "A substituted SQL owner model is rejected against its unchanged typed core");
+        }
+
+        static void CheckNativeTuneReadBound(SqliteNative db, Action<bool, string> check)
+        {
+            bool rejected = false;
+            db.Exec("PRAGMA ignore_check_constraints=ON");
+            db.Exec("BEGIN IMMEDIATE");
+            try
+            {
+                using (var update = db.Prepare("UPDATE vehicle_dealer_offers SET tune_blob=zeroblob(?)"))
+                    update.Execute(TypedActiveTuneRecord.MaximumPayloadBytes + 1);
+                try { Schema4CheckoutTables.ReadVehiclePurchaseRows(db); }
+                catch (InvalidDataException error) { rejected = error.Message.Contains("configured byte limit", StringComparison.Ordinal); }
+            }
+            finally
+            {
+                db.Exec("ROLLBACK");
+                db.Exec("PRAGMA ignore_check_constraints=OFF");
+            }
+            check(rejected, "SQLite native read rejects an oversized tune before materializing its bytes");
+        }
+
+        static void CheckSqlRejectsMissingOwner(string path, TypedStateRecord[] rows, Action<bool, string> check)
+        {
+            SqliteStateStore.CreateSchema8CodecStage(path);
+            using (var db = new SqliteNative(path, create: false))
+            {
+                db.Exec("BEGIN IMMEDIATE");
+                bool rejected = false;
+                try
+                {
+                    Schema4CheckoutTables.InsertVehiclePurchaseRows(db, rows);
+                    try { db.Exec("COMMIT"); } catch (IOException) { rejected = true; }
+                }
+                finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+                check(rejected, "Deferred foreign key rejects an owner row without its explicit owners projection");
+                check(db.Scalar("SELECT COUNT(*) FROM owned_car_core") == "0"
+                    && db.Scalar("SELECT COUNT(*) FROM vehicle_dealer_offers") == "0",
+                    "Failed foreign-key transaction rolls back all inserted typed records");
+            }
+        }
+
+        static void CheckSqlRejectsOversizedBlob(string path, TypedStateRecord[] rows, PlayerProfile owner,
+            MechanicalCatalog catalog, Action<bool, string> check)
+        {
+            SqliteStateStore.CreateSchema8CodecStage(path);
+            var victim = rows.First(row => row.TableName == "vehicle_dealer_offers");
+            var invalid = ReplaceField(victim, TypedStateField.Blob("tune_blob", new byte[TypedActiveTuneRecord.MaximumPayloadBytes + 1]));
+            var badRows = rows.Select(row => ReferenceEquals(row, victim) ? invalid : row).ToArray();
+            using (var db = new SqliteNative(path, create: false))
+            {
+                db.Exec("BEGIN IMMEDIATE");
+                bool rejected = false;
+                try
+                {
+                    InsertOwners(db, owner);
+                    try { Schema4CheckoutTables.InsertVehiclePurchaseRows(db, badRows); }
+                    catch (Exception error) when (error is IOException || error is InvalidDataException) { rejected = true; }
+                    if (!rejected) db.Exec("COMMIT");
+                }
+                finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+                check(rejected, "Schema-8 typed writer and SQL tune blob bound reject an oversized payload before commit");
+                check(db.Scalar("SELECT COUNT(*) FROM owned_car_core") == "0",
+                    "Oversized blob rejection leaves no owner core rows after rollback");
+            }
+            bool codecRejected = false;
+            try
+            {
+                var shell = PlayerProfile.NewGame(Now); shell.catalog = catalog;
+                TypedVehiclePurchaseProjection.Restore(shell, badRows, Owners(owner),
+                    TypedMarketRecords.CaptureEpoch(owner.inventory.market, owner.vehicleStock));
+            }
+            catch (InvalidDataException) { codecRejected = true; }
+            check(codecRejected, "Typed active-tune codec rejects an oversized materialized seller blob");
+        }
+
+        static TypedStateRecord ReplaceField(TypedStateRecord source, TypedStateField replacement)
+            => new TypedStateRecord(source.TableName, source.RecordKey,
+                source.Fields().Select(field => field.Name == replacement.Name ? replacement : field));
+
+        static void InsertOwners(SqliteNative db, PlayerProfile profile)
+        {
+            using (var insert = db.Prepare("INSERT INTO owners(id,kind,definition_id) VALUES(?,?,?)"))
+            {
+                foreach (var owner in Owners(profile)) insert.Execute(owner.Id, owner.Kind, owner.Definition);
+            }
+        }
+    }
+}
+#endif

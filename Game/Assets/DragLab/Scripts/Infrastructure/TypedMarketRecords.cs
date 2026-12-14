@@ -32,7 +32,8 @@ namespace DragLab.Infrastructure
             });
         }
 
-        internal static void ApplyEpoch(TypedStateRecord row, PartsStockState market, VehicleStockState vehicles)
+        internal static void ApplyEpoch(TypedStateRecord row, PartsStockState market, VehicleStockState vehicles,
+            bool vehicleClockFromEpoch = false)
         {
             if (market == null) throw new ArgumentNullException(nameof(market));
             if (vehicles == null) throw new ArgumentNullException(nameof(vehicles));
@@ -43,7 +44,12 @@ namespace DragLab.Infrastructure
             int generation = read.Int(3);
             int guarantee = read.Int(4);
             int runs = read.Int(5);
-            ValidateEpoch(version, seed, generation, guarantee, vehicles, runs);
+            ValidateEpoch(version, seed, generation, guarantee, vehicles, runs, vehicleClockFromEpoch);
+            if (vehicleClockFromEpoch)
+            {
+                vehicles.seed = seed;
+                vehicles.generation = generation;
+            }
             market.version = version;
             market.seed = seed;
             market.generation = generation;
@@ -51,10 +57,11 @@ namespace DragLab.Infrastructure
             vehicles.completedRuns = runs;
         }
 
-        static void ValidateEpoch(int version, int seed, int generation, int guarantee, VehicleStockState vehicles, int runs)
+        static void ValidateEpoch(int version, int seed, int generation, int guarantee, VehicleStockState vehicles, int runs,
+            bool vehicleClockFromEpoch = false)
         {
             if (version != 2 || generation < 0 || guarantee < 0 || guarantee > 20 || runs < 0
-                || vehicles.generation != generation || vehicles.seed != seed)
+                || (vehicleClockFromEpoch ? seed == 0 : vehicles.generation != generation || vehicles.seed != seed))
                 throw new InvalidDataException("Parts market epoch is invalid or disagrees with the vehicle market.");
         }
 

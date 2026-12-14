@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c schema-8 row codecs verified in an isolated SQLite stage.** The Editor passed 7,329 assertions over the garage, vehicle and engine offer records, including a populated authenticated schema-7 predecessor. The two purchase regressions and matching Windows build passed. Selected slots still use schema 7. The next gate verifies the migration and storage handoff. [Schema-8 codec evidence](save-refactor/EXECUTION.md#s10c-schema-8-row-codecs).
+
 **S10c detached purchase transition verified.** The starter transition reproduces the seeded vehicle, parts and prepared-engine stock and preserves active cart holds. Later used and new purchases stage the expected listing removal and replacement. Unity passed 45 focused checks, 90 transfer checks and 42 catalog checks, then built the matching Windows player. The next checkpoint establishes typed storage for the purchase. [Seeded purchase evidence](save-refactor/EXECUTION.md#s10c-detached-seeded-purchase).
 
 **S10c typed market grouping verified.** The Editor passed 42 checks for product aliases, fitment and set quantities across the roster in three cultures. It also verified the current cold, warm and worker layouts. Windows packaging matched 2,398 authored inputs. [Typed grouping evidence](save-refactor/EXECUTION.md#s10c-typed-market-product-grouping).
