@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -33,6 +34,69 @@ namespace DragLab.Infrastructure
         {
             if (selectedSchema8Sql == null) throw new InvalidOperationException("Prepare selected schema 8 storage on the owner thread before dispatch.");
             RequirePreparedSelectedSchema7();
+        }
+
+        static TypedStateRecord[] ReadSelectedCheckoutRows(SqliteNative db, bool schema8)
+            => schema8
+                ? Schema4CheckoutTables.ReadSchema8RetainedRows(db).Concat(Schema4CheckoutTables.ReadVehiclePurchaseRows(db)).ToArray()
+                : Schema4CheckoutTables.Read(db);
+
+        static void VerifySchema8ColdRows(IEnumerable<StateRows.Row> cold, IReadOnlyList<TypedStateRecord> checkout)
+        {
+            Schema4ColdProjection.VerifyCold(cold);
+            var carIds = checkout.Where(row => row.TableName == TypedGarageRecords.CarTable)
+                .Select(row => row.ReadText("car_id")).ToArray();
+            Schema4ColdProjection.ConsumeSchema8OwnedCarDetails(cold, carIds, out _);
+        }
+
+        static void VerifySchema8RelationalProjections(SqliteNative db)
+        {
+            if (ProjectionDiffers(db,
+                "SELECT car_id,'car',definition_id FROM owned_car_core UNION ALL SELECT engine_id,'engine',definition_id FROM owned_engine_core",
+                "SELECT id,kind,definition_id FROM owners"))
+                throw new InvalidDataException("Schema 8 SQL owners disagree with the authenticated garage cores.");
+            if (ProjectionDiffers(db,
+                "SELECT part_id,definition_id,NULLIF(owner_id,''),location FROM part_hardware WHERE owned_order IS NOT NULL",
+                "SELECT id,definition_id,owner_id,location FROM components"))
+                throw new InvalidDataException("Schema 8 SQL components disagree with the authenticated owned hardware.");
+            if (ProjectionDiffers(db,
+                "SELECT owner_id,slot,part_id FROM owner_slot_bindings",
+                "SELECT owner_id,slot,part_id FROM installed_slots"))
+                throw new InvalidDataException("Schema 8 SQL installed slots disagree with the authenticated owner bindings.");
+        }
+
+        static bool ProjectionDiffers(SqliteNative db, string expected, string actual)
+            => db.Scalar("WITH expected AS (" + expected + "), actual AS (" + actual + ") " +
+                "SELECT 1 WHERE EXISTS (SELECT * FROM expected EXCEPT SELECT * FROM actual) " +
+                "OR EXISTS (SELECT * FROM actual EXCEPT SELECT * FROM expected)") != null;
+
+        // Called with the primary's writer transaction held. Preserve another
+        // format or recovery set without opening its WAL/SHM files.
+        static bool CanPublishSchema8RecoveryCopy(string recovery, HandoffIdentity candidate)
+        {
+            if (!IsDatabase(recovery)) return true;
+            if (!IsSelfContainedBackup(recovery))
+                throw new NotSupportedException("Schema 8 backup refresh requires a self-contained canonical recovery file.");
+            using var db = new SqliteNative(recovery, true, create: false);
+            db.Exec("BEGIN");
+            try
+            {
+                if (db.Scalar("PRAGMA application_id") != ApplicationId.ToString(CultureInfo.InvariantCulture))
+                    throw new NotSupportedException("The canonical recovery file belongs to a different application.");
+                string storedVersion = db.Scalar("PRAGMA user_version");
+                if (!int.TryParse(storedVersion, NumberStyles.None, CultureInfo.InvariantCulture, out int version) ||
+                    (version != SelectedSchema8Version && version != SelectedSchema7Version))
+                    throw new NotSupportedException("Schema 8 backup refresh cannot replace the canonical recovery format.");
+
+                var existing = ReadSelectedMetadataIdentity(db);
+                if (existing.Generation > candidate.Generation ||
+                    (existing.Generation == candidate.Generation && existing.Commit > candidate.Commit)) return false;
+                if (existing.Generation == candidate.Generation && existing.Commit == candidate.Commit &&
+                    (version != SelectedSchema8Version || !SameIdentity(existing, candidate)))
+                    throw new NotSupportedException("Schema 8 backup refresh cannot replace a different recovery file at the same commit.");
+                return true;
+            }
+            finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
         }
 
         internal static SqliteStateLoadResult ReadSelectedSchema8(string path, MechanicalCatalog catalog)
@@ -153,6 +217,18 @@ namespace DragLab.Infrastructure
         }
 
 #if UNITY_EDITOR
+        internal static void WriteSchema8Candidate(string path, Snapshot snapshot, bool reset = false)
+        {
+            if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("A candidate save path is required.", nameof(path));
+            if (snapshot == null || snapshot.SelectedAuthorityVersion != SelectedSchema8Version)
+                throw new ArgumentException("A schema 8 owner capture is required.", nameof(snapshot));
+            RequirePreparedSelectedSchema8();
+            path = Path.GetFullPath(path);
+            if (!IsDatabase(path) || !IsSelfContainedBackup(path))
+                throw new InvalidDataException("Schema 8 candidate writes require a self-contained SQLite database.");
+            WriteSchema4Legacy(path, snapshot, reset);
+        }
+
         internal static void CreateSchema8CodecStage(string path)
         {
             PrepareSelectedSchema8();

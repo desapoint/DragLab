@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
@@ -113,6 +114,7 @@ namespace DragLab.Runtime
                 CheckRestoreRejected(owner, rows, wrongKind, "owner kind substitution", Check);
 
                 CheckSqlite(database, rows, owner, catalog, Check);
+                CheckWriterBackupAndReset(outputFolder, catalog, Check);
                 report.AppendLine("RESULT PASS assertions=" + assertions.ToString(CultureInfo.InvariantCulture));
                 Debug.Log("Schema-8 vehicle purchase codec checks passed: " + outputFolder);
             }
@@ -137,6 +139,139 @@ namespace DragLab.Runtime
             VehicleListings.Initialize(profile, catalog, Seed);
             MechanicsOwnership.Ensure(profile, catalog);
             return profile;
+        }
+
+        static void CheckWriterBackupAndReset(string output, MechanicalCatalog catalog, Action<bool, string> check)
+        {
+            string primary = Path.Combine(output, "schema8-writer-bootstrap.sqlite3");
+            string backup = primary + ".bak";
+            SqliteStateStore.CreateSchema8CodecStage(primary);
+            var first = CaptureWriterProfile(NewProfile(catalog));
+            SqliteStateStore.WriteSchema8Candidate(primary, first);
+            var boot = SqliteStateStore.ReadSelectedSchema8(primary, catalog);
+            check(boot.Commit == 1 && boot.Generation == 0 && boot.LoadedProfile.firstPurchasePending &&
+                SqliteStateStore.ReadSelectedSchema8(backup, catalog).Commit == 1,
+                "The schema 8 writer bootstraps an ownerless save and a verified synchronous recovery copy");
+
+            var profile = boot.LoadedProfile;
+            VehicleCollection.Buy(profile, catalog, profile.vehicleStock.listings.First(offer => offer.firstStarter));
+            profile.revision++;
+            profile.SelectedCar.presets = new List<Tune> { profile.SelectedCar.tune.Copy(), null };
+            profile.SelectedCar.lastPass = null;
+            var liveAuthority = TypedVehiclePurchaseProjection.Capture(profile);
+            var purchase = CaptureWriterProfile(profile);
+            check(profile.SelectedCar.presets[1] == null && profile.SelectedCar.lastPass == null,
+                "Owner capture leaves the live preset gap and absent last pass intact");
+            check(SameRecordHashes(liveAuthority, purchase.Schema4Rows.Where(row =>
+                    Schema4CheckoutTables.IsVehiclePurchaseTable(row.TableName)).ToArray()),
+                "Owner capture retains the live typed garage and seller values before Unity serialization");
+            System.Threading.Tasks.Task.Run(() => SqliteStateStore.WriteSchema8Candidate(primary, purchase))
+                .GetAwaiter().GetResult();
+            SqliteStateStore.DrainBackups();
+            var bought = SqliteStateStore.ReadSelectedSchema8(primary, catalog);
+            var reloaded = bought.LoadedProfile.SelectedCar;
+            var savedBackup = SqliteStateStore.ReadSelectedSchema8(backup, catalog);
+            check(bought.Commit == 2 && reloaded?.presets?.Count == 2 && reloaded.presets[1] == null &&
+                reloaded.lastPass == null && savedBackup.Commit == bought.Commit &&
+                savedBackup.LoadedProfile.SelectedCar.instanceId == reloaded.instanceId,
+                "Fallback purchase persists the owned build and actual null detail slots, including in the queued backup");
+
+            string alternate = Path.Combine(output, "schema8-writer-alternate.sqlite3");
+            File.Copy(primary, alternate);
+            reloaded.presets.Clear();
+            reloaded.customName = "Alternate verified backup";
+            SqliteStateStore.WriteSchema8Candidate(alternate, CaptureWriterProfile(bought.LoadedProfile));
+            SqliteStateStore.DrainBackups();
+            string tampered = Path.Combine(output, "schema8-writer-projection-tamper.sqlite3");
+            File.Copy(alternate, tampered);
+            var tamperedSnapshot = CaptureWriterProfile(SqliteStateStore.ReadSelectedSchema8(tampered, catalog).LoadedProfile);
+            using (var db = new SqliteNative(tampered, create: false))
+                db.Exec("UPDATE components SET definition_id='tampered-projection' WHERE id=(SELECT MIN(id) FROM components)");
+            string tamperedHash = FileDigest(tampered);
+            bool projectionRejected = false;
+            try { SqliteStateStore.WriteSchema8Candidate(tampered, tamperedSnapshot); }
+            catch (InvalidDataException error) when (error.Message.Contains("authenticated owned hardware", StringComparison.Ordinal))
+            { projectionRejected = true; }
+            check(projectionRejected && FileDigest(tampered) == tamperedHash && !File.Exists(tampered + ".bak"),
+                "The fallback writer refuses physical index tampering before publishing a commit or backup");
+
+            File.Copy(alternate, backup, true);
+            string divergentHash = FileDigest(backup);
+
+            reloaded.customName = "Primary only";
+            SqliteStateStore.WriteSchema8Candidate(primary, CaptureWriterProfile(bought.LoadedProfile));
+            SqliteStateStore.DrainBackups();
+            var primaryOnly = SqliteStateStore.ReadSelectedSchema8(primary, catalog);
+            check(primaryOnly.Commit == 3 && primaryOnly.LoadedProfile.SelectedCar.customName == "Primary only" &&
+                FileDigest(backup) == divergentHash &&
+                SqliteStateStore.ReadSelectedSchema8(backup, catalog).LoadedProfile.SelectedCar.customName == "Alternate verified backup" &&
+                SqliteStateStore.BackupWarning?.Contains("different recovery file at the same commit", StringComparison.Ordinal) == true,
+                "Queued backup preserves a verified divergent recovery copy at the same commit");
+            using (var db = new SqliteNative(primary, true, create: false))
+                check(db.Scalar("SELECT COUNT(*) FROM state_records WHERE record_key='ownedCarDetails' OR collection='$/ownedCarDetails'") == "0",
+                    "Clearing the last optional car details removes the authenticated extension and its root");
+
+            using (var db = new SqliteNative(backup, create: false)) db.Exec("PRAGMA user_version=9");
+            string futureHash = FileDigest(backup);
+            SqliteStateStore.WriteSchema8Candidate(primary, CaptureWriterProfile(primaryOnly.LoadedProfile));
+            SqliteStateStore.DrainBackups();
+            var beforeReset = SqliteStateStore.ReadSelectedSchema8(primary, catalog);
+            check(beforeReset.Commit == 4 && FileDigest(backup) == futureHash &&
+                SqliteStateStore.BackupWarning?.Contains("canonical recovery format", StringComparison.Ordinal) == true,
+                "Queued schema 8 backup refresh preserves the bytes of a future recovery format");
+
+            var reset = CaptureWriterProfile(ResetWriterProfile(beforeReset, catalog));
+            SqliteStateStore.WriteSchema8Candidate(primary, reset, reset: true);
+            var afterReset = SqliteStateStore.ReadSelectedSchema8(primary, catalog);
+            check(afterReset.Commit == 5 && afterReset.Generation == 1 && afterReset.LoadedProfile.cars.Count == 0 &&
+                File.ReadAllText(primary + ".reset-generation", Utf8) == "1" && !File.Exists(primary + ".reset-intent") &&
+                FileDigest(backup) == futureHash &&
+                SqliteStateStore.BackupWarning?.Contains("canonical recovery format", StringComparison.Ordinal) == true,
+                "Synchronous reset commits the new floor and preserves the future canonical recovery bytes");
+
+            var alternateBefore = SqliteStateStore.ReadSelectedSchema8(alternate, catalog);
+            var alternateReset = CaptureWriterProfile(ResetWriterProfile(alternateBefore, catalog));
+            var previous = SqliteStateStore.FailureInjection;
+            bool injected = false;
+            try
+            {
+                SqliteStateStore.FailureInjection = stage =>
+                {
+                    if (stage == "before-commit") throw new IOException("schema 8 reset rollback fixture");
+                };
+                SqliteStateStore.WriteSchema8Candidate(alternate, alternateReset, reset: true);
+            }
+            catch (IOException error) when (error.Message == "schema 8 reset rollback fixture") { injected = true; }
+            finally { SqliteStateStore.FailureInjection = previous; }
+            var rolledBack = SqliteStateStore.ReadSelectedSchema8(alternate, catalog);
+            check(injected && alternateReset.OwnerReceipt == null && rolledBack.Commit == alternateBefore.Commit &&
+                rolledBack.Generation == alternateBefore.Generation && rolledBack.LoadedProfile.SelectedCar != null &&
+                !File.Exists(alternate + ".reset-intent") && !File.Exists(alternate + ".reset-generation"),
+                "Failed schema 8 reset rolls back ownership and removes its uncommitted intent");
+            SqliteStateStore.WriteSchema8Candidate(alternate, alternateReset, reset: true);
+            var alternateBackup = SqliteStateStore.ReadSelectedSchema8(alternate + ".bak", catalog);
+            check(alternateBackup.Generation == 1 && alternateBackup.Commit == 4 &&
+                alternateBackup.LoadedProfile.firstPurchasePending && alternateBackup.LoadedProfile.cars.Count == 0 &&
+                alternateBackup.LoadedProfile.economyReceipts.Count == 0,
+                "Successful reset republishes an authenticated recovery copy at the new commit and generation");
+        }
+
+        static SqliteStateStore.Snapshot CaptureWriterProfile(PlayerProfile profile)
+            => SqliteStateStore.CaptureSchema4Legacy(profile, Application.version, null, SqliteStateStore.SelectedSchema8Version);
+
+        static PlayerProfile ResetWriterProfile(SqliteStateLoadResult before, MechanicalCatalog catalog)
+        {
+            var profile = before.LoadedProfile.RestartKeepingPreferences(Now + TimeSpan.TicksPerDay);
+            profile.storageCommit = before.Commit;
+            MechanicsOwnership.Ensure(profile, catalog);
+            return profile;
+        }
+
+        static string FileDigest(string path)
+        {
+            using var file = File.OpenRead(path);
+            using var hash = SHA256.Create();
+            return Convert.ToBase64String(hash.ComputeHash(file));
         }
 
         static (string Id, string Kind, string Definition)[] Owners(PlayerProfile profile)

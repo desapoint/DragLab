@@ -78,11 +78,36 @@ namespace DragLab.Infrastructure
         // Schema 8 keeps car/engine identity in authenticated core rows. This
         // boundary removes their old cold owners and moves only the optional
         // preset/pass JSON slices into a synthetic, authenticated extension.
-        internal static List<StateRows.Row> StripSchema8PurchaseState(IEnumerable<StateRows.Row> source)
+        internal sealed class CarDetailShape
+        {
+            internal readonly List<Tune> Presets;
+            internal readonly bool[] HasPreset;
+            internal readonly bool HasLastPass;
+
+            internal CarDetailShape(OwnedCar car)
+            {
+                Presets = car.presets;
+                HasPreset = Presets?.Select(preset => preset != null).ToArray() ?? Array.Empty<bool>();
+                HasLastPass = car.lastPass != null;
+            }
+
+            internal void RestoreNulls(OwnedCar car)
+            {
+                // Unity can fill a null inline entry in the managed list while serializing it.
+                if (!HasLastPass) car.lastPass = null;
+                car.presets = Presets;
+                for (int i = 0; i < HasPreset.Length; i++)
+                    if (!HasPreset[i]) Presets[i] = null;
+            }
+        }
+
+        internal static List<StateRows.Row> StripSchema8PurchaseState(IEnumerable<StateRows.Row> source,
+            IReadOnlyDictionary<string, CarDetailShape> liveById = null)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             var rows = source.ToList();
             var details = new List<StateRows.Row>();
+            var capturedCarIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var row in rows)
             {
                 ValidateRow(row);
@@ -95,6 +120,44 @@ namespace DragLab.Infrastructure
                 string presets = Get(fields, "presets"), lastPass = Get(fields, "lastPass");
                 bool hasPresets = presets != null && presets != "[]" && presets != "null";
                 bool hasPass = lastPass != null && lastPass != "null";
+                if (liveById != null)
+                {
+                    string carId = row.key.Substring(3);
+                    if (!capturedCarIds.Add(carId))
+                        throw Invalid("Schema 8 capture contains duplicate cold car rows.");
+                    if (!liveById.TryGetValue(carId, out var detail))
+                        throw Invalid("Schema 8 capture cold car has no matching live owner.");
+
+                    if (detail.HasPreset.Length == 0)
+                    {
+                        hasPresets = false;
+                    }
+                    else
+                    {
+                        if (presets == null || presets.Length < 2 || presets[0] != '[' || presets[presets.Length - 1] != ']')
+                            throw Invalid("Schema 8 capture is missing the live car preset array.");
+                        string[] presetItems = StateRows.Items(presets);
+                        if (presetItems.Length != detail.HasPreset.Length)
+                            throw Invalid("Schema 8 capture preset count differs from the live car.");
+                        for (int i = 0; i < presetItems.Length; i++)
+                        {
+                            if (!detail.HasPreset[i]) presetItems[i] = "null";
+                            else
+                            {
+                                if (presetItems[i] == "null")
+                                    throw Invalid("Schema 8 capture lost a nonnull live car preset.");
+                                Object(presetItems[i]);
+                            }
+                        }
+                        presets = "[" + string.Join(",", presetItems) + "]";
+                        hasPresets = true;
+                    }
+
+                    if (!detail.HasLastPass) hasPass = false;
+                    else if (lastPass == null || lastPass == "null")
+                        throw Invalid("Schema 8 capture lost a nonnull live car last pass.");
+                    else hasPass = true;
+                }
                 if (hasPresets || hasPass)
                 {
                     var payload = new List<KeyValuePair<string, string>>();
@@ -104,6 +167,8 @@ namespace DragLab.Infrastructure
                         order = row.order, json = WriteObject(payload) });
                 }
             }
+            if (liveById != null && capturedCarIds.Count != liveById.Count)
+                throw Invalid("Schema 8 capture omitted one or more live car cold rows.");
 
             var cold = new List<StateRows.Row>();
             foreach (var row in rows)

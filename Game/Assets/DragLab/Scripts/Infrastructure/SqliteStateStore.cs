@@ -613,18 +613,21 @@ namespace DragLab.Infrastructure
             var expectedOwners=profile.cars.Select(car=>new[]{car.instanceId,"car",car.vehicleId})
                 .Concat(profile.engines.Select(engine=>new[]{engine.instanceId,"engine",engine.vehicleDefinitionId}))
                 .OrderBy(row=>row[0],StringComparer.Ordinal).ToList();
-            var actualOwners=db.Query("SELECT id,kind,definition_id FROM owners ORDER BY id");
+            var actualOwners=db.Query("SELECT id,kind,definition_id FROM owners")
+                .OrderBy(row=>row[0],StringComparer.Ordinal).ToList();
             if(!RowsEqual(actualOwners,expectedOwners))throw new InvalidDataException("SQLite owner index disagrees with the validated legacy profile.");
 
             var expectedComponents=profile.parts.Select(part=>new[]{part.instanceId,part.definitionId,string.IsNullOrEmpty(part.ownerId)?null:part.ownerId,((int)part.location).ToString(CultureInfo.InvariantCulture)})
                 .OrderBy(row=>row[0],StringComparer.Ordinal).ToList();
-            var actualComponents=db.Query("SELECT id,definition_id,owner_id,location FROM components ORDER BY id");
+            var actualComponents=db.Query("SELECT id,definition_id,owner_id,location FROM components")
+                .OrderBy(row=>row[0],StringComparer.Ordinal).ToList();
             if(!RowsEqual(actualComponents,expectedComponents))throw new InvalidDataException("SQLite component index disagrees with the validated legacy profile.");
 
             var expectedSlots=profile.cars.SelectMany(car=>car.installed.slots.Select(slot=>new[]{car.instanceId,slot.slot,slot.partInstanceId}))
                 .Concat(profile.engines.SelectMany(engine=>engine.slots.Select(slot=>new[]{engine.instanceId,slot.slot,slot.partInstanceId})))
                 .OrderBy(row=>row[0],StringComparer.Ordinal).ThenBy(row=>row[1],StringComparer.Ordinal).ToList();
-            var actualSlots=db.Query("SELECT owner_id,slot,part_id FROM installed_slots ORDER BY owner_id,slot");
+            var actualSlots=db.Query("SELECT owner_id,slot,part_id FROM installed_slots")
+                .OrderBy(row=>row[0],StringComparer.Ordinal).ThenBy(row=>row[1],StringComparer.Ordinal).ToList();
             if(!RowsEqual(actualSlots,expectedSlots))throw new InvalidDataException("SQLite installed-slot index disagrees with the validated legacy profile.");
         }
         static void StripLegacyTypedProjection(SqliteNative db)
@@ -829,13 +832,14 @@ namespace DragLab.Infrastructure
         {
             if(snapshot==null)throw new ArgumentNullException(nameof(snapshot));
             if(schema4!=(snapshot.Schema4Rows!=null))throw new InvalidOperationException("Save capture does not match the writer schema.");
+            bool schema8 = schema4 && snapshot.SelectedAuthorityVersion == SelectedSchema8Version;
             snapshot.OwnerReceipt=null;
             snapshot.committed=0;
             long gateStart=Stamp();
             lock(gate)
             {
-                if (schema4 && snapshot.SelectedAuthorityVersion == SelectedSchema7Version)
-                    RequireStableSelectedAuthority(path, SelectedSchema7Version);
+                if (schema4 && snapshot.SelectedAuthorityVersion >= SelectedSchema7Version)
+                    RequireStableSelectedAuthority(path, snapshot.SelectedAuthorityVersion);
                 snapshot.trace?.Elapsed("writer gate wait",gateStart);
                 long timing=Stamp();
                 if(snapshot.rows==null||snapshot.typedData==null)throw new InvalidOperationException("Legacy save transport was not completed on its owner.");
@@ -850,14 +854,16 @@ namespace DragLab.Infrastructure
                     db.Exec("BEGIN IMMEDIATE");
                     if(schema4)
                     {
-                        if (VerifySelectedAuthorityIdentity(db, allowSchema7: snapshot.SelectedAuthorityVersion == SelectedSchema7Version) != snapshot.SelectedAuthorityVersion)
+                        if (VerifySelectedAuthorityIdentity(db, allowSchema7: snapshot.SelectedAuthorityVersion == SelectedSchema7Version,
+                            allowSchema8: schema8) != snapshot.SelectedAuthorityVersion)
                             throw new NotSupportedException("Selected save schema changed before acquiring the writer lock.");
                         if (snapshot.SelectedAuthorityVersion >= SelectedSchema5Version)
                             Schema4ColdProjection.VerifyNoRebuilds(snapshot.rows);
                         if (snapshot.SelectedAuthorityVersion >= SelectedSchema6Version)
                             Schema4ColdProjection.VerifyNoCarPaint(snapshot.rows);
-                        if (snapshot.SelectedAuthorityVersion == SelectedSchema7Version)
+                        if (snapshot.SelectedAuthorityVersion >= SelectedSchema7Version)
                             Schema4ColdProjection.VerifyNoSavedSetups(snapshot.rows);
+                        if (schema8) VerifySchema8ColdRows(snapshot.rows, snapshot.Schema4Rows);
                     }
                     else if(db.Scalar("PRAGMA user_version")!=SchemaVersion.ToString(CultureInfo.InvariantCulture))
                         throw new NotSupportedException("Save schema changed before acquiring the writer lock.");
@@ -878,17 +884,23 @@ namespace DragLab.Infrastructure
                     var before=!schema4&&cachedPath==path&&cachedRows!=null?cachedRows:Rows(db);
                     var after=snapshot.rows.ToDictionary(r=>r.Id,StringComparer.Ordinal);
                     long generation=schema4?VerifyMigrationClock(db,"reset_generation",populated):long.Parse(Meta(db,"reset_generation")??"0",CultureInfo.InvariantCulture);
-                    var priorCheckout=schema4?Schema4CheckoutTables.Read(db):null;
+                    var priorCheckout=schema4?ReadSelectedCheckoutRows(db, schema8):null;
                     if (schema4 && snapshot.SelectedAuthorityVersion >= SelectedSchema6Version)
                     {
                         Schema4ColdProjection.VerifyNoCarPaint(before.Values);
                         TypedCarPaintProjection.VerifyOwners(db, priorCheckout);
                     }
-                    if (schema4 && snapshot.SelectedAuthorityVersion == SelectedSchema7Version)
+                    if (schema4 && snapshot.SelectedAuthorityVersion >= SelectedSchema7Version)
                         Schema4ColdProjection.VerifyNoSavedSetups(before.Values);
+                    if (schema8)
+                    {
+                        VerifySchema8ColdRows(before.Values, priorCheckout);
+                        VerifySchema8RelationalProjections(db);
+                    }
                     var receiptHistory=schema4?TypedCheckoutReceiptStorage.ReadCanonicalHistory(db,generation,oldCommit,savedRevision):null;
                     var storedIntegrity=schema4?VerifySchema4LegacyIntegrity(db,before,priorCheckout,oldCommit,generation,savedRevision,receiptHistory):null;
-                    var desiredCheckout=schema4?Schema4CheckoutOrder.Preserve(priorCheckout,snapshot.Schema4Rows):null;
+                    var desiredCheckout=schema8?Schema4CheckoutOrder.PreserveSchema8(priorCheckout,snapshot.Schema4Rows):
+                        schema4?Schema4CheckoutOrder.Preserve(priorCheckout,snapshot.Schema4Rows):null;
                     if(schema4)
                     {
                         ResolveResetIntent(path,generation,oldCommit);
@@ -932,7 +944,8 @@ namespace DragLab.Infrastructure
                         snapshot.trace?.Value("removed state records",removed);
                         snapshot.trace?.Value("unchanged state records",unchanged);
                         snapshot.trace?.Value("changed market chunk records",marketChanged);
-                        if(schema4)Schema4CheckoutTables.Reconcile(db,priorCheckout,desiredCheckout);
+                        if(schema8)Schema4CheckoutTables.ReconcileSchema8(db,priorCheckout,desiredCheckout);
+                        else if(schema4)Schema4CheckoutTables.Reconcile(db,priorCheckout,desiredCheckout);
                         Sync(db,"owners",new[]{"id","kind","definition_id"},snapshot.owners,1);
                         Sync(db,"components",new[]{"id","definition_id","owner_id","location"},snapshot.components,1);
                         Sync(db,"installed_slots",new[]{"owner_id","slot","part_id"},snapshot.slots,2,schema4);
@@ -953,10 +966,11 @@ namespace DragLab.Infrastructure
                         {
                             if(db.Query("PRAGMA foreign_key_check").Count!=0)
                                 throw new InvalidDataException("Schema 4 save has invalid ownership references.");
-                            var persistedCheckout=Schema4CheckoutTables.Read(db);
+                            var persistedCheckout=ReadSelectedCheckoutRows(db, schema8);
                             VerifyCheckoutHashes(desiredCheckout,persistedCheckout);
                             if (snapshot.SelectedAuthorityVersion >= SelectedSchema6Version)
                                 TypedCarPaintProjection.VerifyOwners(db, persistedCheckout);
+                            if (schema8) VerifySchema8RelationalProjections(db);
                             SetMeta(db,"records_digest",SyncSchema4LegacyIntegrity(db,storedIntegrity,snapshot.rows,
                                 typedRows.Concat(persistedCheckout),reset?Array.Empty<CheckoutReceiptDigest>():receiptHistory));
                         }
@@ -1051,7 +1065,8 @@ namespace DragLab.Infrastructure
                 }
                 try
                 {
-                    if (schema == CheckoutSchema || schema == SelectedSchema5Version || schema == SelectedSchema6Version || schema == SelectedSchema7Version)
+                    if (schema == CheckoutSchema || schema == SelectedSchema5Version || schema == SelectedSchema6Version ||
+                        schema == SelectedSchema7Version || schema == SelectedSchema8Version)
                     {
                         using(var source=new SqliteNative(path,true))CreateSelectedAuthorityRecoveryCopy(path,source,schema);
                         continue;

@@ -122,6 +122,8 @@ namespace DragLab.Runtime
                 }
                 Check(originalHash == HashFile(predecessor), "Migration leaves the original schema-7 predecessor byte-for-byte untouched");
 
+                CheckSchema8Writer(output, catalog, Check);
+
                 CheckWalRefusal(predecessor, output, catalog, Check);
                 CheckEmptyMigration(output, catalog, Check);
                 CheckTrueEmptyBootstrap(output, catalog, Check);
@@ -180,6 +182,132 @@ namespace DragLab.Runtime
             SqliteStateStore.WriteSelectedSchema4(path,
                 SqliteStateStore.CaptureSchema4Legacy(profile, Application.version, null, SqliteStateStore.SelectedSchema7Version));
             SqliteStateStore.DrainBackups();
+        }
+
+        static void CheckSchema8Writer(string output, MechanicalCatalog catalog, Action<bool, string> check)
+        {
+            string source = Path.Combine(output, "schema7-writer-source.sqlite3");
+            var owner = BuildFixture(catalog);
+            owner.SelectedCar.fluids.oilLitres *= .55;
+            owner.SelectedCar.fluids.coolantLitres *= .55;
+            WriteSchema7(source, owner);
+
+            var loaded = SqliteStateStore.ReadSelectedSchema7(source, catalog);
+            long generation;
+            using (var db = new SqliteNative(source, true))
+                generation = long.Parse(db.Scalar("SELECT value FROM state_meta WHERE name='reset_generation'"), CultureInfo.InvariantCulture);
+            long refillTick = Math.Max(Now, checked(loaded.LoadedProfile.lastEconomyUtcTicks + 2));
+            var refill = Schema4RefillRoutingChecks.Command(source, "slot-1", generation, loaded.LoadedProfile,
+                loaded.OwnerReceipt.ContentRevision, loaded.OwnerReceipt.PhysicsIdentity, "schema8-writer-refill", refillTick);
+            var refillResult = SqliteStateStore.CommitFluidRefill(new TypedSaveSlotBinding(source, "slot-1", generation), refill, refillTick);
+            check(refillResult.Status == TypedFluidRefillStatus.Committed && refillResult.Result != null,
+                "A genuine scoped schema-7 fluid refill creates the source receipt pair before migration");
+
+            loaded = SqliteStateStore.ReadSelectedSchema7(source, catalog);
+            var profile = loaded.LoadedProfile;
+            var build = MechanicsOwnership.Resolve(profile, profile.SelectedCar, catalog);
+            var simulation = new CarSimulation(build.spec, build.tune, profile.driving, profile.parts);
+            simulation.SetFluids(profile.SelectedCar.fluids);
+            simulation.SetMassInputs(75, 0, 1.5, .45, profile.SelectedCar.fuel.litres);
+            string raceId = MechanicsOwnership.NewId("schema8-writer-race");
+            MechanicsTransactions.ApplyCheckpoint(profile, RunPersistence.Capture(raceId, profile.SelectedCar.instanceId, 0, simulation));
+            profile.revision++;
+            var entry = SqliteStateStore.CaptureSchema4Legacy(profile, Application.version, null,
+                SqliteStateStore.SelectedSchema7Version);
+            SqliteStateStore.WriteSelectedSchema4(source, entry);
+            SqliteStateStore.DrainBackups();
+            profile = SqliteStateStore.ReadSelectedSchema7(source, catalog).LoadedProfile;
+            var checkpoint = RunPersistence.Capture(raceId, profile.SelectedCar.instanceId, 137, simulation);
+            checkpoint.fuel.litres = Math.Max(0, checkpoint.fuel.litres - .075);
+            checkpoint.fuel.cumulativeUsedLitres += .075;
+            checkpoint.components[0].condition.health *= .93f;
+            double capturedFuel = checkpoint.fuel.litres;
+            string capturedPartId = checkpoint.components[0].instanceId;
+            float capturedWear = checkpoint.components[0].condition.health;
+            if (!RaceCheckpointStore.TryQueue(source, profile, checkpoint, out string queueError))
+                throw new InvalidDataException("Could not queue a real schema-7 checkpoint: " + queueError);
+            RaceCheckpointStore.Drain();
+
+            string candidate = Path.Combine(output, "schema8-writer-candidate.sqlite3");
+            using (var db = new SqliteNative(source, true)) db.Backup(candidate);
+            using (var db = new SqliteNative(candidate))
+            {
+                db.Exec("PRAGMA journal_mode=DELETE");
+                check(db.Scalar("PRAGMA journal_mode") == "delete"
+                    && db.Scalar("SELECT COUNT(*) FROM pending_checkpoints WHERE run_id=?", raceId) == "1",
+                    "The copied authenticated schema-7 candidate is self-contained and carries the queued race checkpoint");
+            }
+            SqliteStateStore.MigrateSchema7Copy(candidate, catalog, Stage);
+            var migrated = SqliteStateStore.ReadSelectedSchema8(candidate, catalog);
+            using (var original = new SqliteNative(source, true))
+            using (var db = new SqliteNative(candidate, true))
+                check(db.Scalar("SELECT COUNT(*) FROM fluid_refill_results WHERE operation_id='schema8-writer-refill'") == "1"
+                    && db.Scalar("SELECT COUNT(*) FROM operation_receipts WHERE operation_id='schema8-writer-refill'") == "1"
+                    && db.Scalar("SELECT COUNT(*) FROM economy_receipts") != "0"
+                    && db.Scalar("SELECT COUNT(*) FROM pending_checkpoints WHERE run_id=?", raceId) == "1"
+                    && ReceiptDigest(original) == ReceiptDigest(db)
+                    && original.Scalar("SELECT payload FROM pending_checkpoints WHERE run_id=?", raceId)
+                        == db.Scalar("SELECT payload FROM pending_checkpoints WHERE run_id=?", raceId),
+                    "Schema-8 migration preserves the real paired refill receipts and pending checkpoint bytes");
+
+            string beforeFailure = TableDigest(candidate);
+            var failedProfile = migrated.LoadedProfile;
+            failedProfile.cash += 11;
+            var failedSnapshot = SqliteStateStore.CaptureSchema4Legacy(failedProfile, Application.version, null,
+                SqliteStateStore.SelectedSchema8Version);
+            bool injected = false;
+            SqliteStateStore.FailureInjection = stage =>
+            {
+                if (stage == "before-commit") { injected = true; throw new IOException("schema8 writer before-commit injection"); }
+            };
+            bool failed = false;
+            try { SqliteStateStore.WriteSchema8Candidate(candidate, failedSnapshot); }
+            catch (IOException error) when (error.Message == "schema8 writer before-commit injection") { failed = true; }
+            finally { SqliteStateStore.FailureInjection = null; SqliteStateStore.Invalidate(); }
+            check(injected && failed && TableDigest(candidate) == beforeFailure,
+                "Schema-8 pre-commit failure preserves every durable row and the pending race checkpoint");
+
+            var recovery = SqliteStateStore.ReadSelectedSchema8(candidate, catalog).LoadedProfile;
+            check(RaceCheckpointStore.Merge(source, recovery, true, out string mergeError),
+                "The original schema-7 auxiliary route merges the authentic checkpoint into the schema-8 owner / " + mergeError);
+            check(Math.Abs(recovery.SelectedCar.fuel.litres - capturedFuel) < 1e-9
+                && recovery.parts.Any(part => part.instanceId == capturedPartId && part.condition.health == capturedWear),
+                "Merged checkpoint applies its captured fuel and component wear");
+
+            var committed = SqliteStateStore.CaptureSchema4Legacy(recovery, Application.version, null,
+                SqliteStateStore.SelectedSchema8Version);
+            SqliteStateStore.WriteSchema8Candidate(candidate, committed);
+            SqliteStateStore.DrainBackups();
+            var reopened = SqliteStateStore.ReadSelectedSchema8(candidate, catalog);
+            using (var original = new SqliteNative(source, true))
+            using (var db = new SqliteNative(candidate, true))
+            using (var backup = new SqliteNative(candidate + ".bak", true))
+                check(reopened.LoadedProfile.storageCommit == committed.committed
+                    && db.Scalar("SELECT COUNT(*) FROM pending_checkpoints WHERE run_id=?", raceId) == "0"
+                    && ReceiptDigest(original) == ReceiptDigest(db) && ReceiptDigest(db) == ReceiptDigest(backup)
+                    && Math.Abs(reopened.LoadedProfile.SelectedCar.fuel.litres - capturedFuel) < 1e-9
+                    && reopened.LoadedProfile.parts.Any(part => part.instanceId == capturedPartId && part.condition.health == capturedWear)
+                    && db.Scalar("PRAGMA integrity_check") == "ok" && db.Query("PRAGMA foreign_key_check").Count == 0,
+                    "Successful schema-8 commit durably merges checkpoint effects and preserves exact prior receipts in both copies");
+            check(File.Exists(candidate + ".bak") && SqliteStateStore.ReadSelectedSchema8(candidate + ".bak", catalog).LoadedProfile != null,
+                "Normal schema-8 primary and recovery-backup reopen both succeed");
+
+            var staleSnapshot = SqliteStateStore.CaptureSchema4Legacy(reopened.LoadedProfile, Application.version, null,
+                SqliteStateStore.SelectedSchema8Version);
+            var nextOwner = reopened.LoadedProfile;
+            nextOwner.cash += 1;
+            SqliteStateStore.WriteSchema8Candidate(candidate, SqliteStateStore.CaptureSchema4Legacy(nextOwner,
+                Application.version, null, SqliteStateStore.SelectedSchema8Version));
+            bool staleRejected = false;
+            try { SqliteStateStore.WriteSchema8Candidate(candidate, staleSnapshot); }
+            catch (InvalidOperationException) { staleRejected = true; }
+            SqliteStateStore.DrainBackups();
+            check(staleRejected && SqliteStateStore.ReadSelectedSchema8(candidate, catalog).LoadedProfile.cash == nextOwner.cash,
+                "Schema-8 compare-and-swap rejects a stale snapshot without overwriting the newer owner");
+
+            RaceCheckpointStore.Retire(source, false);
+            SqliteStateStore.DrainBackups();
+            SqliteStateStore.Invalidate();
         }
 
         static bool DetailsEqual(OwnedCar left, OwnedCar right)
@@ -378,6 +506,40 @@ namespace DragLab.Runtime
                 + " after=" + right.Count.ToString(CultureInfo.InvariantCulture);
         }
         static string RowsFingerprint(IReadOnlyList<string[]> rows) => string.Join("\n", rows.Select(row => string.Join("\t", row)));
+        static string ReceiptDigest(SqliteNative db)
+            => QueryFingerprint(db, "SELECT * FROM operation_receipts ORDER BY save_slot,reset_generation,operation_id") +
+                QueryFingerprint(db, "SELECT * FROM fluid_refill_results ORDER BY save_slot,reset_generation,operation_id") +
+                QueryFingerprint(db, "SELECT * FROM economy_receipts ORDER BY receipt_order,id");
+
+        static string QueryFingerprint(SqliteNative db, string sql)
+        {
+            var result = new StringBuilder();
+            foreach (var row in db.QueryValues(sql, 16 * 1024 * 1024))
+            {
+                foreach (object field in row)
+                {
+                    string text = field is byte[] bytes ? Convert.ToBase64String(bytes) : Convert.ToString(field, CultureInfo.InvariantCulture);
+                    var kind = field == null ? 'N' : field is byte[] ? 'B' : field is long ? 'I' : 'T';
+                    result.Append(kind).Append(text?.Length ?? 0).Append(':').Append(text);
+                }
+                result.Append('\n');
+            }
+            return result.ToString();
+        }
+
+        static string TableDigest(string path)
+        {
+            using (var db = new SqliteNative(path, true))
+            {
+                var text = new StringBuilder();
+                foreach (string table in db.Query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").Select(row => row[0]))
+                {
+                    text.Append('[').Append(table).Append("]\n");
+                    text.Append(QueryFingerprint(db, "SELECT * FROM \"" + table + "\""));
+                }
+                return text.ToString();
+            }
+        }
         static string HashFile(string path)
         {
             using (var stream = File.OpenRead(path))

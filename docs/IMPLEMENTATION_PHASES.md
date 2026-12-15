@@ -1,6 +1,8 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
-**S10c schema-8 relational updates verified in an isolated SQLite stage.** The Editor verified dependent-row deletion, unique-position swaps, retained sparse positions and exact rollback. Selected slots still use schema 7. The next gate connects the complete save capture and writer to the typed rows and verifies selected-slot handoff. [Reconciliation evidence](save-refactor/EXECUTION.md#s10c-schema-8-relational-reconciliation).
+**S10c schema-8 writer and backup verified on disposable saves.** The Editor verified a worker-thread save, genuine refill and checkpoint retention, stale-write refusal, reset rollback and preservation of future and divergent backups. Selected slots still use schema 7. The next gate verifies selected-slot handoff and recovery. [Writer evidence](save-refactor/EXECUTION.md#s10c-schema-8-save-writer).
+
+**S10c schema-8 relational updates verified in an isolated SQLite stage.** The Editor verified dependent-row deletion, unique-position swaps, retained sparse positions and exact rollback. [Reconciliation evidence](save-refactor/EXECUTION.md#s10c-schema-8-relational-reconciliation).
 
 **S10c schema-8 migration verified on disposable copies.** The Editor passed 45 migration assertions, including conversion of populated garage and seller records, rollback at four transaction boundaries, and rejection of corrupted or unsupported candidates. [Schema-8 migration evidence](save-refactor/EXECUTION.md#s10c-disposable-schema-8-migration).
 

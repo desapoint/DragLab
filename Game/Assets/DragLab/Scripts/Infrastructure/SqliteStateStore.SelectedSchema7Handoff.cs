@@ -182,7 +182,7 @@ namespace DragLab.Infrastructure
                                     throw new NotSupportedException("Schema 7 recovery refuses an older-format primary.");
                                 if (VerifySelectedAuthorityIdentity(db, allowSchema7: true) != SelectedSchema7Version)
                                     throw new InvalidDataException("Selected primary has an invalid schema 7 identity.");
-                                damagedPrimaryIdentity = ReadSelectedSchema7MetadataIdentity(db);
+                                damagedPrimaryIdentity = ReadSelectedMetadataIdentity(db);
                                 try
                                 {
                                     if (db.Scalar("SELECT COUNT(*) FROM profile_economy") != "0") ValidateSelectedLogicalContract(db);
@@ -236,19 +236,19 @@ namespace DragLab.Infrastructure
                 throw new InvalidDataException("Selected schema 7 authority marker is invalid.");
         }
 
-        static HandoffIdentity ReadSelectedSchema7MetadataIdentity(SqliteNative db)
+        static HandoffIdentity ReadSelectedMetadataIdentity(SqliteNative db)
         {
             long Required(string name)
             {
                 string text = Meta(db, name);
                 if (!long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value) || value < 0)
-                    throw new InvalidDataException("Selected schema 7 primary has invalid ownership metadata.");
+                    throw new InvalidDataException("Selected save has invalid ownership metadata.");
                 return value;
             }
             string physics = Meta(db, "physics_identity");
             string digest = Meta(db, "records_digest");
             if (string.IsNullOrEmpty(physics) || string.IsNullOrEmpty(digest))
-                throw new InvalidDataException("Selected schema 7 primary has incomplete ownership metadata.");
+                throw new InvalidDataException("Selected save has incomplete ownership metadata.");
             return new HandoffIdentity(Required("reset_generation"), Required("commit_id"),
                 Required("ledger_revision"), Required("content_revision"), physics, digest);
         }

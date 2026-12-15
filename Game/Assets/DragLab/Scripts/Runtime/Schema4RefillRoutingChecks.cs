@@ -47,7 +47,7 @@ namespace DragLab.Runtime
             using (var db = new SqliteNative(source, true)) db.Backup(target);
         }
 
-        static TypedFluidRefillCommand Command(string path, string slot, long generation,
+        internal static TypedFluidRefillCommand Command(string path, string slot, long generation,
             PlayerProfile profile, long contentRevision, string physicsIdentity, string operation, long now)
         {
             var binding = new TypedSaveSlotBinding(path, slot, generation);

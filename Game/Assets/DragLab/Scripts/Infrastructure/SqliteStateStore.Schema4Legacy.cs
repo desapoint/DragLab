@@ -15,10 +15,21 @@ namespace DragLab.Infrastructure
             int selectedAuthorityVersion = CheckoutSchema)
         {
             if (profile == null) throw new ArgumentNullException(nameof(profile));
-            if (selectedAuthorityVersion != CheckoutSchema && selectedAuthorityVersion != SelectedSchema5Version && selectedAuthorityVersion != SelectedSchema6Version && selectedAuthorityVersion != SelectedSchema7Version)
+            if (selectedAuthorityVersion != CheckoutSchema && selectedAuthorityVersion != SelectedSchema5Version && selectedAuthorityVersion != SelectedSchema6Version && selectedAuthorityVersion != SelectedSchema7Version && selectedAuthorityVersion != SelectedSchema8Version)
                 throw new ArgumentOutOfRangeException(nameof(selectedAuthorityVersion));
             Prepare();
-            var snapshot = LegacyCaptureManaged(profile, build, trace);
+            var details = selectedAuthorityVersion == SelectedSchema8Version
+                ? profile.cars.ToDictionary(car => car.instanceId, car => new Schema4ColdProjection.CarDetailShape(car), StringComparer.Ordinal)
+                : null;
+            // The typed garage and seller values must precede Unity's inline-null normalization.
+            var vehicleRows = details == null ? null : TypedVehiclePurchaseProjection.Capture(profile);
+            Snapshot snapshot;
+            try { snapshot = LegacyCaptureManaged(profile, build, trace); }
+            finally
+            {
+                if (details != null)
+                    foreach (var car in profile.cars) details[car.instanceId].RestoreNulls(car);
+            }
             snapshot.SelectedAuthorityVersion = selectedAuthorityVersion;
             snapshot.Schema4Rows = Schema4CheckoutProfile.Capture(profile);
             snapshot.rows = Schema4ColdProjection.Strip(snapshot.rows);
@@ -32,10 +43,16 @@ namespace DragLab.Infrastructure
                 snapshot.Schema4Rows = snapshot.Schema4Rows.Concat(TypedCarPaintProjection.Capture(profile)).ToArray();
                 snapshot.rows = Schema4ColdProjection.StripCarPaint(snapshot.rows);
             }
-            if (selectedAuthorityVersion == SelectedSchema7Version)
+            if (selectedAuthorityVersion >= SelectedSchema7Version)
             {
                 snapshot.Schema4Rows = snapshot.Schema4Rows.Concat(CaptureSavedSetups(profile.savedSetups)).ToArray();
                 snapshot.rows = Schema4ColdProjection.StripSavedSetups(snapshot.rows);
+            }
+            if (selectedAuthorityVersion == SelectedSchema8Version)
+            {
+                snapshot.Schema4Rows = snapshot.Schema4Rows.Concat(vehicleRows).ToArray();
+                snapshot.rows = Schema4ColdProjection.StripSchema8PurchaseState(snapshot.rows, details);
+                Schema4ColdProjection.VerifyNoSchema8PurchaseState(snapshot.rows);
             }
             return snapshot;
         }
@@ -53,6 +70,7 @@ namespace DragLab.Infrastructure
         static void CreateSelectedAuthorityRecoveryCopy(string path, SqliteNative source, int expectedSchema)
         {
             string version = expectedSchema.ToString(CultureInfo.InvariantCulture);
+            bool schema8 = expectedSchema == SelectedSchema8Version;
             if (source.Scalar("PRAGMA user_version") != version) return;
             // A first save takes its recovery copy from a staged database. Use
             // a short sibling name so the two temporary suffixes and SQLite's
@@ -63,12 +81,14 @@ namespace DragLab.Infrastructure
             {
                 source.Backup(temporary);
                 long generation, commit;
+                HandoffIdentity candidate = null;
                 using (var copy = new SqliteNative(temporary))
                 {
                     if (copy.Scalar("PRAGMA journal_mode=DELETE") != "delete")
                         throw new IOException("Selected save recovery copy is not self-contained.");
                     copy.Exec("BEGIN");
-                    if (VerifySelectedAuthorityIdentity(copy, allowSchema7: expectedSchema == SelectedSchema7Version) != expectedSchema)
+                    if (VerifySelectedAuthorityIdentity(copy, allowSchema7: expectedSchema == SelectedSchema7Version,
+                        allowSchema8: schema8) != expectedSchema)
                         throw new InvalidDataException("Selected save recovery copy changed schema.");
                     generation = VerifyMigrationClock(copy, "reset_generation", true);
                     commit = VerifyMigrationClock(copy, "commit_id", true);
@@ -78,14 +98,20 @@ namespace DragLab.Infrastructure
                     var history = TypedCheckoutReceiptStorage.ReadCanonicalHistory(copy, generation, commit, revision);
                     var residual = Rows(copy);
                     if (expectedSchema >= SelectedSchema5Version) Schema4ColdProjection.VerifyNoRebuilds(residual.Values);
-                    var checkoutRows = Schema4CheckoutTables.Read(copy);
+                    var checkoutRows = ReadSelectedCheckoutRows(copy, schema8);
                     if (expectedSchema >= SelectedSchema6Version)
                     {
                         Schema4ColdProjection.VerifyNoCarPaint(residual.Values);
                         TypedCarPaintProjection.VerifyOwners(copy, checkoutRows);
                     }
-                    if (expectedSchema == SelectedSchema7Version)
+                    if (expectedSchema >= SelectedSchema7Version)
                         Schema4ColdProjection.VerifyNoSavedSetups(residual.Values);
+                    if (schema8)
+                    {
+                        VerifySchema8ColdRows(residual.Values, checkoutRows);
+                        VerifySchema8RelationalProjections(copy);
+                        candidate = ReadSelectedMetadataIdentity(copy);
+                    }
                     VerifySchema4LegacyIntegrity(copy, residual, checkoutRows, commit, generation, revision, history);
                     copy.Exec("COMMIT");
                 }
@@ -103,6 +129,8 @@ namespace DragLab.Infrastructure
                         RequireStableSelectedAuthority(path, expectedSchema);
                         string recovery = path + ".bak";
                         if (expectedSchema == SelectedSchema7Version) RejectFutureSelectedSchema7Backup(path);
+                        if (schema8 && (!SameIdentity(candidate, ReadSelectedMetadataIdentity(current)) ||
+                            !CanPublishSchema8RecoveryCopy(recovery, candidate))) return;
                         if (File.Exists(recovery) && IsSelfContainedBackup(recovery))
                         {
                             if (RecoveryCopyIsNewer(recovery, version, generation, commit)) return;
@@ -151,7 +179,8 @@ namespace DragLab.Infrastructure
             db.Exec("BEGIN IMMEDIATE");
             try
             {
-                if (VerifySelectedAuthorityIdentity(db, allowSchema7: expectedSchema == SelectedSchema7Version) == expectedSchema &&
+                if (VerifySelectedAuthorityIdentity(db, allowSchema7: expectedSchema == SelectedSchema7Version,
+                        allowSchema8: expectedSchema == SelectedSchema8Version) == expectedSchema &&
                     VerifyMigrationClock(db, "reset_generation", true) == generation &&
                     VerifyMigrationClock(db, "commit_id", true) >= commit && ResetFloor(path) <= generation)
                 {
