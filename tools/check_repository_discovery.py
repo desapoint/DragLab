@@ -138,6 +138,8 @@ GENERATED_DIRS = (
     "reports/save-refactor/S10C/schema8-recovery-package-20261215-120000-000",
     "reports/save-refactor/S10C/tune-apply-schema8-20261215-120000-000",
     "reports/save-refactor/S10C/tune-apply-package-20261215-120000-000",
+    "reports/save-refactor/S10C/setup-load-storage-20261215-151600-000",
+    "reports/save-refactor/S10C/setup-load-package-20261215-151600-000",
     "reports/v8-backfire-matrix-20261020/copied-run",
     "reports/bison-backfire-versions-20261020/copied-run",
     "reports/intake-levels-20261020/minus15db/copied-run",

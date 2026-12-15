@@ -559,6 +559,257 @@ namespace DragLab.Runtime
                 ProfileStore.VerificationPath = oldPath;
             }
         }
+
+        static string CopySchema8Database(string source, string destination)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(destination));
+            using (var db = new SqliteNative(source, true)) db.Backup(destination);
+            using (var copy = new SqliteNative(destination))
+                if (copy.Scalar("PRAGMA journal_mode=DELETE") != "delete")
+                    throw new IOException("The schema-8 setup fixture could not be sealed.");
+            File.WriteAllText(destination + SqliteStateStore.SelectedSchema8AuthoritySuffix, "8", new UTF8Encoding(false));
+            return destination;
+        }
+
+        static SqliteStateLoadResult ReadSchema8(string path, MechanicalCatalog catalog)
+            => SqliteStateStore.ReadSelectedSchema8(path, catalog);
+
+        static TypedSetupLoadCommand Schema8Command(string path, SqliteStateLoadResult state, string operationId, bool buy)
+        {
+            var profile = state.LoadedProfile;
+            var acceptance = SetupLoadAcceptance.Capture(profile, profile.SelectedCar.instanceId,
+                profile.savedSetups.Last().id, buy);
+            return TypedSetupLoadCommand.Prepare(profile, acceptance,
+                new TypedSaveSlotBinding(path, Slot, state.OwnerReceipt.Generation), state.OwnerReceipt,
+                operationId, DateTime.UtcNow.Ticks);
+        }
+
+        static void VerifySchema8Dependency(string source, string output, MechanicalCatalog catalog, string key,
+            Action<SqliteNative> alter, string errorText)
+        {
+            string path = Path.Combine(output, key, "save-" + Slot + ".v4.sqlite3");
+            CopySchema8Database(source, path);
+            var before = ReadSchema8(path, catalog);
+            var command = Schema8Command(path, before, "s10c-setup-dependency-" + key, true);
+            using (var db = new SqliteNative(path, readOnly: false, create: false)) alter(db);
+            var outcome = SqliteStateStore.CommitSetupLoad(command);
+            Check(outcome.Status == TypedCheckoutCommitStatus.Rejected &&
+                (string.IsNullOrEmpty(errorText) || outcome.Error.IndexOf(errorText, StringComparison.OrdinalIgnoreCase) >= 0) &&
+                Meta(path, "commit_id") == before.Commit.ToString(CultureInfo.InvariantCulture),
+                "schema-8 setup load refuses changed " + key + " before publication / " + outcome.Status + " " + outcome.Error);
+        }
+
+        static void VerifySchema8Success(string path, MechanicalCatalog catalog)
+        {
+            var before = ReadSchema8(path, catalog);
+            var profile = before.LoadedProfile;
+            string carId = profile.SelectedCar.instanceId;
+            double fuel = profile.SelectedCar.fuel.litres;
+            double fuelUsed = profile.SelectedCar.fuel.cumulativeUsedLitres;
+            double fuelFlow = profile.SelectedCar.fuel.flowLitresPerSecond;
+            var tune = profile.engines.Single(row => row.instanceId == profile.SelectedCar.engineAssemblyId).tune.Copy();
+            string cart = JsonUtility.ToJson(profile.inventory.cart);
+            int cash = profile.cash;
+            var command = Schema8Command(path, before, "s10c-schema8-setup-success", true);
+            var preserved = UnchangedRows(path, command);
+            Check(command.EconomyBefore.HashHex() != command.EconomyAfter.HashHex() && command.EconomyBefore.ReadInt64("cash") > command.EconomyAfter.ReadInt64("cash"),
+                "schema-8 Buy & Load prepares a paid economy post-image");
+            SqliteStateStore.FailureInjection = label =>
+            {
+                if (label == "setup-load:after-commit") throw new IOException("Injected schema-8 setup lost acknowledgement");
+            };
+            TypedCheckoutWriteOutcome uncertain;
+            try { uncertain = SqliteStateStore.CommitSetupLoad(command); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            var reconciled = SqliteStateStore.ReconcileSetupLoad(command);
+            Check(uncertain.Status == TypedCheckoutCommitStatus.OutcomeUnknown && reconciled.Status == TypedCheckoutCommitStatus.Replayed &&
+                reconciled.DurableCommit == before.Commit + 1,
+                "schema-8 Buy & Load recovers a lost acknowledgement from its exact receipt / " + uncertain.Error + " / " + reconciled.Error);
+            var after = ReadSchema8(path, catalog);
+            Check(after.Commit == before.Commit + 1 && after.LoadedProfile.cash == command.EconomyAfter.ReadInt64("cash") &&
+                after.LoadedProfile.cash < cash && after.LoadedProfile.SelectedCar.instanceId == carId &&
+                BitConverter.DoubleToInt64Bits(after.LoadedProfile.SelectedCar.fuel.litres) == BitConverter.DoubleToInt64Bits(fuel) &&
+                BitConverter.DoubleToInt64Bits(after.LoadedProfile.SelectedCar.fuel.cumulativeUsedLitres) == BitConverter.DoubleToInt64Bits(fuelUsed) &&
+                BitConverter.DoubleToInt64Bits(after.LoadedProfile.SelectedCar.fuel.flowLitresPerSecond) == BitConverter.DoubleToInt64Bits(fuelFlow),
+                "schema-8 Buy & Load commits once while retaining selected identity and bit-exact authored fuel fields");
+            Check(ReservedBuildValues.SameTuneValues(after.LoadedProfile.engines.Single(row =>
+                    row.instanceId == after.LoadedProfile.SelectedCar.engineAssemblyId).tune, tune),
+                "schema-8 setup load preserves the mounted engine tune");
+            Check(JsonUtility.ToJson(after.LoadedProfile.inventory.cart) == cart,
+                "schema-8 setup load preserves the unrelated durable market hold");
+            Check(SqliteStateStore.CommitSetupLoad(command).Status == TypedCheckoutCommitStatus.Replayed &&
+                SqliteStateStore.VerifyRecoveredSetupLoad(command, after.OwnerReceipt),
+                "schema-8 setup receipt replays and authenticates its exact post-image");
+            Check(preserved.SequenceEqual(UnchangedRows(path, command)),
+                "schema-8 Buy & Load changes only the accepted typed rows, economy and receipt");
+            SqliteStateStore.DrainBackups();
+            Check(ReadSchema8(path + ".bak", catalog).Commit == after.Commit && Meta(path, "records_digest") == Meta(path + ".bak", "records_digest"),
+                "schema-8 Buy & Load backup matches the committed owner and digest");
+        }
+
+        static void VerifySchema8Rollback(string source, string output, MechanicalCatalog catalog)
+        {
+            string path = Path.Combine(output, "rollback", "save-" + Slot + ".v4.sqlite3");
+            CopySchema8Database(source, path);
+            var before = ReadSchema8(path, catalog);
+            var command = Schema8Command(path, before, "s10c-schema8-setup-rollback", true);
+            string digest = Meta(path, "records_digest");
+            SqliteStateStore.FailureInjection = label =>
+            {
+                if (label == "setup-load:before-commit") throw new IOException("Injected schema-8 setup rollback");
+            };
+            TypedCheckoutWriteOutcome outcome;
+            try { outcome = SqliteStateStore.CommitSetupLoad(command); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            SqliteStateStore.Invalidate();
+            var after = ReadSchema8(path, catalog);
+            Check(outcome.Status == TypedCheckoutCommitStatus.Rejected && after.Commit == before.Commit &&
+                after.LoadedProfile.cash == before.LoadedProfile.cash && Meta(path, "records_digest") == digest,
+                "schema-8 injected setup failure rolls back cash, typed rows and owner commit");
+            Check(SqliteStateStore.ReconcileSetupLoad(command).Status == TypedCheckoutCommitStatus.NotCommitted,
+                "schema-8 rollback reconciles as an unchanged owner");
+        }
+
+        static void VerifySchema8FreeTune(string source, string output, MechanicalCatalog catalog)
+        {
+            string path = Path.Combine(output, "free-tune", "save-" + Slot + ".v4.sqlite3");
+            CopySchema8Database(source, path);
+            var before = ReadSchema8(path, catalog);
+            var profile = before.LoadedProfile;
+            string setupId = SavedSetups.Save(profile, profile.SelectedCar.instanceId, "Schema-8 free tune", SetupScope.TuneOnly);
+            CartReservations.Clear(profile);
+            // Persist the fixture as an authenticated v8 candidate before preparing the scoped command.
+            var snapshot = SqliteStateStore.CaptureSchema4Legacy(profile, Application.version, null,
+                SqliteStateStore.SelectedSchema8Version);
+            SqliteStateStore.WriteSchema8Candidate(path, snapshot);
+            SqliteStateStore.Invalidate();
+            before = ReadSchema8(path, catalog);
+            profile = before.LoadedProfile;
+            var acceptance = SetupLoadAcceptance.Capture(profile, profile.SelectedCar.instanceId, setupId, false);
+            var command = TypedSetupLoadCommand.Prepare(profile, acceptance,
+                new TypedSaveSlotBinding(path, Slot, before.OwnerReceipt.Generation), before.OwnerReceipt,
+                "s10c-schema8-free-tune", DateTime.UtcNow.Ticks);
+            var outcome = SqliteStateStore.CommitSetupLoad(command);
+            var after = ReadSchema8(path, catalog);
+            Check(acceptance.TotalCost == 0 &&
+                command.EconomyBefore.ReadInt64("cash") == command.EconomyAfter.ReadInt64("cash") &&
+                command.EconomyBefore.ReadInt64("last_economy_utc_ticks") == command.EconomyAfter.ReadInt64("last_economy_utc_ticks") &&
+                outcome.Status == TypedCheckoutCommitStatus.Committed && after.Commit == before.Commit + 1 &&
+                after.LoadedProfile.cash == before.LoadedProfile.cash &&
+                after.LoadedProfile.lastEconomyUtcTicks == before.LoadedProfile.lastEconomyUtcTicks,
+                "schema-8 free TuneOnly commits without a cash or paid-clock change");
+        }
+
+        static void VerifySchema8LiveFuelMismatch(string source, string output, MechanicalCatalog catalog)
+        {
+            string path = Path.Combine(output, "live-fuel-mismatch", "save-" + Slot + ".v4.sqlite3");
+            CopySchema8Database(source, path);
+            var before = ReadSchema8(path, catalog);
+            var profile = before.LoadedProfile;
+            // Keep the authenticated SQL core untouched. Change only the live in-memory
+            // image by one representable bit so original-input verification must compare
+            // exact fuel bits against the durable owner.
+            profile.SelectedCar.fuel.flowLitresPerSecond = BitConverter.Int64BitsToDouble(
+                BitConverter.DoubleToInt64Bits(profile.SelectedCar.fuel.flowLitresPerSecond) ^ 1L);
+            var acceptance = SetupLoadAcceptance.Capture(profile, profile.SelectedCar.instanceId,
+                profile.savedSetups.Last().id, true);
+            var binding = new TypedSaveSlotBinding(path, Slot, before.OwnerReceipt.Generation);
+            bool rejected = false;
+            try
+            {
+                TypedSetupLoadCommand.Prepare(profile, acceptance, binding, before.OwnerReceipt,
+                    "s10c-schema8-live-fuel-mismatch", DateTime.UtcNow.Ticks);
+            }
+            catch (InvalidDataException error) when (error.Message.IndexOf("fuel", StringComparison.OrdinalIgnoreCase) >= 0)
+            { rejected = true; }
+            Check(rejected && ReadSchema8(path, catalog).Commit == before.Commit,
+                "schema-8 original-input proof rejects a one-bit live fuel-flow mismatch during preparation while authenticated core remains intact");
+        }
+
+        static void SubstituteSchema8MountedEngineModel(SqliteNative db)
+        {
+            db.Exec("BEGIN IMMEDIATE");
+            try
+            {
+                string id = db.Scalar("SELECT links.engine_assembly_id FROM garage_selection selection " +
+                    "JOIN car_engine_links links ON links.car_id=selection.car_id WHERE selection.singleton=1");
+                var core = Schema4CheckoutTables.ReadScopedTextKey(db, TypedGarageRecords.EngineTable, id);
+                string model = Resources.LoadAll<VehicleDefinition>("Data/Vehicles").Select(vehicle => vehicle.spec.id)
+                    .First(value => value != core.ReadText("definition_id"));
+                var changed = new TypedStateRecord(core.TableName, core.RecordKey, core.Fields().Select(field =>
+                    field.Name == "definition_id" ? TypedStateField.Text(field.Name, model) : field));
+                byte[] digest = ParseHex(db.Scalar("SELECT value FROM state_meta WHERE name='records_digest'"));
+                byte[] previousHash = core.HashBytes(), changedHash = changed.HashBytes();
+                for (int i = 0; i < digest.Length; i++) digest[i] ^= (byte)(previousHash[i] ^ changedHash[i]);
+                using (var updateCore = db.Prepare("UPDATE owned_engine_core SET definition_id=? WHERE engine_id=?")) updateCore.Execute(model, id);
+                using (var updateOwner = db.Prepare("UPDATE owners SET definition_id=? WHERE id=?")) updateOwner.Execute(model, id);
+                using (var updateHash = db.Prepare("UPDATE record_integrity SET row_hash_hex=? WHERE family=? AND record_key=?"))
+                    updateHash.Execute(changed.HashHex(), changed.TableName, changed.RecordKey);
+                using (var updateDigest = db.Prepare("UPDATE state_meta SET value=? WHERE name='records_digest'"))
+                    updateDigest.Execute(TypedStateEncoding.ToLowerHex(digest));
+                db.Exec("COMMIT");
+            }
+            finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+        }
+
+        public static void RunSchema8(string output, StringBuilder outputReport)
+        {
+            if (!Application.isBatchMode || UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode ||
+                string.IsNullOrWhiteSpace(output) || outputReport == null)
+                throw new InvalidOperationException("Schema-8 setup-load checks require an output folder and batch Editor outside play mode.");
+            report = outputReport;
+            checks = 0;
+            var catalog = MechanicsTransactions.Catalog();
+            string predecessor = Path.Combine(output, "schema7-predecessor", "save-" + Slot + ".v4.sqlite3");
+            string oldPath = ProfileStore.VerificationPath;
+            try
+            {
+                SqliteStateStore.PrepareSelectedSchema7();
+                SqliteStateStore.PrepareSelectedSchema8();
+                ProfileStore.VerificationPath = predecessor;
+                ProfileStore.UseSlot(Slot);
+                if (!ProfileStore.TrySave(NewProfile(catalog)))
+                    throw new IOException("Could not initialize the setup-bearing schema-7 predecessor: " + ProfileStore.Status);
+                SqliteStateStore.Invalidate();
+                var source7 = SqliteStateStore.ReadSelectedSchema7(predecessor, catalog);
+                string source8 = Path.Combine(output, "schema8-source", "save-" + Slot + ".v4.sqlite3");
+                CopyDatabase(predecessor, source8);
+                SqliteStateStore.MigrateSchema7Copy(source8, catalog, "setup-load-schema8-migration");
+                File.WriteAllText(source8 + SqliteStateStore.SelectedSchema8AuthoritySuffix, "8", new UTF8Encoding(false));
+                var schema8 = ReadSchema8(source8, catalog);
+                Check(source7.Commit == schema8.Commit && schema8.LoadedProfile.savedSetups.Count > 0 &&
+                    schema8.LoadedProfile.savedSetups.Last().scope == SetupScope.WholeCar,
+                    "schema-8 fixture is migrated from the authenticated setup-bearing schema-7 predecessor");
+
+                string success = CopySchema8Database(source8, Path.Combine(output, "success", "save-" + Slot + ".v4.sqlite3"));
+                VerifySchema8Success(success, catalog);
+                VerifySchema8Rollback(source8, output, catalog);
+                VerifySchema8FreeTune(source8, output, catalog);
+                VerifySchema8Dependency(source8, output, catalog, "garage-selection",
+                    db => db.Exec("UPDATE garage_selection SET car_id=NULL"), "garage_selection");
+                VerifySchema8Dependency(source8, output, catalog, "owned-car-core",
+                    db => db.Exec("UPDATE owned_car_core SET chassis_id=chassis_id||'-tampered'"), "owned_car_core");
+                VerifySchema8Dependency(source8, output, catalog, "exact-fuel",
+                    db => db.Exec("UPDATE owned_car_core SET fuel_litres_bits=fuel_litres_bits+1"), "owned_car_core");
+                VerifySchema8Dependency(source8, output, catalog, "mounted-engine-model",
+                    SubstituteSchema8MountedEngineModel, "mounted engine model");
+                VerifySchema8LiveFuelMismatch(source8, output, catalog);
+                report.AppendLine("RESULT|PASS|assertions=" + checks.ToString(CultureInfo.InvariantCulture));
+            }
+            catch (Exception error)
+            {
+                report.AppendLine("RESULT|FAIL|assertions=" + checks.ToString(CultureInfo.InvariantCulture));
+                report.AppendLine(error.ToString());
+                throw;
+            }
+            finally
+            {
+                SqliteStateStore.FailureInjection = null;
+                SqliteStateStore.DrainBackups();
+                SqliteStateStore.Invalidate();
+                ProfileStore.VerificationPath = oldPath;
+            }
+        }
     }
 #endif
 }

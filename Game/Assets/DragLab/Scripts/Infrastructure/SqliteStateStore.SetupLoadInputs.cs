@@ -9,20 +9,16 @@ namespace DragLab.Infrastructure
 {
     internal static partial class SqliteStateStore
     {
-        static void VerifySetupLoadInputs(SqliteNative db, TypedSetupLoadInputs inputs, IReadOnlyList<CheckoutRowDelta> deltas = null)
+        static void VerifySetupLoadInputs(SqliteNative db, TypedSetupLoadInputs inputs, int schema, IReadOnlyList<CheckoutRowDelta> deltas = null)
         {
             VerifyCheckoutRow(db, inputs.Economy, ReadCheckoutEconomy(db), true);
-            VerifySetupLoadColdOwner(db, inputs);
-            VerifySetupRow(db, inputs.CarLink);
+            if (schema == SelectedSchema8Version) VerifySetupLoadSchema8Car(db, inputs);
+            else VerifySetupLoadPredecessorCar(db, inputs);
+            VerifySetupLoadMount(db, inputs, schema);
             VerifySetupRow(db, inputs.Tune);
             VerifySetupRow(db, inputs.Fluids);
             if (inputs.EnginePlacement != null)
             {
-                VerifySetupRow(db, inputs.EnginePlacement);
-                var engine = Schema4CheckoutTables.ReadScopedTextKey(db, "owners", inputs.EngineId);
-                if (engine == null || engine.ReadText("kind") != "engine" ||
-                    inputs.EnginePlacement.ReadText("parent_vehicle_id") != inputs.CarId)
-                    throw new InvalidDataException("The setup's mounted engine is no longer attached to this car.");
                 VerifySetupGroup(db, Array.Empty<TypedStateRecord>(), Schema4CheckoutTables.ReadScopedGroup(db,
                     TypedOwnerPlacementRecords.BindingTable, ("owner_id", inputs.EngineId)), "mounted engine bindings");
                 VerifySetupGroup(db, Array.Empty<TypedStateRecord>(), Schema4CheckoutTables.ReadScopedGroup(db,
@@ -99,7 +95,48 @@ namespace DragLab.Infrastructure
             }
         }
 
-        static void VerifySetupLoadColdOwner(SqliteNative db, TypedSetupLoadInputs inputs)
+        static void VerifySetupLoadMount(SqliteNative db, TypedSetupLoadInputs inputs, int schema)
+        {
+            VerifySetupRow(db, inputs.CarLink);
+            if (inputs.EnginePlacement == null) return;
+
+            VerifySetupRow(db, inputs.EnginePlacement);
+            if (inputs.EnginePlacement.ReadText("parent_vehicle_id") != inputs.CarId)
+                throw new InvalidDataException("The setup's mounted engine is no longer attached to this car.");
+            if (schema == SelectedSchema8Version)
+                VerifyScopedMountedEngineModel(db, inputs.EngineId, inputs.VehicleId);
+            else
+            {
+                var engine = Schema4CheckoutTables.ReadScopedTextKey(db, "owners", inputs.EngineId);
+                if (engine == null || engine.ReadText("kind") != "engine")
+                    throw new InvalidDataException("The setup's mounted engine owner changed.");
+            }
+        }
+
+        static void VerifySetupLoadSchema8Car(SqliteNative db, TypedSetupLoadInputs inputs)
+        {
+            if (!string.Equals(ReadScopedGarageSelection(db), inputs.CarId, StringComparison.Ordinal))
+                throw new InvalidDataException("The selected car changed after the setup review.");
+            var core = ReadScopedGarageCore(db, TypedGarageRecords.CarTable, inputs.CarId, "car");
+            if (core.ReadText("definition_id") != inputs.VehicleId || core.ReadText("chassis_id") != inputs.ChassisId ||
+                core.ReadText("car_id") != inputs.InstalledId || core.ReadInt64("installed_version") != MechanicsSchema.Version ||
+                !string.IsNullOrEmpty(core.Fields().Single(field => field.Name == "garage_job_id").TextValue) ||
+                core.ReadInt64("fuel_initialized") != (inputs.FuelInitialized ? 1 : 0) ||
+                core.ReadInt64("fuel_litres_bits") != BitConverter.DoubleToInt64Bits(inputs.FuelLitres) ||
+                core.ReadInt64("fuel_cumulative_used_bits") != BitConverter.DoubleToInt64Bits(inputs.FuelUsedLitres) ||
+                core.ReadInt64("fuel_flow_bits") != BitConverter.DoubleToInt64Bits(inputs.FuelFlowLitresPerSecond))
+                throw new InvalidDataException("The setup car's fuel, identity or business availability changed.");
+
+            var reputation = db.Query("SELECT s.record_key,s.ordinal,s.payload,i.row_hash_hex " +
+                "FROM state_records s LEFT JOIN record_integrity i ON i.family='legacy' AND i.record_key=s.collection||char(10)||s.record_key " +
+                "WHERE s.collection='$' AND s.record_key='reputation' LIMIT 2");
+            if (reputation.Count != 1) throw new InvalidDataException("The saved reputation is missing.");
+            VerifySetupColdRow("$", reputation[0]);
+            if (reputation[0][2] != inputs.Reputation.ToString(CultureInfo.InvariantCulture))
+                throw new InvalidDataException("Reputation changed after the setup review.");
+        }
+
+        static void VerifySetupLoadPredecessorCar(SqliteNative db, TypedSetupLoadInputs inputs)
         {
             var selection = db.Query("SELECT s.record_key,s.ordinal,s.payload,i.row_hash_hex,json_extract(s.payload,'$') " +
                 "FROM state_records s LEFT JOIN record_integrity i ON i.family='legacy' AND i.record_key=s.collection||char(10)||s.record_key " +

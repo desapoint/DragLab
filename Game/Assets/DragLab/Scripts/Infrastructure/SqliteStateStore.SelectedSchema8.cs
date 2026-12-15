@@ -154,6 +154,13 @@ namespace DragLab.Infrastructure
             return core;
         }
 
+        static void VerifyScopedMountedEngineModel(SqliteNative db, string engineId, string vehicleModel)
+        {
+            var core = ReadScopedGarageCore(db, TypedGarageRecords.EngineTable, engineId, "engine");
+            if (!string.Equals(core.ReadText("definition_id"), vehicleModel, StringComparison.Ordinal))
+                throw new InvalidDataException("The mounted engine model differs from the selected car model.");
+        }
+
         // Only the caller's disposable SQLite copy is ever written here.
         internal static void MigrateSchema7Copy(string path, MechanicalCatalog catalog, string stage)
         {

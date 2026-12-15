@@ -114,7 +114,7 @@ namespace DragLab.Infrastructure
                 !string.IsNullOrEmpty(garageJobId) || !string.IsNullOrEmpty(plan.GarageJobId))
                 throw new InvalidDataException("Tune apply typed car identity or business availability changed.");
             if (!string.IsNullOrEmpty(plan.MountedEngineId))
-                ReadScopedGarageCore(db, TypedGarageRecords.EngineTable, plan.MountedEngineId, "engine");
+                VerifyScopedMountedEngineModel(db, plan.MountedEngineId, plan.VehicleId);
         }
 
         static void VerifyTuneApplyPredecessorGarage(SqliteNative db, TypedTuneApplyCommand command)

@@ -18,9 +18,9 @@ namespace DragLab.Infrastructure
                 using var view = OpenSetupLoadView(path, write: false);
                 try
                 {
-                    VerifySetupLoadSchema(view, path);
+                    int schema = VerifySetupLoadSchema(view, path);
                     VerifyCheckoutBaselineFence(view, binding, owner, inputs.CarId);
-                    VerifySetupLoadInputs(view, inputs);
+                    VerifySetupLoadInputs(view, inputs, schema);
                     var baseline = new CheckoutBaselineReader(view).Read(binding, owner, request);
                     RequireSetupLoadGeneration(path, owner.Generation);
                     view.Exec("COMMIT");
@@ -44,9 +44,9 @@ namespace DragLab.Infrastructure
                 lock (gate)
                 {
                     using var db = OpenSetupLoadView(binding.CanonicalPath, write: false);
-                    VerifySetupLoadSchema(db, binding.CanonicalPath);
+                    int schema = VerifySetupLoadSchema(db, binding.CanonicalPath);
                     VerifyCheckoutBaselineFence(db, binding, owner, inputs.CarId);
-                    VerifySetupLoadInputs(db, inputs);
+                    VerifySetupLoadInputs(db, inputs, schema);
                     RequireSetupLoadGeneration(binding.CanonicalPath, owner.Generation);
                     db.Exec("COMMIT");
                     return true;
@@ -81,7 +81,7 @@ namespace DragLab.Infrastructure
                         {
                             if (!CheckoutRowsEqual(command.OperationReceipt, receipt))
                                 return CheckoutWriteFailure(TypedCheckoutCommitStatus.IntentMismatch, "This setup operation ID has a different accepted receipt.");
-                            VerifySetupLoadReplay(db, command, observed);
+                            VerifySetupLoadReplay(db, command, observed, schema);
                             db.Exec("COMMIT");
                             InvalidateRowsAfterTypedCommit(path, observed.CommitId);
                             ScheduleBackup(path, schema);
@@ -94,7 +94,7 @@ namespace DragLab.Infrastructure
                         try
                         {
                             VerifyCheckoutBaselineFence(db, command.ExpectedBinding, command.ExpectedOwner, command.CarId);
-                            VerifySetupLoadInputs(db, command.Inputs, command.Rows);
+                            VerifySetupLoadInputs(db, command.Inputs, schema, command.Rows);
                             VerifyCheckoutRows(db, command.Rows);
                             VerifyGeneratedSetupIds(db, command.GeneratedIds);
                         }
@@ -156,12 +156,12 @@ namespace DragLab.Infrastructure
                 lock (gate)
                 {
                     using var db = OpenSetupLoadView(path, write: false);
-                    VerifySetupLoadSchema(db, path);
+                    int schema = VerifySetupLoadSchema(db, path);
                     var actual = ReadEngineOwner(db);
                     if (!SameEngineRebuildOwner(actual, recovered) ||
                         !CheckoutRowsEqual(command.OperationReceipt, ReadSetupLoadOperation(db, command))) return false;
                     ReadCheckoutAggregate(db);
-                    VerifySetupLoadReplay(db, command, actual);
+                    VerifySetupLoadReplay(db, command, actual, schema);
                     db.Exec("COMMIT");
                     return true;
                 }
@@ -173,6 +173,7 @@ namespace DragLab.Infrastructure
         {
             if (path != Primary(path) || migrations == null || !IsDatabase(path))
                 throw new InvalidDataException("The selected setup save is unavailable.");
+            RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
             var view = new SqliteNative(path, readOnly: !write, create: false);
             try
             {
@@ -184,8 +185,8 @@ namespace DragLab.Infrastructure
 
         static int VerifySetupLoadSchema(SqliteNative db, string path)
         {
-            int schema = VerifySelectedCommandAuthority(db, path);
-            if (schema != SelectedSchema7Version) throw new InvalidDataException("Setup load requires typed blueprint storage.");
+            int schema = VerifySelectedCommandAuthority(db, path, allowSchema8: true);
+            if (schema < SelectedSchema7Version) throw new InvalidDataException("Setup load requires typed blueprint storage.");
             ValidateSelectedLogicalContract(db);
             return schema;
         }
@@ -208,7 +209,7 @@ namespace DragLab.Infrastructure
             return actual;
         }
 
-        static void VerifySetupLoadReplay(SqliteNative db, TypedSetupLoadCommand command, SqliteStateOwnerReceipt actual)
+        static void VerifySetupLoadReplay(SqliteNative db, TypedSetupLoadCommand command, SqliteStateOwnerReceipt actual, int schema)
         {
             var next = command.NextOwner;
             if (actual.Generation != next.Generation || actual.CommitId < next.CommitId || actual.LedgerRevision < next.LedgerRevision ||
@@ -218,6 +219,11 @@ namespace DragLab.Infrastructure
             {
                 if (actual.LedgerRevision != next.LedgerRevision)
                     throw new InvalidDataException("The setup receipt does not match the exact committed revision.");
+                if (schema == SelectedSchema8Version)
+                {
+                    VerifySetupLoadSchema8Car(db, command.Inputs);
+                    VerifySetupLoadMount(db, command.Inputs, schema);
+                }
                 VerifySetupLoadAfter(db, command);
             }
             RequireSetupLoadGeneration(command.ExpectedBinding.CanonicalPath, actual.Generation);
