@@ -157,7 +157,7 @@ namespace DragLab.Infrastructure
             finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
         }
 
-        static void MigrateSchema7Transaction(SqliteNative db, MechanicalCatalog catalog, SqliteStateLoadResult source, string stage)
+        static SqliteStateLoadResult MigrateSchema7Transaction(SqliteNative db, MechanicalCatalog catalog, SqliteStateLoadResult source, string stage)
         {
             var originalCold = Rows(db);
             var expectedCold = Schema4ColdProjection.StripSchema8PurchaseState(originalCold.Values);
@@ -201,6 +201,7 @@ namespace DragLab.Infrastructure
                 RequireSameTypedRows(expectedVehicles, TypedVehiclePurchaseProjection.Capture(migrated.LoadedProfile),
                     "Schema 8 migration changed effective vehicle purchase state.");
             FailureInjection?.Invoke(stage + ":validated");
+            return migrated;
         }
 
         static void ApplySchema8Tables(SqliteNative db)

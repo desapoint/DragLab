@@ -24,8 +24,12 @@ namespace DragLab.Infrastructure
             SelectedSchema7CandidateSuffix, SelectedSchema7CandidateSuffix + ".next", SelectedSchema7CandidateSuffix + ".repair",
             SelectedSchema7AuthoritySuffix, SelectedSchema7AuthoritySuffix + ".tmp",
             SelectedSchema7RecoverySuffix, SelectedSchema7RecoverySuffix + ".tmp",
+            SelectedSchema8HandoffSuffix, SelectedSchema8HandoffSuffix + ".tmp",
+            SelectedSchema8CandidateSuffix, SelectedSchema8CandidateSuffix + ".next", SelectedSchema8CandidateSuffix + ".repair",
+            SelectedSchema8AuthoritySuffix, SelectedSchema8AuthoritySuffix + ".tmp",
             ".schema-5.bak.next", ".schema-6-restore", ".bak.schema-6-next",
-            ".schema-6.bak.next", ".schema-7-restore", ".bak.schema-7-next" };
+            ".schema-6.bak.next", ".schema-7-restore", ".bak.schema-7-next",
+            SelectedSchema7RollbackSuffix, SelectedSchema7RollbackSuffix + ".next", ".bak.schema-8-next" };
         internal static IReadOnlyList<string> SelectedSaveArchiveSuffixes => Array.AsReadOnly(SelectedSaveFamilySuffixes);
         static string selectedSchema4Sql;
 
@@ -134,12 +138,14 @@ namespace DragLab.Infrastructure
         }
 
         internal static bool HasSelectedMigrationHandoff(string path) =>
+            File.Exists(path + SelectedSchema8HandoffSuffix) ||
             File.Exists(path + SelectedSchema7RecoverySuffix) || File.Exists(path + SelectedSchema7HandoffSuffix) ||
             File.Exists(path + SelectedSchema6HandoffSuffix) ||
             File.Exists(path + SelectedSchema5HandoffSuffix) && !File.Exists(path + SelectedSchema6AuthoritySuffix);
 
         static int SelectedAuthorityFloor(string path)
         {
+            if (File.Exists(path + SelectedSchema8AuthoritySuffix)) return SelectedSchema8Version;
             if (File.Exists(path + SelectedSchema7AuthoritySuffix)) return SelectedSchema7Version;
             if (File.Exists(path + SelectedSchema6AuthoritySuffix)) return SelectedSchema6Version;
             return File.Exists(path + SelectedSchema5AuthoritySuffix) ? SelectedSchema5Version : CheckoutSchema;
@@ -153,6 +159,7 @@ namespace DragLab.Infrastructure
             if (floor > CheckoutSchema && version < floor)
                 throw new InvalidDataException("This selected primary predates its established save authority.");
             if (floor == SelectedSchema7Version) RequireEstablishedSelectedSchema7(path);
+            if (floor == SelectedSchema8Version) RequireEstablishedSelectedSchema8(path);
         }
 
         static int VerifySelectedCommandAuthority(SqliteNative db, string path)
@@ -410,6 +417,7 @@ namespace DragLab.Infrastructure
 
         static int RequireDefaultSelectedAuthority(string path)
         {
+            RequireBeforeSelectedSchema8(path);
             int floor = SelectedAuthorityFloor(path);
             if (floor > SelectedSchema6Version || File.Exists(path + SelectedSchema7HandoffSuffix) ||
                 File.Exists(path + SelectedSchema7RecoverySuffix))

@@ -1,6 +1,8 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
-**S10c schema-8 writer and backup verified on disposable saves.** The Editor verified a worker-thread save, genuine refill and checkpoint retention, stale-write refusal, reset rollback and preservation of future and divergent backups. Selected slots still use schema 7. The next gate verifies selected-slot handoff and recovery. [Writer evidence](save-refactor/EXECUTION.md#s10c-schema-8-save-writer).
+**S10c schema-8 in-place handoff verified on disposable saves.** Unity passed 158 handoff checks, including a genuine hot rollback journal and a future version committed only in WAL. The 124 schema-7 regression checks and Windows build also passed. Selected slots still use schema 7. Established schema-8 primary recovery is the next gate. [Handoff evidence](save-refactor/EXECUTION.md#s10c-schema-8-in-place-handoff).
+
+**S10c schema-8 writer and backup verified on disposable saves.** The Editor verified a worker-thread save, genuine refill and checkpoint retention, stale-write refusal, reset rollback and preservation of future and divergent backups. [Writer evidence](save-refactor/EXECUTION.md#s10c-schema-8-save-writer).
 
 **S10c schema-8 relational updates verified in an isolated SQLite stage.** The Editor verified dependent-row deletion, unique-position swaps, retained sparse positions and exact rollback. [Reconciliation evidence](save-refactor/EXECUTION.md#s10c-schema-8-relational-reconciliation).
 

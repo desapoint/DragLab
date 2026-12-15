@@ -27,6 +27,7 @@ namespace DragLab.Infrastructure
             recoveredBackup = false;
             lock (gate)
             {
+                RequireBeforeSelectedSchema8(primary);
                 if (File.Exists(primary + SelectedSchema7RecoverySuffix))
                 {
                     recoveredBackup = true;
@@ -116,6 +117,7 @@ namespace DragLab.Infrastructure
             RequirePreparedSelectedSchema7();
             lock (gate)
             {
+                RequireBeforeSelectedSchema8(path);
                 if (File.Exists(path + SelectedSchema7RecoverySuffix))
                     return ResumeSelectedSchema7Recovery(path, catalog);
                 if (File.Exists(path + SelectedSchema5HandoffSuffix) || File.Exists(path + SelectedSchema6HandoffSuffix))
@@ -160,6 +162,7 @@ namespace DragLab.Infrastructure
 
             lock (gate)
             {
+                RequireBeforeSelectedSchema8(primary);
                 RequireEstablishedSelectedSchema7(primary);
                 if (File.Exists(primary + SelectedSchema7RecoverySuffix))
                     return ResumeSelectedSchema7Recovery(primary, catalog);

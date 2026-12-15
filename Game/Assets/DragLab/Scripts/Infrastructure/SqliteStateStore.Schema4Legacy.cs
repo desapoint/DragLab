@@ -117,6 +117,7 @@ namespace DragLab.Infrastructure
                 }
                 lock (gate)
                 {
+                    RequireStableSelectedAuthority(path, expectedSchema);
                     // Ordinary backup work can finish after a newer reset. Only
                     // publish a copy from the current generation for this path.
                     using (var current = new SqliteNative(path, create: false))
@@ -126,7 +127,6 @@ namespace DragLab.Infrastructure
                             generation != VerifyMigrationClock(current, "reset_generation", true) ||
                             generation < ResetFloor(path))
                             return;
-                        RequireStableSelectedAuthority(path, expectedSchema);
                         string recovery = path + ".bak";
                         if (expectedSchema == SelectedSchema7Version) RejectFutureSelectedSchema7Backup(path);
                         if (schema8 && (!SameIdentity(candidate, ReadSelectedMetadataIdentity(current)) ||
