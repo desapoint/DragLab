@@ -43,6 +43,8 @@ namespace DragLab.Infrastructure
                 if (File.Exists(path + SelectedSchema7RecoverySuffix) || File.Exists(path + SelectedSchema7HandoffSuffix) ||
                     File.Exists(path + SelectedSchema6HandoffSuffix) || File.Exists(path + SelectedSchema5HandoffSuffix))
                     throw new NotSupportedException("Finish the predecessor's selected handoff or recovery first.");
+                if (File.Exists(path + SelectedSchema8RecoverySuffix))
+                    return RecoverSelectedSchema8(path, path + ".bak", catalog);
                 if (File.Exists(path + SelectedSchema8AuthoritySuffix)) RequireEstablishedSelectedSchema8(path);
                 if (File.Exists(path + SelectedSchema8HandoffSuffix))
                     return ResumeSelectedSchema8Handoff(path, catalog);
@@ -102,7 +104,8 @@ namespace DragLab.Infrastructure
 
         static void RequireBeforeSelectedSchema8(string path)
         {
-            if (File.Exists(path + SelectedSchema8HandoffSuffix) || File.Exists(path + SelectedSchema8AuthoritySuffix))
+            if (File.Exists(path + SelectedSchema8HandoffSuffix) || File.Exists(path + SelectedSchema8AuthoritySuffix) ||
+                File.Exists(path + SelectedSchema8RecoverySuffix))
                 throw new NotSupportedException("The selected save has a schema 8 handoff or established authority.");
         }
 

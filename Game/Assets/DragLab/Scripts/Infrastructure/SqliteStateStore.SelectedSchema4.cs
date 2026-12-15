@@ -27,6 +27,7 @@ namespace DragLab.Infrastructure
             SelectedSchema8HandoffSuffix, SelectedSchema8HandoffSuffix + ".tmp",
             SelectedSchema8CandidateSuffix, SelectedSchema8CandidateSuffix + ".next", SelectedSchema8CandidateSuffix + ".repair",
             SelectedSchema8AuthoritySuffix, SelectedSchema8AuthoritySuffix + ".tmp",
+            SelectedSchema8RecoverySuffix, SelectedSchema8RecoverySuffix + ".tmp", SelectedSchema8RestoreSuffix,
             ".schema-5.bak.next", ".schema-6-restore", ".bak.schema-6-next",
             ".schema-6.bak.next", ".schema-7-restore", ".bak.schema-7-next",
             SelectedSchema7RollbackSuffix, SelectedSchema7RollbackSuffix + ".next", ".bak.schema-8-next" };
@@ -138,7 +139,7 @@ namespace DragLab.Infrastructure
         }
 
         internal static bool HasSelectedMigrationHandoff(string path) =>
-            File.Exists(path + SelectedSchema8HandoffSuffix) ||
+            File.Exists(path + SelectedSchema8HandoffSuffix) || File.Exists(path + SelectedSchema8RecoverySuffix) ||
             File.Exists(path + SelectedSchema7RecoverySuffix) || File.Exists(path + SelectedSchema7HandoffSuffix) ||
             File.Exists(path + SelectedSchema6HandoffSuffix) ||
             File.Exists(path + SelectedSchema5HandoffSuffix) && !File.Exists(path + SelectedSchema6AuthoritySuffix);
