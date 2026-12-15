@@ -1,5 +1,6 @@
 """Check that repository discovery keeps tracked paths and prunes test output."""
 
+import argparse
 from pathlib import Path
 import os
 import shutil
@@ -44,6 +45,8 @@ GENERATED_DIRS = (
     "reports/race-audio-audition/copied-player",
     "reports/shared-backfire-audition-20261020/copied-audition",
     "reports/afterfire-envelope-preview-20261021/copied-capture",
+    "reports/afterfire-bangs-20261021/copied-capture",
+    "reports/afterfire-preset-fidelity-20261021/copied-capture",
     "reports/tempest-envelope-sequence-20261021/copied-capture",
     "reports/roster-cel-v1/copied-verification",
     "reports/player-fixtures",
@@ -149,6 +152,10 @@ NESTED_EVIDENCE = (
     "reports/runtime-audio-20261020/reports/audio-verification.txt",
 )
 GENERATED_FILES = (
+    "Game/Assets/Thumbs.db",
+    "art/.DS_Store",
+    "reports/afterfire-bangs-20261021/raw-replay.txt",
+    "reports/afterfire-preset-fidelity-20261021/capture-manifest.json",
     "Game/Assets/Resources/PerformanceTestRunInfo.json",
     "Game/Assets/Resources/PerformanceTestRunInfo.json.meta",
     "Game/Assets/Resources/PerformanceTestRunSettings.json",
@@ -243,6 +250,8 @@ REQUIRED_PATHS = (
     "reports/race-audio-audition/wav-manifest.csv",
     "reports/shared-backfire-audition-20261020/coverage-matrix.csv",
     "reports/afterfire-envelope-preview-20261021/selected-reactions-matrix.csv",
+    "reports/afterfire-bangs-20261021/source-verification.txt",
+    "reports/afterfire-preset-fidelity-20261021/fidelity-verification.txt",
     "reports/tempest-envelope-sequence-20261021/independent-verification.txt",
     "reports/v8-backfire-matrix-20261020/csharp-verification.txt",
     "reports/v8-backfire-matrix-20261020/unity-verification.txt",
@@ -299,20 +308,64 @@ def check_unity_input_manifest(fixture):
         raise SystemExit("Unity source manifest scanned copied or ignored assets.")
 
 
-def main():
-    rules_path = ROOT / ".rgignore"
-    if not rules_path.is_file():
-        raise SystemExit(f"Repository discovery requires {rules_path}")
-
-    tracked = listed_paths(subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT))
-    visible, _ = discover(ROOT)
+def check_tracked_paths(root):
+    visible, _ = discover(root)
+    tracked = listed_paths(subprocess.check_output(["git", "ls-files", "-z"], cwd=root))
     missing = sorted(tracked - visible)
     if missing:
         raise SystemExit("Tracked paths missing from rg discovery:\n" + "\n".join(missing))
+    return len(tracked)
+
+
+def check_unity_launcher_preflight(root):
+    powershell = shutil.which("powershell.exe") if sys.platform == "win32" else None
+    if not powershell:
+        raise SystemExit("The Unity launcher check requires Windows PowerShell.")
+
+    # Run the actual standalone launcher. A malformed rule or hidden authored
+    # input must stop it before it creates reports or starts an editor process.
+    tool_dir = root / "tools"
+    tool_dir.mkdir(parents=True)
+    for name in ("Invoke-Unity.ps1", "check_repository_discovery.py", "repository_discovery.py"):
+        shutil.copyfile(ROOT / "tools" / name, tool_dir / name)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / "source.cs").touch()
+    subprocess.run(["git", "add", "--", "source.cs"], cwd=root, check=True)
+
+    command = [powershell, "-NoProfile", "-File", str(tool_dir / "Invoke-Unity.ps1"),
+               "-Action", "SceneCheck", "-EditorPath", sys.executable]
+    for rule, diagnostic in ((None, "Repository discovery requires"),
+                             ("[broken-bracket\n", "[broken-bracket"),
+                             ("/source.cs\n", "Tracked paths missing from rg discovery")):
+        if rule is not None:
+            (root / ".rgignore").write_text(rule, encoding="utf-8")
+        rejected = subprocess.run(command, cwd=tool_dir, capture_output=True, timeout=30)
+        if (rejected.returncode == 0 or (root / "reports").exists()
+                or diagnostic.encode("utf-8") not in rejected.stderr
+                or b"Fix the discovery rules before launching" not in rejected.stderr):
+            raise SystemExit(f"Standalone Unity launcher did not stop on {diagnostic!r}:\n"
+                             + rejected.stderr.decode("utf-8", errors="replace"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preflight", action="store_true", help="Only verify the live tracked inventory.")
+    mode.add_argument("--with-launcher", action="store_true", help="Also exercise the Windows Unity launcher.")
+    options = parser.parse_args()
+    tracked_count = check_tracked_paths(ROOT)
+    if options.preflight:
+        print(f"PASS: {tracked_count} tracked paths visible to repository discovery")
+        return
+    rules_path = ROOT / ".rgignore"
 
     # Exercise the rules on a clean checkout even if it has no local run outputs.
     with TemporaryDirectory(prefix="draglab-discovery-") as temp:
         fixture = Path(temp)
+        if options.with_launcher:
+            check_unity_launcher_preflight(fixture / "launcher-checkout")
+            fixture = fixture / "discovery-rules-fixture"
+            fixture.mkdir()
         with patch("repository_discovery.subprocess.run") as scan:
             try:
                 checkpoint_files(fixture)
@@ -449,7 +502,7 @@ def main():
             else:
                 raise SystemExit("Source discovery accepted a partial inventory after an ignore error.")
 
-    print(f"PASS: {len(tracked)} tracked paths visible, "
+    print(f"PASS: {tracked_count} tracked paths visible, "
           f"{len(GENERATED_DIRS)} generated directories pruned, {len(GENERATED_FILES)} generated files excluded")
 
 

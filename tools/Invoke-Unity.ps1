@@ -10,12 +10,16 @@ $taskRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $taskProject = Join-Path $taskRoot 'Game'
 $taskReports = Join-Path $taskRoot 'reports'
 if (-not (Test-Path -LiteralPath $EditorPath)) { throw 'Unity editor was not found. Pass -EditorPath with the installed Unity.exe path.' }
-New-Item -ItemType Directory -Path $taskReports -Force | Out-Null
 if ($Action -eq 'Open') {
     # User explicitly selecting Open requests a visible interactive editor.
     Start-Process -FilePath $EditorPath -ArgumentList @('-projectPath', ('"' + $taskProject + '"'))
     return
 }
+& python -B (Join-Path $PSScriptRoot 'check_repository_discovery.py') --preflight
+if ($LASTEXITCODE -ne 0) {
+    throw 'Repository discovery failed. Fix the discovery rules before launching Unity validation.'
+}
+New-Item -ItemType Directory -Path $taskReports -Force | Out-Null
 $taskMethod = switch ($Action) {
     'NewSupplyVerify' { 'DragLab.Editor.NewSupplyVerification.Run' }
     'StartingVarietyPrepare' { 'DragLab.Editor.StartingVarietySetup.Prepare' }

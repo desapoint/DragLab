@@ -34,6 +34,8 @@
 .vscode/
 *.user
 *.suo
+.DS_Store
+Thumbs.db
 
 # Tool caches can also be created beside a script or in copied projects.
 .gradle/
@@ -184,6 +186,29 @@ __pycache__/
 !/reports/tempest-envelope-sequence-20261021/flames-matrix.csv
 !/reports/tempest-envelope-sequence-20261021/independent-verification.txt
 !/reports/tempest-envelope-sequence-20261021/verification.txt
+/reports/afterfire-bangs-20261021/*
+!/reports/afterfire-bangs-20261021/CHANGES.md
+!/reports/afterfire-bangs-20261021/after-capture.txt
+!/reports/afterfire-bangs-20261021/before-capture.txt
+!/reports/afterfire-bangs-20261021/capture-metrics.txt
+!/reports/afterfire-bangs-20261021/causality.txt
+!/reports/afterfire-bangs-20261021/listening-status.txt
+!/reports/afterfire-bangs-20261021/live-tempest-before-balance.txt
+!/reports/afterfire-bangs-20261021/mixture-core.txt
+!/reports/afterfire-bangs-20261021/outdoor-verification.txt
+!/reports/afterfire-bangs-20261021/race-pipeline-focused.txt
+!/reports/afterfire-bangs-20261021/race-pipeline.txt
+!/reports/afterfire-bangs-20261021/source-verification.txt
+!/reports/afterfire-bangs-20261021/verification.txt
+/reports/afterfire-preset-fidelity-20261021/*
+!/reports/afterfire-preset-fidelity-20261021/CHANGES.md
+!/reports/afterfire-preset-fidelity-20261021/causality.txt
+!/reports/afterfire-preset-fidelity-20261021/fidelity-verification.txt
+!/reports/afterfire-preset-fidelity-20261021/javascript-reference.txt
+!/reports/afterfire-preset-fidelity-20261021/listening-status.txt
+!/reports/afterfire-preset-fidelity-20261021/mixture-core.txt
+!/reports/afterfire-preset-fidelity-20261021/race-pipeline.txt
+!/reports/afterfire-preset-fidelity-20261021/verification.txt
 # The HTML reference test writes raw Float32 samples and its input manifest
 # beside versioned test receipts. The test reads these by their exact paths.
 /reports/afterfire-lab-v3-20261021/reference-manifest.json
