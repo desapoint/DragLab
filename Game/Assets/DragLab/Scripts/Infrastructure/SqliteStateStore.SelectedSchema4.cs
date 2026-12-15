@@ -163,10 +163,11 @@ namespace DragLab.Infrastructure
             if (floor == SelectedSchema8Version) RequireEstablishedSelectedSchema8(path);
         }
 
-        static int VerifySelectedCommandAuthority(SqliteNative db, string path)
+        static int VerifySelectedCommandAuthority(SqliteNative db, string path, bool allowSchema8 = false)
         {
-            bool establishedSchema7 = SelectedAuthorityFloor(path) == SelectedSchema7Version;
-            int version = VerifySelectedAuthorityIdentity(db, allowSchema7: establishedSchema7);
+            int floor = SelectedAuthorityFloor(path);
+            int version = VerifySelectedAuthorityIdentity(db, allowSchema7: floor == SelectedSchema7Version,
+                allowSchema8: allowSchema8 && floor == SelectedSchema8Version);
             RequireStableSelectedAuthority(path, version);
             return version;
         }

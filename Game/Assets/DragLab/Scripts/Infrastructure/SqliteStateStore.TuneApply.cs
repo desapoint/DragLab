@@ -23,6 +23,7 @@ namespace DragLab.Infrastructure
                 {
                     if (path != Primary(path) || migrations == null || !IsDatabase(path))
                         return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, "The selected tune save is unavailable.");
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     using var db = new SqliteNative(path, readOnly: !write, create: false);
                     db.Exec(write ? "BEGIN IMMEDIATE" : "BEGIN DEFERRED");
                     bool beforeVerified = false;
@@ -41,7 +42,7 @@ namespace DragLab.Infrastructure
                         {
                             if (!CheckoutRowsEqual(command.OperationReceipt, receipt))
                                 return CheckoutWriteFailure(TypedCheckoutCommitStatus.IntentMismatch, "This tune operation ID has a different accepted receipt.");
-                            VerifyTuneApplyReplay(db, command, observed);
+                            VerifyTuneApplyReplay(db, command, observed, schema);
                             db.Exec("COMMIT");
                             InvalidateRowsAfterTypedCommit(path, observed.CommitId);
                             ScheduleBackup(path, schema);
@@ -57,7 +58,7 @@ namespace DragLab.Infrastructure
                             VerifyCheckoutBaselineFence(db, command.ExpectedBinding, command.ExpectedOwner, command.CarId);
                             VerifyCheckoutRows(db, command.Rows);
                             VerifyCheckoutRow(db, command.EconomyBefore, ReadCheckoutEconomy(db), true);
-                            VerifyTuneApplyBuild(db, command);
+                            VerifyTuneApplyBuild(db, command, schema);
                         }
                         catch (InvalidDataException error) when (write)
                         {
@@ -117,16 +118,17 @@ namespace DragLab.Infrastructure
                 lock (gate)
                 {
                     if (path != Primary(path) || migrations == null || !IsDatabase(path)) return false;
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     using var db = new SqliteNative(path, true, create: false);
                     db.Exec("BEGIN DEFERRED");
                     try
                     {
-                        VerifyTuneApplySchema(db, path);
+                        int schema = VerifyTuneApplySchema(db, path);
                         var observed = ReadEngineOwner(db);
                         if (!SameEngineRebuildOwner(observed, recovered) ||
                             !CheckoutRowsEqual(command.OperationReceipt, ReadTuneApplyOperation(db, command))) return false;
                         ReadCheckoutAggregate(db);
-                        VerifyTuneApplyReplay(db, command, observed);
+                        VerifyTuneApplyReplay(db, command, observed, schema);
                         db.Exec("COMMIT");
                         return true;
                     }
@@ -138,7 +140,7 @@ namespace DragLab.Infrastructure
 
         static int VerifyTuneApplySchema(SqliteNative db, string path)
         {
-            int schema = VerifySelectedCommandAuthority(db, path);
+            int schema = VerifySelectedCommandAuthority(db, path, allowSchema8: true);
             if (schema < SelectedSchema6Version)
                 throw new InvalidDataException("Tune Apply requires the selected schema with separate paint storage.");
             ValidateSelectedLogicalContract(db);
@@ -164,7 +166,7 @@ namespace DragLab.Infrastructure
             return receipt;
         }
 
-        static void VerifyTuneApplyReplay(SqliteNative db, TypedTuneApplyCommand command, SqliteStateOwnerReceipt observed)
+        static void VerifyTuneApplyReplay(SqliteNative db, TypedTuneApplyCommand command, SqliteStateOwnerReceipt observed, int schema)
         {
             var next = command.NextOwner;
             if (observed.Generation != next.Generation || observed.CommitId < next.CommitId || observed.LedgerRevision < next.LedgerRevision ||
@@ -174,6 +176,11 @@ namespace DragLab.Infrastructure
             {
                 if (observed.LedgerRevision != next.LedgerRevision)
                     throw new InvalidDataException("The tune receipt revision differs from the exact committed save.");
+                if (schema == SelectedSchema8Version)
+                {
+                    VerifyTuneApplyGarageCore(db, command);
+                    VerifyTuneApplyMount(db, command.CarId, command.Plan.MountedEngineId, schema);
+                }
                 VerifyTuneApplyAfter(db, command);
             }
             VerifyTuneApplyResetFloor(command.ExpectedBinding.CanonicalPath, observed.Generation);

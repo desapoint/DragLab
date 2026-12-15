@@ -135,6 +135,25 @@ namespace DragLab.Infrastructure
             }
         }
 
+        static string ReadScopedGarageSelection(SqliteNative db)
+        {
+            var row = Schema4CheckoutTables.ReadScopedIntegerKey(db, TypedGarageRecords.SelectionTable, 1);
+            if (row == null) throw new InvalidDataException("The selected garage row is missing.");
+            VerifyCheckoutRow(db, row, row, true);
+            return TypedGarageRecords.ReadSelectionCarId(row);
+        }
+
+        static TypedStateRecord ReadScopedGarageCore(SqliteNative db, string table, string ownerId, string kind)
+        {
+            var core = Schema4CheckoutTables.ReadScopedTextKey(db, table, ownerId);
+            var owner = Schema4CheckoutTables.ReadScopedTextKey(db, "owners", ownerId);
+            if (core == null || owner == null || owner.ReadText("kind") != kind ||
+                core.ReadText("definition_id") != owner.ReadText("definition_id"))
+                throw new InvalidDataException("The selected " + kind + " owner disagrees with its typed core.");
+            VerifyCheckoutRow(db, core, core, true);
+            return core;
+        }
+
         // Only the caller's disposable SQLite copy is ever written here.
         internal static void MigrateSchema7Copy(string path, MechanicalCatalog catalog, string stage)
         {

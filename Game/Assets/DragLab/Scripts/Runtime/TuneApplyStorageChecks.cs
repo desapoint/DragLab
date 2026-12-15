@@ -285,7 +285,6 @@ namespace DragLab.Runtime
                 throw new IOException("S10a storage checks require a new run folder under reports/save-refactor/S10A.");
             Directory.CreateDirectory(output);
             string result = Path.Combine(output, "tune-apply-storage.txt");
-            string oldPath = ProfileStore.VerificationPath;
             report = new StringBuilder("Unity " + Application.unityVersion + ", SQLite " + SqliteNative.Version + Environment.NewLine);
             checks = 0;
             try
@@ -293,10 +292,7 @@ namespace DragLab.Runtime
                 var catalog = MechanicsTransactions.Catalog();
                 SqliteStateStore.PrepareSelectedSchema6();
                 string primary = Path.Combine(output, "source", "save-" + Slot + ".v4.sqlite3");
-                ProfileStore.VerificationPath = primary;
-                ProfileStore.UseSlot(Slot);
-                var seed = NewProfile(catalog);
-                if (!ProfileStore.TrySave(seed)) throw new IOException("Could not initialize S10a selected schema 6: " + ProfileStore.Status);
+                SaveProfile(primary, NewProfile(catalog));
                 SqliteStateStore.Invalidate();
                 var initial = SqliteStateStore.ReadSelectedAuthority(primary, catalog);
                 VerifySuccessAndReplay(primary, catalog);
@@ -315,10 +311,231 @@ namespace DragLab.Runtime
             {
                 SqliteStateStore.FailureInjection = null;
                 SqliteStateStore.Invalidate();
-                ProfileStore.VerificationPath = oldPath;
                 File.WriteAllText(result, report.ToString(), new UTF8Encoding(false));
                 Debug.Log("S10a Tune Apply storage checks: " + output);
             }
+        }
+
+        // Opt-in transaction regression against an established schema-8 save. The source
+        // must be the exact authenticated self-contained backup; all mutations stay under
+        // a new disposable S10C run directory.
+        public static void RunSchema8Standalone()
+        {
+            const string fixtureSlot = "slot-1";
+            string[] args = Environment.GetCommandLineArgs();
+            string run = Argument(args, "--draglab-s10c-tune-apply-run");
+            string source = Argument(args, "--draglab-s10c-tune-apply-source");
+            string predecessor = Argument(args, "--draglab-s10c-tune-apply-predecessor");
+            if (!Application.isBatchMode || UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode ||
+                !run.StartsWith("tune-apply-schema8-", StringComparison.Ordinal) || run != Path.GetFileName(run) ||
+                run.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || string.IsNullOrWhiteSpace(source) || string.IsNullOrWhiteSpace(predecessor))
+                throw new ArgumentException("Provide a tune-apply-schema8-<id> run and both exact schema 8 and predecessor backup paths.");
+            source = Path.GetFullPath(source);
+            predecessor = Path.GetFullPath(predecessor);
+            if (!File.Exists(source) || !source.EndsWith(".bak", StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(predecessor) || !predecessor.EndsWith(".bak", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Tune Apply requires the exact self-contained authenticated .bak sources.");
+            string root = Path.GetFullPath(Path.Combine(Application.dataPath, "../../reports/save-refactor/S10C"));
+            string output = Path.GetFullPath(Path.Combine(root, run));
+            if (!output.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || Directory.Exists(output))
+                throw new IOException("Schema-8 Tune Apply requires a new disposable S10C run folder.");
+            Directory.CreateDirectory(output);
+            string resultPath = Path.Combine(output, "tune-apply-schema8.txt");
+            report = new StringBuilder("S10C_SCHEMA8_TUNE_APPLY_V1")
+                .AppendLine().AppendLine("source=" + source).AppendLine("predecessor=" + predecessor);
+            checks = 0;
+            try
+            {
+                SqliteStateStore.PrepareSelectedSchema8();
+                var catalog = MechanicsTransactions.Catalog();
+                var authenticated = SqliteStateStore.ReadSelectedSchema8(source, catalog);
+                var prior = SqliteStateStore.ReadSelectedSchema7(predecessor, catalog);
+                Check(authenticated.LoadedProfile != null && authenticated.LoadedProfile.SelectedCar != null,
+                    "pinned schema-8 backup is authenticated and has a selected car");
+                Check(prior.Commit == authenticated.Commit && prior.Generation == authenticated.Generation &&
+                    prior.LoadedProfile.SelectedCar.instanceId == authenticated.LoadedProfile.SelectedCar.instanceId,
+                    "pinned schema-7 predecessor carries the same slot and selected car");
+                string pending = Path.Combine(output, "pending-fence", "save-slot-1.v4.sqlite3");
+                CopyDatabase(source, pending);
+                File.WriteAllText(pending + SqliteStateStore.SelectedSchema8AuthoritySuffix, "8", new UTF8Encoding(false));
+                var pendingOwner = SqliteStateStore.ReadSelectedSchema8(pending, catalog);
+                using (var db = new SqliteNative(pending, true, create: false))
+                    Check(db.Scalar("SELECT COUNT(*) FROM pending_checkpoints") != "0", "pinned source carries pending work for the untouched fence case");
+                var fenced = Command(pendingOwner.LoadedProfile,
+                    new TypedSaveSlotBinding(pending, fixtureSlot, pendingOwner.Generation), pendingOwner.OwnerReceipt,
+                    "s10c-schema8-pending-fence", "#FACE01");
+                var pendingOutcome = SqliteStateStore.CommitTuneApply(fenced);
+                Check(pendingOutcome.Status == TypedCheckoutCommitStatus.Rejected &&
+                    pendingOutcome.Error.Contains("race checkpoint") &&
+                    SqliteStateStore.ReadSelectedSchema8(pending, catalog).Commit == pendingOwner.Commit,
+                    "pending race checkpoint blocks Tune Apply without mutating the authenticated owner");
+                string path = Path.Combine(output, "success", "save-slot-1.v4.sqlite3");
+                CopyWithoutPendingForTune(source, path);
+                var before = SqliteStateStore.ReadSelectedSchema8(path, catalog);
+                var command = Command(before.LoadedProfile,
+                    new TypedSaveSlotBinding(path, fixtureSlot, before.OwnerReceipt.Generation), before.OwnerReceipt,
+                    "s10c-schema8-tune-apply", "#ABCDEF");
+                var preservedRows = UnchangedRows(path, command);
+                long commit = before.Commit;
+                Check(SqliteStateStore.CommitTuneApply(command).Status == TypedCheckoutCommitStatus.OutcomeUnknown &&
+                    Meta(path, "commit_id") == commit.ToString(CultureInfo.InvariantCulture),
+                    "schema-8 candidate cannot process a selected command before establishing authority");
+                File.WriteAllText(path + SqliteStateStore.SelectedSchema8AuthoritySuffix, "8", new UTF8Encoding(false));
+                string handoff = path + SqliteStateStore.SelectedSchema8HandoffSuffix;
+                File.WriteAllText(handoff, "unfinished-fixture-handoff", new UTF8Encoding(false));
+                Check(SqliteStateStore.CommitTuneApply(command).Status == TypedCheckoutCommitStatus.OutcomeUnknown &&
+                    Meta(path, "commit_id") == commit.ToString(CultureInfo.InvariantCulture),
+                    "unfinished schema-8 handoff fences Tune Apply");
+                File.Delete(handoff);
+                SqliteStateStore.FailureInjection = label => { if (label == "tune-apply:after-commit") throw new IOException("Injected schema-8 lost acknowledgement"); };
+                TypedCheckoutWriteOutcome applied;
+                try { applied = SqliteStateStore.CommitTuneApply(command); }
+                finally { SqliteStateStore.FailureInjection = null; }
+                SqliteStateStore.Invalidate();
+                var reconciled = SqliteStateStore.ReconcileTuneApply(command);
+                Check(applied.Status == TypedCheckoutCommitStatus.OutcomeUnknown && reconciled.Status == TypedCheckoutCommitStatus.Replayed &&
+                    reconciled.DurableCommit == commit + 1,
+                    "schema-8 lost acknowledgement is reconciled by its exact committed receipt / " + applied.Error + " / " + reconciled.Error);
+                var after = SqliteStateStore.ReadSelectedSchema8(path, catalog);
+                Check(after.Commit == commit + 1 && after.LoadedProfile.SelectedCar.paintHex == "#ABCDEF" &&
+                    after.LoadedProfile.SelectedCar.tune.driverMassKg == command.Plan.AfterTune.driverMassKg,
+                    "schema-8 cold selected read restores exact tune and paint postimages");
+                Check(SqliteStateStore.CommitTuneApply(command).Status == TypedCheckoutCommitStatus.Replayed &&
+                    SqliteStateStore.VerifyRecoveredTuneApply(command, after.OwnerReceipt),
+                    "schema-8 receipt replay and lost-ack verifier retain the accepted result");
+                Check(preservedRows.SequenceEqual(UnchangedRows(path, command)),
+                    "schema-8 scoped commit preserves unrelated typed core and cold rows");
+                SqliteStateStore.DrainBackups();
+                var backup = SqliteStateStore.ReadSelectedSchema8(path + ".bak", catalog);
+                Check(backup.Commit == after.Commit && Meta(path, "records_digest") == Meta(path + ".bak", "records_digest"),
+                    "schema-8 backup refresh retains the exact new tune commit and digest");
+                using (var db = new SqliteNative(path, true, create: false))
+                    Check(db.Scalar("SELECT 1 FROM state_records WHERE collection='$/cars' OR collection LIKE '$/cars/%' " +
+                        "OR collection='$' AND record_key IN ('cars','engines','selectedOwnedVehicleId','selectedVehicleId','vehicleStock') LIMIT 1") == null,
+                        "scoped Tune Apply leaves converted cold fields absent");
+
+                string rollback = Path.Combine(output, "rollback", "save-slot-1.v4.sqlite3");
+                CopyWithoutPendingForTune(source, rollback);
+                File.WriteAllText(rollback + SqliteStateStore.SelectedSchema8AuthoritySuffix, "8", new UTF8Encoding(false));
+                var rollbackBefore = SqliteStateStore.ReadSelectedSchema8(rollback, catalog);
+                var rejected = Command(rollbackBefore.LoadedProfile,
+                    new TypedSaveSlotBinding(rollback, fixtureSlot, rollbackBefore.OwnerReceipt.Generation), rollbackBefore.OwnerReceipt,
+                    "s10c-schema8-rollback", "#102030");
+                SqliteStateStore.FailureInjection = label => { if (label == "tune-apply:before-commit") throw new IOException("Injected schema-8 rollback"); };
+                TypedCheckoutWriteOutcome outcome;
+                try { outcome = SqliteStateStore.CommitTuneApply(rejected); }
+                finally { SqliteStateStore.FailureInjection = null; }
+                SqliteStateStore.Invalidate();
+                var rollbackAfter = SqliteStateStore.ReadSelectedSchema8(rollback, catalog);
+                Check(outcome.Status == TypedCheckoutCommitStatus.Rejected && rollbackAfter.Commit == rollbackBefore.Commit &&
+                    rollbackAfter.LoadedProfile.SelectedCar.paintHex == rollbackBefore.LoadedProfile.SelectedCar.paintHex &&
+                    ReservedBuildValues.SameTuneValues(rollbackAfter.LoadedProfile.SelectedCar.tune,
+                        rollbackBefore.LoadedProfile.SelectedCar.tune),
+                    "schema-8 failure injection rolls back owner clocks and both Tune Apply rows / " + outcome.Error);
+                string reset = rollback + ".reset-generation";
+                File.WriteAllText(reset, (rollbackAfter.Generation + 1).ToString(CultureInfo.InvariantCulture), new UTF8Encoding(false));
+                Check(SqliteStateStore.CommitTuneApply(rejected).Status == TypedCheckoutCommitStatus.Rejected &&
+                    Meta(rollback, "commit_id") == rollbackAfter.Commit.ToString(CultureInfo.InvariantCulture),
+                    "newer reset floor fences the earlier schema-8 command");
+                File.Delete(reset);
+
+                VerifySchema8TuneDependency(source, output, catalog, fixtureSlot, "forged-core",
+                    (db, _) => db.Exec("UPDATE owned_car_core SET chassis_id=chassis_id||'-changed'"), "owned_car_core");
+                VerifySchema8TuneDependency(source, output, catalog, fixtureSlot, "forged-selection",
+                    (db, _) => db.Exec("UPDATE garage_selection SET car_id=NULL"), "garage_selection");
+                VerifySchema8TuneDependency(source, output, catalog, fixtureSlot, "engine-projection",
+                    (db, proof) =>
+                    {
+                        Check(!string.IsNullOrEmpty(proof.Plan.MountedEngineId), "typed engine projection fixture has a mounted engine");
+                        using var statement = db.Prepare("UPDATE owners SET definition_id='unrelated-model' WHERE id=?");
+                        statement.Execute(proof.Plan.MountedEngineId);
+                    }, "engine owner disagrees");
+                string replay = Path.Combine(output, "replay-dependencies", "save-slot-1.v4.sqlite3");
+                CopyDatabase(path, replay);
+                File.WriteAllText(replay + SqliteStateStore.SelectedSchema8AuthoritySuffix, "8", new UTF8Encoding(false));
+                var replayCommand = TypedTuneApplyCommand.Prepare(before.LoadedProfile, command.Plan,
+                    new TypedSaveSlotBinding(replay, fixtureSlot, before.Generation), before.OwnerReceipt, command.OperationId,
+                    command.OperationReceipt.ReadInt64("committed_utc_ticks"));
+                Check(SqliteStateStore.VerifyRecoveredTuneApply(replayCommand, after.OwnerReceipt),
+                    "exact schema-8 receipt verifies with the original mounted engine");
+                using (var db = new SqliteNative(replay, create: false))
+                using (var statement = db.Prepare("UPDATE owners SET definition_id='unrelated-model' WHERE id=?"))
+                    statement.Execute(command.Plan.MountedEngineId);
+                Check(SqliteStateStore.ReconcileTuneApply(replayCommand).Status == TypedCheckoutCommitStatus.OutcomeUnknown &&
+                    !SqliteStateStore.VerifyRecoveredTuneApply(replayCommand, after.OwnerReceipt),
+                    "exact schema-8 replay refuses a substituted mounted engine owner");
+                using (var db = new SqliteNative(replay, create: false))
+                using (var statement = db.Prepare("UPDATE owners SET definition_id=(SELECT definition_id FROM owned_engine_core WHERE engine_id=?) WHERE id=?"))
+                    statement.Execute(command.Plan.MountedEngineId, command.Plan.MountedEngineId);
+                using (var db = new SqliteNative(replay, create: false))
+                using (var statement = db.Prepare("UPDATE car_engine_links SET engine_assembly_id=NULL WHERE car_id=?"))
+                    statement.Execute(command.CarId);
+                var unlinked = SqliteStateStore.ReconcileTuneApply(replayCommand);
+                Check(unlinked.Status == TypedCheckoutCommitStatus.OutcomeUnknown && unlinked.Error.Contains("car_engine_links") &&
+                    !SqliteStateStore.VerifyRecoveredTuneApply(replayCommand, after.OwnerReceipt),
+                    "exact schema-8 replay refuses a changed car-to-engine link");
+
+                string v7 = Path.Combine(output, "schema7-predecessor", "save-slot-1.v4.sqlite3");
+                CopyWithoutPendingForTune(predecessor, v7);
+                File.WriteAllText(v7 + SqliteStateStore.SelectedSchema7AuthoritySuffix, "7", new UTF8Encoding(false));
+                var previous = SqliteStateStore.ReadSelectedSchema7(v7, catalog);
+                var oldCommand = Command(previous.LoadedProfile,
+                    new TypedSaveSlotBinding(v7, fixtureSlot, previous.Generation), previous.OwnerReceipt,
+                    "s10c-schema7-tune-apply", "#ABCDEF");
+                var oldOutcome = SqliteStateStore.CommitTuneApply(oldCommand);
+                Check(oldOutcome.Status == TypedCheckoutCommitStatus.Committed &&
+                    SqliteStateStore.CommitTuneApply(oldCommand).Status == TypedCheckoutCommitStatus.Replayed,
+                    "schema-7 predecessor still commits and replays through its existing authority / " + oldOutcome.Error);
+                var oldAfter = SqliteStateStore.ReadSelectedSchema7(v7, catalog);
+                Check(oldAfter.Commit == after.Commit && oldAfter.LoadedProfile.SelectedCar.paintHex == after.LoadedProfile.SelectedCar.paintHex &&
+                    ReservedBuildValues.SameTuneValues(oldAfter.LoadedProfile.SelectedCar.tune, after.LoadedProfile.SelectedCar.tune),
+                    "schema-7 and schema-8 Tune Apply produce identical paint, tune and commit");
+                report.AppendLine("RESULT|PASS|assertions=" + checks.ToString(CultureInfo.InvariantCulture));
+            }
+            catch (Exception error)
+            {
+                report.AppendLine("RESULT|FAIL|assertions=" + checks.ToString(CultureInfo.InvariantCulture));
+                report.AppendLine(error.ToString());
+                throw;
+            }
+            finally
+            {
+                SqliteStateStore.FailureInjection = null;
+                SqliteStateStore.DrainBackups();
+                SqliteStateStore.Invalidate();
+                File.WriteAllText(resultPath, report.ToString(), new UTF8Encoding(false));
+            }
+        }
+
+        static void VerifySchema8TuneDependency(string source, string output, MechanicalCatalog catalog, string slot, string fixture,
+            Action<SqliteNative, TypedTuneApplyCommand> alter, string rejection)
+        {
+            string path = Path.Combine(output, fixture, "save-slot-1.v4.sqlite3");
+            CopyWithoutPendingForTune(source, path);
+            File.WriteAllText(path + SqliteStateStore.SelectedSchema8AuthoritySuffix, "8", new UTF8Encoding(false));
+            var before = SqliteStateStore.ReadSelectedSchema8(path, catalog);
+            var command = Command(before.LoadedProfile, new TypedSaveSlotBinding(path, slot, before.Generation), before.OwnerReceipt,
+                "s10c-schema8-" + fixture, "#102030");
+            using (var db = new SqliteNative(path, create: false)) alter(db, command);
+            var outcome = SqliteStateStore.CommitTuneApply(command);
+            Check(outcome.Status == TypedCheckoutCommitStatus.Rejected && outcome.Error.Contains(rejection) &&
+                Meta(path, "commit_id") == before.Commit.ToString(CultureInfo.InvariantCulture),
+                "untrusted " + fixture + " cannot commit Tune Apply / " + outcome.Error);
+        }
+
+        static void CopyWithoutPendingForTune(string source, string destination)
+        {
+            CopyDatabase(source, destination);
+            // The auxiliary race writer is verified at its own checkpoint. This
+            // fixture starts with no pending work after the separate refusal case.
+            using var db = new SqliteNative(destination, create: false);
+            db.Exec("DELETE FROM pending_checkpoints");
+        }
+
+        static string Argument(string[] args, string flag)
+        {
+            int index = Array.IndexOf(args, flag);
+            return index >= 0 && index + 1 < args.Length ? args[index + 1] : string.Empty;
         }
     }
 #endif

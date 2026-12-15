@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c Tune Apply verified on schema 8.** The Editor passed 23 schema-8 and schema-7 checks and all 30 schema-6 regression checks, then built Windows. The transaction reads authenticated typed garage selection and hardware ownership and verifies the mount during exact-commit replay. The next command is scoped saved-setup load. [Tune Apply evidence](save-refactor/EXECUTION.md#s10c-schema-8-tune-apply-compatibility).
+
 **S10c established schema-8 recovery verified on disposable saves.** Unity passed 82 checks and built Windows from the same source. The tests verified recovery at five interrupted stages, exact quarantine bytes, stale and conflicting backup refusal, and retention of pending and receipt rows. Selected slots still use schema 7 while existing command compatibility is verified. [Recovery evidence](save-refactor/EXECUTION.md#s10c-established-schema-8-recovery).
 
 **S10c schema-8 in-place handoff verified on disposable saves.** Unity passed 158 handoff checks, including a genuine hot rollback journal and a future version committed only in WAL. The 124 schema-7 regression checks and Windows build also passed. [Handoff evidence](save-refactor/EXECUTION.md#s10c-schema-8-in-place-handoff).

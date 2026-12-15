@@ -91,6 +91,7 @@ namespace DragLab.Infrastructure
         static Table[] TablesFor(SqliteNative db)
         {
             int version = int.TryParse(db.Scalar("PRAGMA user_version"), NumberStyles.None, CultureInfo.InvariantCulture, out int parsed) ? parsed : 0;
+            if (version == SqliteStateStore.SelectedSchema8Version) return Schema8Tables.Value;
             if (version == SqliteStateStore.SelectedSchema7Version) return Schema7Tables;
             if (version == SqliteStateStore.SelectedSchema6Version) return Tables;
             return version == SqliteStateStore.SelectedSchema5Version ? Schema5Tables : Schema4Tables;

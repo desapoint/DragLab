@@ -20,11 +20,12 @@ namespace DragLab.Infrastructure
         };
 
         internal static bool TracksIntegrity(string table)
-            => table != null && (ByName.ContainsKey(table) || table == TypedFluidStateRecord.Table);
+            => table != null && (ByName.ContainsKey(table) || IsVehiclePurchaseTable(table) || table == TypedFluidStateRecord.Table);
 
         static Table ScopedTable(string name)
         {
             if (name != null && ByName.TryGetValue(name, out var table)) return table;
+            if (name != null && VehiclePurchaseByName.TryGetValue(name, out var vehicleTable)) return vehicleTable;
             if (name != null)
                 foreach (var auxiliary in ScopedAuxiliaryTables)
                     if (auxiliary.Name == name) return auxiliary;
@@ -55,6 +56,14 @@ namespace DragLab.Infrastructure
             var table = ScopedTable(name);
             if (!db.IsInTransaction || table.Key.Length != 1 || table.Kinds[table.Key[0]] != 'T')
                 throw new InvalidOperationException("Scoped text lookup requires a single text key and a caller-owned transaction.");
+            return ReadScopedRow(db, table, new object[] { key });
+        }
+
+        internal static TypedStateRecord ReadScopedIntegerKey(SqliteNative db, string name, long key)
+        {
+            var table = ScopedTable(name);
+            if (!db.IsInTransaction || table.Key.Length != 1 || table.Kinds[table.Key[0]] != 'I')
+                throw new InvalidOperationException("Scoped integer lookup requires a single integer key and a caller-owned transaction.");
             return ReadScopedRow(db, table, new object[] { key });
         }
 

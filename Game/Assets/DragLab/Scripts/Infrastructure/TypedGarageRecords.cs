@@ -119,9 +119,7 @@ namespace DragLab.Infrastructure
         internal static void RestoreSelection(TypedStateRecord row, PlayerProfile target, IDictionary<string, OwnedCar> authenticatedCars)
         {
             if (target == null) throw new ArgumentNullException(nameof(target)); if (authenticatedCars == null) throw new ArgumentNullException(nameof(authenticatedCars));
-            var read = SqlitePhysicalPartRow.IntegerKey(row, SelectionTable, 1, SelectionColumns);
-            if (!string.Equals(row.RecordKey, SelectionKey, StringComparison.Ordinal) || read.Long(0) != 1) throw Invalid("Garage selection singleton is invalid.");
-            string carId = read.Text(1, true);
+            string carId = ReadSelectionCarId(row);
             if (carId == null)
             {
                 if (authenticatedCars.Count != 0) throw Invalid("A populated garage needs a selected car.");
@@ -131,6 +129,14 @@ namespace DragLab.Infrastructure
             }
             if (!authenticatedCars.TryGetValue(carId, out var car) || car == null || !string.Equals(car.instanceId, carId, StringComparison.Ordinal) || string.IsNullOrEmpty(car.vehicleId)) throw Invalid("Selected car is not an authenticated owner core.");
             target.selectedOwnedVehicleId = carId; target.selectedVehicleId = car.vehicleId;
+        }
+
+        internal static string ReadSelectionCarId(TypedStateRecord row)
+        {
+            var read = SqlitePhysicalPartRow.IntegerKey(row, SelectionTable, 1, SelectionColumns);
+            if (!string.Equals(row.RecordKey, SelectionKey, StringComparison.Ordinal) || read.Long(0) != 1)
+                throw Invalid("Garage selection singleton is invalid.");
+            return read.Text(1, true);
         }
 
         static TypedStateField Bits(string name, double value)
