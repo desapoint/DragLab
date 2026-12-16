@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c inventory sale verified on schema 8.** The Editor passed 101 current sale and handoff checks plus 79 earlier-schema regressions, then built Windows. Engine retirement, retained fuel, and one-time payment were verified. The next command is scoped engine rebuild. [Inventory sale evidence](save-refactor/EXECUTION.md#s10c-schema-8-inventory-sale-compatibility).
+
 **S10c saved-setup load verified on schema 8.** The Editor passed 17 schema-8 setup checks, 37 schema-7 setup checks and 23 Tune Apply checks, then built Windows. Load and Buy & Load verify typed car identity, fuel and the mounted engine. The next command is scoped inventory sale. [Saved-setup evidence](save-refactor/EXECUTION.md#s10c-schema-8-saved-setup-load-compatibility).
 
 **S10c Tune Apply verified on schema 8.** The Editor passed 23 schema-8 and schema-7 checks and all 30 schema-6 regression checks, then built Windows. The transaction reads authenticated typed garage selection and hardware ownership and verifies the mount during exact-commit replay. The next command is scoped saved-setup load. [Tune Apply evidence](save-refactor/EXECUTION.md#s10c-schema-8-tune-apply-compatibility).

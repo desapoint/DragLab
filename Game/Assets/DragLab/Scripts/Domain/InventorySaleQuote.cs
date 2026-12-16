@@ -45,6 +45,7 @@ namespace DragLab.Domain
         internal ReadOnlyCollection<string> Warnings => terms.Warnings;
         internal ReadOnlyCollection<ValuationLine> Lines => terms.Lines;
         internal EngineRebuildEngineFacts EngineBefore => engine;
+        internal string EngineNameBefore => engineName;
         internal EngineRebuildCarState MountedCarBefore => attachedCar;
 
         internal CartApplyPartSnapshot[] CapturePartsBefore()

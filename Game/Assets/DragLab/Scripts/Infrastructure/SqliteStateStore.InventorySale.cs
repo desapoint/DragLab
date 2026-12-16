@@ -26,6 +26,7 @@ namespace DragLab.Infrastructure
                 {
                     if (path != Primary(path) || migrations == null || !IsDatabase(path))
                         return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, "Selected inventory sale database is unavailable.");
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     using var db = new SqliteNative(path, readOnly: !write, create: false);
                     db.Exec(write ? "BEGIN IMMEDIATE" : "BEGIN DEFERRED");
                     bool verifiedBefore = false;
@@ -33,7 +34,8 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke(write ? "inventory-sale:after-begin" : "inventory-sale:reconcile");
-                        int schema = VerifySelectedCommandAuthority(db, path);
+                        int schema = VerifySelectedCommandAuthority(db, path, allowSchema8: true);
+                        if (schema == SelectedSchema8Version) ValidateSelectedLogicalContract(db);
                         generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -49,7 +51,7 @@ namespace DragLab.Infrastructure
                         {
                             if (!command.MatchesOperationReceipt(savedReceipt))
                                 return CheckoutWriteFailure(TypedCheckoutCommitStatus.IntentMismatch, "This inventory sale operation ID has a different receipt.");
-                            VerifyInventorySaleReplay(db, command, actual);
+                            VerifyInventorySaleReplay(db, command, actual, schema);
                             if (generation < ResetFloor(path))
                                 return CheckoutWriteFailure(TypedCheckoutCommitStatus.Rejected, "A newer reset fenced inventory sale recovery.");
                             db.Exec("COMMIT");
@@ -62,7 +64,7 @@ namespace DragLab.Infrastructure
                             return InventorySaleOutcome(TypedCheckoutCommitStatus.OutcomeUnknown,
                                 "Save owner advanced without the exact inventory sale receipt.", commit);
 
-                        var shell = VerifyInventorySaleBefore(db, command);
+                        var shell = VerifyInventorySaleBefore(db, command, schema);
                         verifiedBefore = true;
                         if (!write)
                         {
@@ -81,7 +83,7 @@ namespace DragLab.Infrastructure
                         Schema4CheckoutTables.ApplyScopedRows(db, command.Rows, command.Transition.RetiredEngineId);
                         ApplyCheckoutIntegrity(db, command.Rows, aggregate);
                         if (shell != null) RemoveInventorySaleShell(db, shell, aggregate);
-                        VerifyInventorySaleRowsAfter(db, command);
+                        VerifyInventorySaleRowsAfter(db, command, schema);
                         UpsertTypedRecord(db, command.EconomyAfter);
                         ReplaceCheckoutIntegrity(db, command.EconomyBefore, command.EconomyAfter, aggregate);
                         FailureInjection?.Invoke("inventory-sale:after-state-rows");
@@ -123,7 +125,7 @@ namespace DragLab.Infrastructure
             long commit, bool ownerUnchanged = false)
             => new TypedCheckoutWriteOutcome(status, null, error, commit, ownerUnchanged);
 
-        static StateRows.Row VerifyInventorySaleBefore(SqliteNative db, TypedInventorySaleReceipt command)
+        static StateRows.Row VerifyInventorySaleBefore(SqliteNative db, TypedInventorySaleReceipt command, int schema)
         {
             VerifyCheckoutBaselineFence(db, command.ExpectedBinding, command.ExpectedOwner,
                 command.Transition.MountedCarId, allowNoCar: true);
@@ -132,8 +134,16 @@ namespace DragLab.Infrastructure
             VerifyCheckoutRow(db, command.EconomyBefore, ReadCheckoutEconomy(db), true);
             VerifyCheckoutReceiptWindow(db, command.ReceiptCount, command.OldestReceiptId,
                 command.EconomyReceipt.ReceiptOrder - 1, command.EconomyReceipt.Id);
-            if (command.Transition.RetiredEngineId == null) return null;
-            var shell = ReadInventorySaleEngineShell(db, command.Transition.RetiredEngineId);
+            string engineId = command.Transition.RetiredEngineId;
+            if (engineId == null) return null;
+            if (schema == SelectedSchema8Version)
+            {
+                if (command.RetiredEngineShellHash != null || !command.Rows.Any(delta => delta.Key.TableName == TypedGarageRecords.EngineTable &&
+                    delta.Key.RecordKey == engineId && delta.Before != null && delta.After == null))
+                    throw new InvalidDataException("Inventory sale requires a new quote against the typed retired engine.");
+                return null;
+            }
+            var shell = ReadInventorySaleEngineShell(db, engineId);
             if (shell.Hash != command.RetiredEngineShellHash)
                 throw new InvalidDataException("Retired engine identity header changed after sale preparation.");
             return shell.Row;
@@ -178,7 +188,7 @@ namespace DragLab.Infrastructure
             Xor(aggregate, LegacyHash(shell));
         }
 
-        static void VerifyInventorySaleRowsAfter(SqliteNative db, TypedInventorySaleReceipt command)
+        static void VerifyInventorySaleRowsAfter(SqliteNative db, TypedInventorySaleReceipt command, int schema)
         {
             var sale = command.Transition;
             VerifyCheckoutProjections(db, command.Rows, sale.RetiredEngineId);
@@ -188,8 +198,20 @@ namespace DragLab.Infrastructure
             VerifyInventorySaleGroups(db, command, after: true);
             if (sale.RetiredEngineId == null) return;
 
-            const string collection = "$/engines";
             string id = sale.RetiredEngineId;
+            if (schema == SelectedSchema8Version)
+            {
+                if (sale.MountedCarId != null)
+                    ReadScopedGarageCore(db, TypedGarageRecords.CarTable, sale.MountedCarId, "car");
+                if (db.Scalar("SELECT 1 FROM owners WHERE id=? UNION ALL SELECT 1 FROM owned_engine_core WHERE engine_id=? " +
+                    "UNION ALL SELECT 1 FROM record_integrity WHERE family=? AND record_key=? " +
+                    "UNION ALL SELECT 1 FROM car_engine_links WHERE engine_assembly_id=? LIMIT 1",
+                    id, id, TypedGarageRecords.EngineTable, id, id) != null)
+                    throw new InvalidDataException("Inventory sale left a retired engine core or surviving attachment.");
+                return;
+            }
+
+            const string collection = "$/engines";
             string headerKey = "id:" + id;
             if (db.Scalar("SELECT 1 FROM owners WHERE id=? UNION ALL SELECT 1 FROM state_records WHERE collection=? AND record_key=? " +
                 "UNION ALL SELECT 1 FROM record_integrity WHERE family='legacy' AND record_key=? " +
@@ -219,7 +241,7 @@ namespace DragLab.Infrastructure
             }
         }
 
-        static void VerifyInventorySaleReplay(SqliteNative db, TypedInventorySaleReceipt command, SqliteStateOwnerReceipt actual)
+        static void VerifyInventorySaleReplay(SqliteNative db, TypedInventorySaleReceipt command, SqliteStateOwnerReceipt actual, int schema)
         {
             var next = command.NextOwner;
             if (actual.CommitId < next.CommitId || actual.LedgerRevision < next.LedgerRevision ||
@@ -229,7 +251,7 @@ namespace DragLab.Infrastructure
             if (exactVersion)
             {
                 VerifyCheckoutBaselineFence(db, command.ExpectedBinding, next, command.Transition.MountedCarId, allowNoCar: true);
-                VerifyInventorySaleRowsAfter(db, command);
+                VerifyInventorySaleRowsAfter(db, command, schema);
                 VerifyCheckoutRow(db, command.EconomyAfter, ReadCheckoutEconomy(db), true);
             }
 

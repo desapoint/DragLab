@@ -24,6 +24,7 @@ namespace DragLab.Domain.Mechanics
         internal IReadOnlyList<CartApplyPartSnapshot> PartsBefore { get; }
         internal CartApplyUnitSnapshot LooseUnitBefore { get; }
         internal EngineRebuildEngineFacts EngineBefore { get; }
+        internal string EngineNameBefore { get; }
         internal EngineRebuildCarState MountedCarBefore { get; }
         internal OrderedCartApplyResult Changes { get; }
 
@@ -48,6 +49,7 @@ namespace DragLab.Domain.Mechanics
             PartsBefore = Array.AsReadOnly(quote.CapturePartsBefore());
             LooseUnitBefore = quote.CaptureLooseUnitBefore();
             EngineBefore = quote.EngineBefore;
+            EngineNameBefore = quote.EngineNameBefore;
             MountedCarBefore = quote.MountedCarBefore;
             Changes = changes;
         }

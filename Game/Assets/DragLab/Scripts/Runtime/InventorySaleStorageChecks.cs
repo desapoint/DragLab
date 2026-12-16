@@ -29,6 +29,7 @@ namespace DragLab.Runtime
             internal CheckoutDurableBaseline Baseline;
             internal string BeforeDigest;
             internal long Accepted;
+            internal bool Schema8;
         }
 
         public static void RunStandalone()
@@ -87,8 +88,68 @@ namespace DragLab.Runtime
             }
         }
 
+        // Focused S10c coverage. Keep the established S09e schema-7 runner above
+        // intact while exercising the same authenticated sale against a migrated
+        // schema-8 candidate using explicit authority APIs.
+        public static void RunSchema8Standalone()
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            const string flag = "--draglab-s10c-sale-storage-run";
+            if (!Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode || !args.Contains("-batchmode"))
+                throw new InvalidOperationException("Run S10c schema-8 sale checks in a batch Editor outside play mode.");
+            string run = Arg(args, flag);
+            if (run != Path.GetFileName(run) || run.Contains("..") || run.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                !run.StartsWith("schema8-inventory-sale-", StringComparison.Ordinal))
+                throw new ArgumentException("Provide a unique schema8-inventory-sale-<run> name.");
+            string root = Path.GetFullPath(Path.Combine(Application.dataPath, "../../reports/save-refactor/S10C", run));
+            if (!root.Replace('\\', '/').Contains("/reports/save-refactor/S10C/") || Directory.Exists(root))
+                throw new IOException("S10c output must be a new reports/save-refactor/S10C/<run> folder.");
+            Directory.CreateDirectory(root);
+            var log = new StringBuilder("S10C_SCHEMA8_INVENTORY_SALE_SQLITE_STORAGE\nUnity=" + Application.unityVersion + ";SQLite=" + SqliteNative.Version + "\n");
+            int checks = 0;
+            void Check(bool pass, string label)
+            {
+                if (!pass) throw new InvalidDataException(label);
+                checks++;
+                log.AppendLine("PASS|" + label);
+            }
+            try
+            {
+                SqliteStateStore.PrepareSelectedSchema8();
+                var catalog = MechanicsTransactions.Catalog();
+                foreach (var spec in new[] {
+                    (Name: "mounted-engine", Kind: ValuationKind.Engine, NoCar: false),
+                    (Name: "stored-engine", Kind: ValuationKind.Engine, NoCar: true),
+                    (Name: "loose-set", Kind: ValuationKind.LoosePart, NoCar: false),
+                    (Name: "loose-member", Kind: ValuationKind.LooseElement, NoCar: false) })
+                {
+                    var item = PrepareCase(root, spec.Name, catalog, spec.Kind, noCar: spec.NoCar, schema8: true);
+                    VerifyCommitAndCopies(item, catalog, Check, "schema-8 " + spec.Name);
+                }
+                VerifySchema8StaleMountedEngineWitness(root, catalog, Check);
+                VerifySchema8RollbackAndAcknowledgement(root, catalog, Check);
+                VerifySaleAcrossSchema8Handoff(root, catalog, Check);
+                log.AppendLine("RESULT|PASS|assertions=" + checks.ToString(CultureInfo.InvariantCulture));
+            }
+            catch (Exception error)
+            {
+                log.AppendLine("RESULT|FAIL|assertions=" + checks.ToString(CultureInfo.InvariantCulture));
+                log.AppendLine(error.ToString());
+                throw;
+            }
+            finally
+            {
+                SqliteStateStore.FailureInjection = null;
+                SqliteStateStore.DrainBackups();
+                SqliteStateStore.Invalidate();
+                File.WriteAllText(Path.Combine(root, "S10C_SCHEMA8_INVENTORY_SALE_SQLITE_CHECKS.txt"), log.ToString(), Utf8);
+                File.WriteAllText(Path.Combine(root, "status.txt"), log.ToString().Contains("RESULT|PASS") ? "PASS\n" : "FAIL\n", Utf8);
+            }
+        }
+
         static Case PrepareCase(string root, string name, MechanicalCatalog catalog, ValuationKind kind,
-            bool noCar = false, bool conflictingHold = false, bool unrelatedHold = false, bool? holdEngineInstall = null)
+            bool noCar = false, bool conflictingHold = false, bool unrelatedHold = false, bool? holdEngineInstall = null,
+            bool schema8 = false, bool schema7 = false)
         {
             string save = Path.Combine(root, name + ".sqlite3");
             CartPreviewCharacterizationFixtures.CreateNormalized(out var owner, out string carId, 20261215u);
@@ -145,11 +206,21 @@ namespace DragLab.Runtime
                 CartReservations.Capture(owner, carId, new[] { new PartCartLine
                     { action = CartAction.NewSet, definitionId = offer.Definition.id, quantity = 1, install = holdEngineInstall.HasValue } });
             }
-            SqliteStateStore.PrepareSelectedSchema5();
+            if (schema8) SqliteStateStore.PrepareSelectedSchema8();
+            else if (schema7) SqliteStateStore.PrepareSelectedSchema7();
+            else SqliteStateStore.PrepareSelectedSchema5();
             SqliteStateStore.WriteSelectedSchema4(save, SqliteStateStore.CaptureSchema4Legacy(owner, Application.version,
-                selectedAuthorityVersion: SqliteStateStore.SelectedSchema5Version));
+                selectedAuthorityVersion: schema8 || schema7 ? SqliteStateStore.SelectedSchema7Version : SqliteStateStore.SelectedSchema5Version));
             SqliteStateStore.DrainBackups();
-            var migrated = SqliteStateStore.ReadSelectedAuthority(save, catalog);
+            if (schema8)
+            {
+                using (var db = new SqliteNative(save, create: false))
+                    if (db.Scalar("PRAGMA journal_mode=DELETE") != "delete")
+                        throw new IOException("Schema-8 sale fixture could not leave WAL mode before migration.");
+                SqliteStateStore.MigrateSchema7Copy(save, catalog, "vehicle-purchase-stage");
+                File.WriteAllText(save + SqliteStateStore.SelectedSchema8AuthoritySuffix, "8", Utf8);
+            }
+            var migrated = schema8 ? SqliteStateStore.ReadSelectedSchema8(save, catalog) : SqliteStateStore.ReadSelectedAuthority(save, catalog);
             owner = migrated.LoadedProfile;
             var engine = kind == ValuationKind.Engine ? owner.engines.Single(item => item.instanceId == asset) : null;
             string mountedCar = engine != null && !string.IsNullOrEmpty(engine.parentVehicleId) ? engine.parentVehicleId : null;
@@ -162,14 +233,14 @@ namespace DragLab.Runtime
                 kind == ValuationKind.LooseElement ? "recycler" : kind == ValuationKind.Engine ? "builder" : "wholesale", issued,
                 retain, reservations: ReservedBuildContext.FromCreatedJobs(owner, owner.business?.jobs));
             var transition = InventorySaleTransition.Prepare(owner, catalog, policy, quote, issued + 1);
-            const string slot = "s09e-storage";
+            string slot = schema8 ? "s10c-schema8-storage" : "s09e-storage";
             var binding = new TypedSaveSlotBinding(save, slot, migrated.Generation);
             var request = CheckoutBaselineRequest.FromInventorySale(transition);
             var baseline = SqliteStateStore.ReadCheckoutBaseline(binding, migrated.OwnerReceipt, request);
             string digest;
             using (var db = new SqliteNative(save, true)) digest = db.Scalar("SELECT value FROM state_meta WHERE name='records_digest'");
-            var command = TypedInventorySaleReceipt.Prepare(transition, baseline, "s09e-" + name);
-            return new Case { Save = save, Slot = slot, Asset = asset, Car = mountedCar, Engine = kind == ValuationKind.Engine ? asset : null,
+            var command = TypedInventorySaleReceipt.Prepare(transition, baseline, (schema8 ? "s10c-schema8-" : "s09e-") + name);
+            return new Case { Save = save, Slot = slot, Asset = asset, Car = mountedCar, Engine = kind == ValuationKind.Engine ? asset : null, Schema8 = schema8,
                 Loaded = migrated, Owner = owner, Binding = binding, Transition = transition, Command = command,
                 Baseline = baseline, BeforeDigest = digest, Accepted = issued + 1 };
         }
@@ -185,7 +256,7 @@ namespace DragLab.Runtime
             string backup = item.Save + ".bak";
             foreach (string path in new[] { item.Save, backup })
             {
-                var reopened = SqliteStateStore.ReadSelectedAuthority(path, catalog).LoadedProfile;
+                var reopened = ReadProfile(item, path, catalog);
                 check(reopened.economyReceipts.Any(row => row.id == item.Transition.ReceiptId && row.operation == "Sell " + item.Transition.Kind &&
                     row.target == item.Asset && row.cashAfter == row.cashBefore + item.Transition.Changes.CashDelta),
                     label + " exact typed economy receipt reopens from " + Path.GetFileName(path));
@@ -204,6 +275,21 @@ namespace DragLab.Runtime
                         var car = reopened.cars.Single(value => value.instanceId == item.Car);
                         check(string.IsNullOrEmpty(car.engineAssemblyId) && item.Transition.MountedCarId == item.Car,
                             label + " detaches only the sold engine from its original chassis");
+                    }
+                    if (item.Schema8)
+                    {
+                        using var db = new SqliteNative(path, true, create: false);
+                        check(db.Scalar("SELECT COUNT(*) FROM owners WHERE id=?", item.Asset) == "0" &&
+                            db.Scalar("SELECT COUNT(*) FROM owned_engine_core WHERE engine_id=?", item.Asset) == "0" &&
+                            db.Scalar("SELECT COUNT(*) FROM engine_placements WHERE engine_id=?", item.Asset) == "0",
+                            label + " deletes the authenticated engine owner core and dependent placement rows");
+                        if (item.Car != null)
+                        {
+                            var expected = item.Baseline.Find(TypedGarageRecords.CarTable, item.Car);
+                            check(expected != null && db.Scalar("SELECT row_hash_hex FROM record_integrity WHERE family=? AND record_key=?",
+                                TypedGarageRecords.CarTable, item.Car) == expected.HashHex(),
+                                label + " keeps the retained car's exact authenticated core including all fuel values");
+                        }
                     }
                 }
                 else
@@ -228,11 +314,107 @@ namespace DragLab.Runtime
                             "individual tire dealer entry keeps concrete type, identity, fault and condition");
                     }
                 }
+                if (item.Schema8)
+                {
+                    using var db = new SqliteNative(path, true, create: false);
+                    check(db.Scalar("SELECT COUNT(*) FROM operation_receipts WHERE save_slot=? AND reset_generation=? AND operation_id=?",
+                            item.Slot, item.Loaded.Generation.ToString(CultureInfo.InvariantCulture), item.Command.OperationId) == "1" &&
+                        db.Scalar("SELECT COUNT(*) FROM economy_receipts WHERE id=?", item.Transition.ReceiptId) == "1",
+                        label + " persists exactly one authenticated operation and payout row");
+                    var untouched = item.Owner.parts.Where(part => !item.Transition.DisposedIds.Contains(part.instanceId) &&
+                        !item.Transition.RetainedIds.Contains(part.instanceId)).SelectMany(part => part.ItemIds).ToArray();
+                    check(untouched.All(id => reopened.parts.SelectMany(part => part.ItemIds).Contains(id)),
+                        label + " preserves every unrelated owned part and member identity");
+                }
             }
             using (var db = new SqliteNative(item.Save, true))
                 check(db.Scalar("PRAGMA integrity_check") == "ok" && db.Query("PRAGMA foreign_key_check").Count == 0,
                     label + " primary passes SQLite structural and ownership checks");
-            VerifyPublishedOwner(item, prepared, SqliteStateStore.ReadSelectedAuthority(item.Save, catalog).LoadedProfile, check, label);
+            VerifyPublishedOwner(item, prepared, ReadProfile(item, item.Save, catalog), check, label);
+        }
+
+        static PlayerProfile ReadProfile(Case item, string path, MechanicalCatalog catalog)
+            => item.Schema8 ? SqliteStateStore.ReadSelectedSchema8(path, catalog).LoadedProfile
+                : SqliteStateStore.ReadSelectedAuthority(path, catalog).LoadedProfile;
+
+        static void VerifySaleAcrossSchema8Handoff(string root, MechanicalCatalog catalog, Action<bool, string> check)
+        {
+            var paid = PrepareCase(root, "predecessor-paid", catalog, ValuationKind.Engine, schema7: true);
+            VerifyCommitAndCopies(paid, catalog, check, "active schema-7 engine sale");
+            var migrated = SqliteStateStore.InstallSelectedSchema8(paid.Save, catalog);
+            var replay = SqliteStateStore.ReconcileInventorySale(paid.Command);
+            check(replay.Status == TypedCheckoutCommitStatus.Replayed && replay.DurableCommit == migrated.Commit &&
+                migrated.LoadedProfile.cash == paid.Command.EconomyAfter.ReadInt64("cash") &&
+                migrated.LoadedProfile.economyReceipts.Count(row => row.id == paid.Transition.ReceiptId) == 1,
+                "schema-8 handoff retains a committed predecessor engine sale and replays its original payout receipt / " + replay.Error);
+            SqliteStateStore.DrainBackups();
+
+            var uncommitted = PrepareCase(root, "predecessor-quote", catalog, ValuationKind.Engine, schema7: true);
+            var before = SqliteStateStore.InstallSelectedSchema8(uncommitted.Save, catalog);
+            var unmatched = SqliteStateStore.CommitInventorySale(uncommitted.Command, () => uncommitted.Accepted);
+            var after = SqliteStateStore.ReadSelectedSchema8Primary(uncommitted.Save, catalog);
+            check(unmatched.Status == TypedCheckoutCommitStatus.OutcomeUnknown && unmatched.Error.Contains("new quote") &&
+                after.Commit == before.Commit && after.LoadedProfile.cash == before.LoadedProfile.cash &&
+                after.LoadedProfile.engines.Any(engine => engine.instanceId == uncommitted.Asset),
+                "uncommitted predecessor engine quote cannot retire schema-8 hardware without typed proof / " + unmatched.Error);
+        }
+
+        static void VerifySchema8RollbackAndAcknowledgement(string root, MechanicalCatalog catalog, Action<bool, string> check)
+        {
+            var rollback = PrepareCase(root, "rollback", catalog, ValuationKind.Engine, schema8: true);
+            SqliteStateStore.FailureInjection = label => { if (label == "inventory-sale:before-commit") throw new IOException("Injected schema-8 rollback"); };
+            TypedCheckoutWriteOutcome rejected;
+            try { rejected = SqliteStateStore.CommitInventorySale(rollback.Command, () => rollback.Accepted); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            var afterRollback = SqliteStateStore.ReadSelectedSchema8(rollback.Save, catalog);
+            check(rejected.Status == TypedCheckoutCommitStatus.Rejected && rejected.OwnerUnchanged &&
+                afterRollback.Commit == rollback.Loaded.Commit && afterRollback.LoadedProfile.cash == rollback.Owner.cash &&
+                !afterRollback.LoadedProfile.economyReceipts.Any(row => row.id == rollback.Transition.ReceiptId) &&
+                afterRollback.LoadedProfile.cars.Single(car => car.instanceId == rollback.Car).engineAssemblyId == rollback.Engine,
+                "schema-8 pre-commit failure restores the mounted engine, payout, receipt and owner clock exactly");
+            using (var db = new SqliteNative(rollback.Save, true, create: false))
+                check(db.Scalar("SELECT value FROM state_meta WHERE name='records_digest'") == rollback.BeforeDigest &&
+                    db.Scalar("SELECT COUNT(*) FROM operation_receipts WHERE save_slot=? AND reset_generation=? AND operation_id=?",
+                        rollback.Slot, rollback.Loaded.Generation.ToString(CultureInfo.InvariantCulture), rollback.Command.OperationId) == "0",
+                    "schema-8 rollback restores the exact authenticated digest and leaves no operation receipt");
+
+            var acknowledged = PrepareCase(root, "lost-ack", catalog, ValuationKind.Engine, schema8: true);
+            SqliteStateStore.FailureInjection = label => { if (label == "inventory-sale:after-commit") throw new IOException("Injected schema-8 lost acknowledgement"); };
+            TypedCheckoutWriteOutcome unknown;
+            try { unknown = SqliteStateStore.CommitInventorySale(acknowledged.Command, () => acknowledged.Accepted); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            SqliteStateStore.Invalidate();
+            var replay = SqliteStateStore.ReconcileInventorySale(acknowledged.Command);
+            check(unknown.Status == TypedCheckoutCommitStatus.OutcomeUnknown && replay.Status == TypedCheckoutCommitStatus.Replayed &&
+                replay.DurableCommit == acknowledged.Loaded.Commit + 1,
+                "schema-8 lost acknowledgement reconciles from its exact authenticated receipt");
+            SqliteStateStore.DrainBackups();
+            var primary = SqliteStateStore.ReadSelectedSchema8(acknowledged.Save, catalog);
+            var backup = SqliteStateStore.ReadSelectedSchema8(acknowledged.Save + ".bak", catalog);
+            check(primary.Commit == backup.Commit && primary.LoadedProfile.cash == backup.LoadedProfile.cash &&
+                primary.LoadedProfile.economyReceipts.Count(row => row.id == acknowledged.Transition.ReceiptId) == 1 &&
+                backup.LoadedProfile.economyReceipts.Count(row => row.id == acknowledged.Transition.ReceiptId) == 1,
+                "schema-8 backup refresh contains the same one-time sale payout and commit");
+        }
+
+        static void VerifySchema8StaleMountedEngineWitness(string root, MechanicalCatalog catalog, Action<bool, string> check)
+        {
+            var item = PrepareCase(root, "stale-engine-witness", catalog, ValuationKind.Engine, schema8: true);
+            if (item.Car == null) throw new InvalidDataException("Stale-witness fixture requires a mounted engine.");
+            using (var db = new SqliteNative(item.Save, create: false))
+            using (var update = db.Prepare("UPDATE owned_car_core SET fuel_flow_bits=fuel_flow_bits+1 WHERE car_id=?"))
+            {
+                update.Execute(item.Car);
+                check(db.Scalar("SELECT changes()") == "1", "stale sale fixture changed one retained car core");
+            }
+            var outcome = SqliteStateStore.CommitInventorySale(item.Command, () => item.Accepted);
+            using (var db = new SqliteNative(item.Save, true, create: false))
+                check(outcome.Status == TypedCheckoutCommitStatus.OutcomeUnknown && outcome.Error.Contains("owned_car_core") &&
+                    db.Scalar("SELECT value FROM state_meta WHERE name='commit_id'") == item.Loaded.Commit.ToString(CultureInfo.InvariantCulture) &&
+                    db.Scalar("SELECT COUNT(*) FROM operation_receipts WHERE save_slot=? AND reset_generation=? AND operation_id=?",
+                        item.Slot, item.Loaded.Generation.ToString(CultureInfo.InvariantCulture), item.Command.OperationId) == "0" &&
+                    db.Scalar("SELECT COUNT(*) FROM owners WHERE id=? AND kind='engine'", item.Engine) == "1",
+                    "schema-8 mounted sale refuses a changed retained-car fuel witness before paying or retiring the engine");
         }
 
         static void VerifyPublishedOwner(Case item, InventorySaleOwnerPublication prepared, PlayerProfile durable,

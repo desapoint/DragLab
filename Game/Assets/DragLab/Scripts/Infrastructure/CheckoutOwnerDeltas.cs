@@ -58,7 +58,11 @@ namespace DragLab.Infrastructure
             foreach (CartApplyCarSnapshot car in cars.Values)
             {
                 string id = resolve(car.InstanceId);
-                if (id == saleCarId) Add(after, baseline.Find("owners", id));
+                if (id == saleCarId)
+                {
+                    Add(after, baseline.Find("owners", id));
+                    Add(after, baseline.Find(TypedGarageRecords.CarTable, id));
+                }
                 Add(after, TypedOwnerPlacementRecords.CaptureCarLink(new OwnedCar
                 {
                     instanceId = id,
@@ -176,6 +180,9 @@ namespace DragLab.Infrastructure
             if (engineOwner?.ReadText("kind") != "engine" ||
                 engineOwner.ReadText("definition_id") != engine.VehicleDefinitionId)
                 throw Invalid("The retired engine differs from its durable owner row.");
+            var engineCore = baseline.Find(TypedGarageRecords.EngineTable, engine.EngineId);
+            if (engineCore != null && engineCore.Fields().Single(field => field.Name == "custom_name").TextValue != sale.EngineNameBefore)
+                throw Invalid("The retired engine name differs from its durable core.");
             InventorySaleCommandAssembly.RequireSaved(baseline, TypedOwnerPlacementRecords.CaptureEnginePlacement(new EngineAssemblyInstance
             {
                 instanceId = engine.EngineId, parentVehicleId = engine.ParentVehicleId, storageId = engine.StorageId
@@ -187,6 +194,13 @@ namespace DragLab.Infrastructure
             var carOwner = baseline.Find("owners", car.CarId);
             if (carOwner?.ReadText("kind") != "car" || carOwner.ReadText("definition_id") != car.VehicleId)
                 throw Invalid("The retained chassis differs from its durable owner row.");
+            var carCore = baseline.Find(TypedGarageRecords.CarTable, car.CarId);
+            if (carCore != null && (car.VehicleId != engine.VehicleDefinitionId ||
+                carCore.Fields().Single(field => field.Name == "garage_job_id").TextValue != car.GarageJobId ||
+                car.Fuel == null || carCore.ReadInt64("fuel_litres_bits") != BitConverter.DoubleToInt64Bits(car.Fuel.litres) ||
+                carCore.ReadInt64("fuel_cumulative_used_bits") != BitConverter.DoubleToInt64Bits(car.Fuel.cumulativeUsedLitres) ||
+                carCore.ReadInt64("fuel_flow_bits") != BitConverter.DoubleToInt64Bits(car.Fuel.flowLitresPerSecond)))
+                throw Invalid("The retained chassis model, fuel or garage assignment differs from the accepted sale.");
             InventorySaleCommandAssembly.RequireSaved(baseline, TypedOwnerPlacementRecords.CaptureCarLink(new OwnedCar
             {
                 instanceId = car.CarId, engineAssemblyId = car.EngineId
@@ -216,6 +230,8 @@ namespace DragLab.Infrastructure
                 var row = baseline.Find(table, engineId) ?? throw Invalid("The retired engine is missing a durable " + table + " row.");
                 before[(table, engineId)] = row;
             }
+            var core = baseline.Find(TypedGarageRecords.EngineTable, engineId);
+            if (core != null) before[(core.TableName, core.RecordKey)] = core;
             foreach (var row in baseline.Rows.Where(value => value.TableName == TypedFluidStateRecord.Table &&
                 value.ReadText("owner_kind") == "engine" && value.ReadText("owner_id") == engineId))
                 before[(row.TableName, row.RecordKey)] = row;

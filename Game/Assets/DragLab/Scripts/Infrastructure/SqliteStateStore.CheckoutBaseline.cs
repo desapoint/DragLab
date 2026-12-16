@@ -11,7 +11,7 @@ namespace DragLab.Infrastructure
     internal sealed class CheckoutBaselineRequest
     {
         internal readonly string CarId, RetiredEngineId;
-        internal readonly bool AllowNoCar;
+        internal readonly bool IsInventorySale;
         internal readonly IReadOnlyList<string> AssetIds, OwnerIds;
         internal readonly IReadOnlyList<int> StockOrders;
 
@@ -19,12 +19,12 @@ namespace DragLab.Infrastructure
             IEnumerable<int> stockOrders) : this(carId, assetIds, ownerIds, stockOrders, false, null) { }
 
         CheckoutBaselineRequest(string carId, IEnumerable<string> assetIds, IEnumerable<string> ownerIds,
-            IEnumerable<int> stockOrders, bool allowNoCar, string retiredEngineId)
+            IEnumerable<int> stockOrders, bool isInventorySale, string retiredEngineId)
         {
-            if (string.IsNullOrWhiteSpace(carId) && !(allowNoCar && carId == null))
+            if (string.IsNullOrWhiteSpace(carId) && !(isInventorySale && carId == null))
                 throw new ArgumentException("A selected car is required.", nameof(carId));
             CarId = carId;
-            AllowNoCar = allowNoCar;
+            IsInventorySale = isInventorySale;
             RetiredEngineId = retiredEngineId;
             AssetIds = CopyIds(assetIds, nameof(assetIds));
             OwnerIds = CopyIds(carId == null ? ownerIds : ownerIds?.Append(carId), nameof(ownerIds));
@@ -118,14 +118,15 @@ namespace DragLab.Infrastructure
                 string path = binding.CanonicalPath;
                 if (path != Primary(path) || migrations == null || !IsDatabase(path))
                     throw new InvalidDataException("Selected checkout database is unavailable.");
+                RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                 using var db = new SqliteNative(path, true);
                 db.Exec("BEGIN");
                 try
                 {
-                    VerifySelectedCommandAuthority(db, path);
-                    VerifyCheckoutBaselineFence(db, binding, expected, request.CarId, request.AllowNoCar);
+                    int schema = VerifySelectedCommandAuthority(db, path, allowSchema8: request.IsInventorySale);
+                    VerifyCheckoutBaselineFence(db, binding, expected, request.CarId, request.IsInventorySale);
                     var reader = new CheckoutBaselineReader(db);
-                    var result = reader.Read(binding, expected, request);
+                    var result = reader.Read(binding, expected, request, typedGarage: schema == SelectedSchema8Version);
                     if (binding.ResetGeneration < ResetFloor(path))
                         throw new InvalidDataException("Checkout baseline was fenced by a newer reset.");
                     db.Exec("COMMIT");
@@ -178,7 +179,8 @@ namespace DragLab.Infrastructure
 
             internal CheckoutBaselineReader(SqliteNative db) => this.db = db;
 
-            internal CheckoutDurableBaseline Read(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt expected, CheckoutBaselineRequest request)
+            internal CheckoutDurableBaseline Read(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt expected,
+                CheckoutBaselineRequest request, bool typedGarage = false)
             {
                 var economy = ReadCheckoutEconomy(db);
                 VerifyCheckoutRow(db, economy, economy, true);
@@ -198,7 +200,9 @@ namespace DragLab.Infrastructure
                     .Select(line => line.assetId) ??
                     Enumerable.Empty<string>();
                 foreach (string id in request.AssetIds.Concat(heldUsed).Distinct(StringComparer.Ordinal)) ReadAsset(id);
-                foreach (string id in request.OwnerIds) ReadOwner(id);
+                foreach (string id in request.OwnerIds) ReadOwner(id, typedGarage);
+                string retiredEngineShellHash = !typedGarage && request.RetiredEngineId != null
+                    ? ReadInventorySaleEngineShell(db, request.RetiredEngineId).Hash : null;
                 foreach (int stockOrder in request.StockOrders)
                 {
                     var stock = Group("new_part_stock", ("market_generation", currentGeneration), ("stock_order", (long)stockOrder));
@@ -211,7 +215,7 @@ namespace DragLab.Infrastructure
                     receipts.Count == 0 ? -1L : ParseOrder(receipts[receipts.Count - 1][1]),
                     Tail("part_hardware", "owned_order", "part_id"), Tail("loose_part_units", "owned_order", "member_id"),
                     Tail("parts_dealer_listings", "listing_order", "listing_id"),
-                    request.RetiredEngineId == null ? null : ReadInventorySaleEngineShell(db, request.RetiredEngineId).Hash);
+                    retiredEngineShellHash);
             }
 
             void ReadAsset(string id)
@@ -247,11 +251,17 @@ namespace DragLab.Infrastructure
                     throw new InvalidDataException("Checkout dealer asset is missing its listing.");
             }
 
-            void ReadOwner(string id)
+            void ReadOwner(string id, bool typedGarage)
             {
                 var owner = Row("owners", id);
                 string kind = owner?.ReadText("kind");
                 if (kind != "car" && kind != "engine") throw new InvalidDataException("Checkout fit owner is missing.");
+                if (typedGarage)
+                {
+                    var core = Row(kind == "car" ? TypedGarageRecords.CarTable : TypedGarageRecords.EngineTable, id);
+                    if (core == null || core.ReadText("definition_id") != owner.ReadText("definition_id"))
+                        throw new InvalidDataException("Checkout fit owner disagrees with its typed core.");
+                }
                 var placement = Row(kind == "car" ? "car_engine_links" : "engine_placements", id);
                 var tune = Row("owner_active_tunes", id);
                 if (placement == null || tune == null)

@@ -14,7 +14,7 @@ namespace DragLab.Infrastructure
             if (transition == null) throw new ArgumentNullException(nameof(transition));
             if (baseline == null) throw new ArgumentNullException(nameof(baseline));
             var request = baseline.Request;
-            if (!request.AllowNoCar || request.CarId != transition.MountedCarId ||
+            if (!request.IsInventorySale || request.CarId != transition.MountedCarId ||
                 request.RetiredEngineId != transition.RetiredEngineId || request.StockOrders.Count != 0 ||
                 transition.Changes.Identities.Length != 0 || transition.Changes.SupplyDeltas.Length != 0)
                 throw new InvalidDataException("Inventory sale must use its exact scoped sale baseline.");

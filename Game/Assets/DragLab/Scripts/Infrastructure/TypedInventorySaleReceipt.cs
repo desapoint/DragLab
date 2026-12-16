@@ -16,7 +16,8 @@ namespace DragLab.Infrastructure
         {
             "owners", "components", "installed_slots", "fluid_states", "part_hardware", "part_conditions",
             "part_members", "loose_part_units", "parts_dealer_listings", "owner_slot_bindings",
-            "car_engine_links", "engine_placements", "owner_active_tunes"
+            "car_engine_links", "engine_placements", "owner_active_tunes", TypedGarageRecords.CarTable,
+            TypedGarageRecords.EngineTable
         };
 
         internal readonly TypedSaveSlotBinding ExpectedBinding;
@@ -61,8 +62,9 @@ namespace DragLab.Infrastructure
                 throw new ArgumentException("Inventory sale receipt only supports loose parts, loose elements, and engines.", nameof(transition));
             if (transition.Kind == ValuationKind.Engine)
             {
-                if (!IsSha256Hex(retiredEngineShellHash))
-                    throw new ArgumentException("Engine sale requires the SHA-256 of its exact retired cold shell row.", nameof(retiredEngineShellHash));
+                bool hasEngineCore = baseline.Find(TypedGarageRecords.EngineTable, transition.RetiredEngineId) != null;
+                if (hasEngineCore ? retiredEngineShellHash != null : !IsSha256Hex(retiredEngineShellHash))
+                    throw new ArgumentException("Engine sale requires exactly one authenticated retired-engine record.", nameof(baseline));
             }
             else if (retiredEngineShellHash != null)
                 throw new ArgumentException("Loose-item sales cannot retire an engine shell row.", nameof(retiredEngineShellHash));
@@ -86,6 +88,13 @@ namespace DragLab.Infrastructure
                     throw new ArgumentException("Sale row evidence contains duplicate keys.", nameof(rows));
                 if (!RowTables.Contains(delta.Key.TableName))
                     throw new ArgumentException("Sale row evidence contains an unsupported record family: " + delta.Key.TableName, nameof(rows));
+                if (delta.Key.TableName == TypedGarageRecords.EngineTable &&
+                    (delta.Key.RecordKey != transition.RetiredEngineId || delta.Before == null || delta.After != null))
+                    throw new InvalidDataException("An engine sale can only remove the quoted engine core.");
+                if (delta.Key.TableName == TypedGarageRecords.CarTable &&
+                    (delta.Key.RecordKey != transition.MountedCarId || delta.Before == null || delta.After == null ||
+                    delta.Before.HashHex() != delta.After.HashHex()))
+                    throw new InvalidDataException("An engine sale must preserve the mounted car core.");
                 if (delta.Before != null) Schema4CheckoutTables.ValidateScopedRow(delta.Before);
                 if (delta.After != null) Schema4CheckoutTables.ValidateScopedRow(delta.After);
                 var saved = baseline.Find(delta.Key.TableName, delta.Key.RecordKey);
@@ -94,6 +103,10 @@ namespace DragLab.Infrastructure
                 copiedRows.Add(delta);
             }
             if (copiedRows.Count == 0) throw new ArgumentException("Sale row evidence is required.", nameof(rows));
+            if (transition.RetiredEngineId != null && retiredEngineShellHash == null &&
+                (!keys.Contains((TypedGarageRecords.EngineTable, transition.RetiredEngineId)) ||
+                transition.MountedCarId != null && !keys.Contains((TypedGarageRecords.CarTable, transition.MountedCarId))))
+                throw new InvalidDataException("The sale is missing its authenticated garage core rows.");
 
             Transition = transition;
             RetiredEngineShellHash = retiredEngineShellHash;
@@ -184,7 +197,7 @@ namespace DragLab.Infrastructure
                 TypedStateField.Int64("quote_storage_commit", transition.StorageCommit),
                 TypedStateField.Int64("accepted_utc_ticks", transition.AcceptedUtcTicks),
                 TypedStateField.Int64("expires_utc_ticks", transition.ExpiresUtcTicks),
-                transition.Kind == ValuationKind.Engine
+                RetiredEngineShellHash != null
                     ? TypedStateField.Text("retired_engine_shell_sha256", RetiredEngineShellHash)
                     : TypedStateField.Null("retired_engine_shell_sha256"),
                 TypedStateField.Int64("row_count", Rows.Count),
