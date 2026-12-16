@@ -24,10 +24,11 @@ namespace DragLab.Infrastructure
         internal readonly int Price, CashBefore, CashAfter;
         internal readonly string FilterDefinitionId, FilterPartId;
         internal readonly TypedStateRecord ExpectedJob, AfterJob, CarBeforeFacts, CarAfterFacts;
+        internal readonly TypedStateRecord BeforeFuel, AfterFuel;
         internal readonly TypedStateRecord EngineFacts, CartFacts;
         internal readonly TypedEngineRebuildSupplyRequirement[] SupplyRequirements;
         internal readonly TypedEngineRebuildSupplyDelta[] SupplyDeltas;
-        internal readonly TypedStateRecord ExpectedEconomy, NextEconomy, OperationReceipt;
+        internal readonly TypedStateRecord ExpectedEconomy, NextEconomy, OperationReceipt, Schema8OperationReceipt;
         internal readonly IReadOnlyList<CheckoutRowDelta> Rows;
         internal readonly SqliteEconomyReceipt PaidReceipt;
         internal readonly int ReceiptCountBefore;
@@ -73,6 +74,8 @@ namespace DragLab.Infrastructure
             AfterJob = plan.AfterJob == null ? null : JobRecord(CarId, plan.AfterJob);
             CarBeforeFacts = plan.CarBefore == null ? null : CarRecord(plan.CarBefore);
             CarAfterFacts = plan.CarAfter == null ? null : CarRecord(plan.CarAfter);
+            BeforeFuel = FuelRecord(plan.CarBefore?.Fuel, CarId);
+            AfterFuel = FuelRecord(plan.CarAfter?.Fuel, CarId);
             EngineFacts = EngineRecord(plan.EngineFacts);
             CartFacts = CartRecord(plan.CartFacts);
             SupplyRequirements = plan.SupplyRequirements.Select(value => new TypedEngineRebuildSupplyRequirement(value)).ToArray();
@@ -89,13 +92,22 @@ namespace DragLab.Infrastructure
             LatestReceiptRevisionBefore = plan.LatestReceiptRevisionBefore;
             PaidReceipt = start ? SqliteEconomyReceipt.Capture(plan.Receipt, 0) : null;
             Rows = BuildRows(plan).AsReadOnly();
-            OperationReceipt = CreateReceipt();
+            using var sha = SHA256.Create();
+            byte[] priorIntent = sha.ComputeHash(CanonicalIntent());
+            OperationReceipt = CreateReceipt(sha, priorIntent, 1);
+            // Keep the predecessor intent byte-for-byte stable. Schema 8 also
+            // authenticates the exact fuel values that each transition retains.
+            var intent = new TypedStateRecord("engine_rebuild_intent", "v2", new[]
+            {
+                TypedStateField.Blob("prior_intent", priorIntent),
+                BeforeFuel == null ? TypedStateField.Null("before_fuel") : TypedStateField.Blob("before_fuel", BeforeFuel.CanonicalBytes()),
+                AfterFuel == null ? TypedStateField.Null("after_fuel") : TypedStateField.Blob("after_fuel", AfterFuel.CanonicalBytes())
+            });
+            Schema8OperationReceipt = CreateReceipt(sha, intent.HashBytes(), 2);
         }
 
-        TypedStateRecord CreateReceipt()
+        TypedStateRecord CreateReceipt(SHA256 sha, byte[] intent, int version)
         {
-            using var sha = SHA256.Create();
-            byte[] intent = sha.ComputeHash(CanonicalIntent());
             var identity = new StateCommandIdentity(ExpectedBinding.SaveSlot, ExpectedBinding.ResetGeneration, OperationId);
             return new TypedStateRecord(TypedCheckoutReceiptRecords.OperationTable, TypedCheckoutReceiptRecords.Key(identity), new[]
             {
@@ -103,7 +115,7 @@ namespace DragLab.Infrastructure
                 TypedStateField.Int64("reset_generation", identity.ResetGeneration),
                 TypedStateField.Text("operation_id", identity.OperationId),
                 TypedStateField.Text("command_kind", CommandKind),
-                TypedStateField.Int64("intent_version", 1),
+                TypedStateField.Int64("intent_version", version),
                 TypedStateField.Text("intent_hex", TypedStateEncoding.ToLowerHex(intent)),
                 TypedStateField.Text("intent_sha256_hex", TypedStateEncoding.ToLowerHex(sha.ComputeHash(intent))),
                 TypedStateField.Int64("ledger_revision_before", ExpectedOwner.LedgerRevision),
@@ -223,6 +235,17 @@ namespace DragLab.Infrastructure
             for (int i = 0; i < disposed.Length; i++) rows.Add(disposed[i] == null ? TypedStateField.Null("disposed_" + i.ToString("D3", CultureInfo.InvariantCulture)) : TypedStateField.Text("disposed_" + i.ToString("D3", CultureInfo.InvariantCulture), disposed[i]));
             for (int i = 0; i < retained.Length; i++) rows.Add(retained[i] == null ? TypedStateField.Null("retained_" + i.ToString("D3", CultureInfo.InvariantCulture)) : TypedStateField.Text("retained_" + i.ToString("D3", CultureInfo.InvariantCulture), retained[i]));
             return new TypedStateRecord("engine_rebuild_paid_receipt_intent", receipt.Id, rows).CanonicalBytes();
+        }
+
+        static TypedStateRecord FuelRecord(FuelState fuel, string carId)
+        {
+            if (fuel == null) return null;
+            return new TypedStateRecord("engine_rebuild_fuel", carId, new[]
+            {
+                TypedStateField.Int64("fuel_litres_bits", BitConverter.DoubleToInt64Bits(fuel.litres)),
+                TypedStateField.Int64("fuel_cumulative_used_bits", BitConverter.DoubleToInt64Bits(fuel.cumulativeUsedLitres)),
+                TypedStateField.Int64("fuel_flow_bits", BitConverter.DoubleToInt64Bits(fuel.flowLitresPerSecond))
+            });
         }
 
         static TypedStateRecord CarRecord(EngineRebuildCarState car)

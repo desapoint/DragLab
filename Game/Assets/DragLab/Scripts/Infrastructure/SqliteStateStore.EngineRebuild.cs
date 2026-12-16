@@ -20,6 +20,7 @@ namespace DragLab.Infrastructure
                 {
                     if (path != Primary(path) || migrations == null || !IsDatabase(path))
                         return EngineRebuildFailure(TypedInventoryMoveStatus.Unknown, command.ExpectedOwner, "Selected rebuild database is unavailable.");
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     using var db = new SqliteNative(path, create: false);
                     db.Exec("BEGIN IMMEDIATE");
                     string beforeDigest = null, afterDigest = null;
@@ -28,8 +29,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke(EngineRebuildStage(command, "after-begin"));
-                        int schema = VerifySelectedCommandAuthority(db, path);
-                        if (schema < SelectedSchema5Version) throw new InvalidDataException("Scoped engine rebuild requires typed rebuild storage.");
+                        int schema = VerifyEngineRebuildSchema(db, path);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -37,9 +37,10 @@ namespace DragLab.Infrastructure
                         string physics = Meta(db, "physics_identity");
                         ResolveResetIntent(path, generation, commit);
                         var observed = new SqliteStateOwnerReceipt(commit, generation, ledger, content, physics);
-                        if (generation == command.ExpectedBinding.ResetGeneration && generation >= ResetFloor(path) && HasExactEngineRebuildReceipt(db, command))
+                        if (generation == command.ExpectedBinding.ResetGeneration && generation >= ResetFloor(path) &&
+                            HasExactEngineRebuildReceipt(db, command, schema, out bool predecessor))
                         {
-                            var replay = ConfirmEngineRebuildReceipt(db, command, observed, null);
+                            var replay = ConfirmEngineRebuildReceipt(db, command, observed, null, schema, predecessor);
                             db.Exec("COMMIT");
                             InvalidateRowsAfterTypedCommit(path, observed.CommitId);
                             ScheduleBackup(path, schema);
@@ -53,7 +54,7 @@ namespace DragLab.Infrastructure
                         ownerVerified = true;
                         VerifyCheckoutBaselineFence(db, command.ExpectedBinding, command.ExpectedOwner, command.CarId);
                         var rows = WithDurableEngineRebuildOrders(db, command);
-                        VerifyEngineRebuildInputs(db, command, rows);
+                        VerifyEngineRebuildInputs(db, command, rows, schema);
                         var economy = ReadCheckoutEconomy(db);
                         VerifyCheckoutRow(db, command.ExpectedEconomy, economy, true);
                         if (!CheckoutRowsEqual(command.ExpectedEconomy, economy)) throw new InvalidDataException("Rebuild economy changed before confirmation.");
@@ -67,6 +68,8 @@ namespace DragLab.Infrastructure
                         ApplyCheckoutIntegrity(db, rows, aggregate);
                         VerifyCheckoutProjections(db, rows);
                         VerifyEngineRebuildResult(db, command, rows);
+                        if (schema == SelectedSchema8Version)
+                            VerifyEngineRebuildCarCore(db, command, after: true);
                         FailureInjection?.Invoke(EngineRebuildStage(command, "after-state-rows"));
 
                         long nextCommit = checked(commit + 1), nextLedger = checked(ledger + 1);
@@ -79,7 +82,7 @@ namespace DragLab.Infrastructure
                             var receipt = EngineRebuildPaidReceipt(db, command);
                             InsertCheckoutEconomyReceipt(db, receipt, aggregate);
                         }
-                        var operation = command.OperationReceipt ?? throw new InvalidDataException("Rebuild operation receipt was not bound to the transaction facts.");
+                        var operation = schema == SelectedSchema8Version ? command.Schema8OperationReceipt : command.OperationReceipt;
                         InsertTypedRecords(db, new[] { operation });
                         ReplaceCheckoutIntegrity(db, null, operation, aggregate);
                         afterDigest = Hex(aggregate);
@@ -125,13 +128,13 @@ namespace DragLab.Infrastructure
                     if (path != Primary(path) || migrations == null || !IsDatabase(path))
                         return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, command.ExpectedOwner, prior.NextOwner,
                             "Selected rebuild database is unavailable.", prior.BeforeDigest, prior.AfterDigest);
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     using var db = new SqliteNative(path, true, create: false);
                     db.Exec("BEGIN DEFERRED");
                     try
                     {
                         FailureInjection?.Invoke("engine-rebuild:reconcile");
-                        int schema = VerifySelectedCommandAuthority(db, path);
-                        if (schema < SelectedSchema5Version) throw new InvalidDataException("Engine rebuild recovery requires typed rebuild storage.");
+                        int schema = VerifyEngineRebuildSchema(db, path);
                         long generation = VerifyMigrationClock(db, "reset_generation", true), commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true), content = VerifyMigrationClock(db, "content_revision", true);
                         var current = new SqliteStateOwnerReceipt(commit, generation, ledger, content, Meta(db, "physics_identity"));
@@ -139,15 +142,15 @@ namespace DragLab.Infrastructure
                         if (generation != command.ExpectedBinding.ResetGeneration || generation < ResetFloor(path))
                             return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Stale, command.ExpectedOwner, current,
                                 "Save generation changed during engine rebuild.", prior.BeforeDigest, prior.AfterDigest);
-                        if (HasExactEngineRebuildReceipt(db, command))
+                        if (HasExactEngineRebuildReceipt(db, command, schema, out bool predecessor))
                         {
-                            var recovered = ConfirmEngineRebuildReceipt(db, command, current, prior);
+                            var recovered = ConfirmEngineRebuildReceipt(db, command, current, prior, schema, predecessor);
                             db.Exec("COMMIT");
                             InvalidateRowsAfterTypedCommit(path, current.CommitId);
                             ScheduleBackup(path, schema);
                             return recovered;
                         }
-                        if (IsEngineRebuildBeforeState(db, command, current, digest, prior.BeforeDigest))
+                        if (IsEngineRebuildBeforeState(db, command, current, digest, prior.BeforeDigest, schema))
                         {
                             db.Exec("COMMIT");
                             return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.RolledBack, command.ExpectedOwner, current, prior.Error, digest, digest);
@@ -168,7 +171,7 @@ namespace DragLab.Infrastructure
         internal static bool VerifyRecoveredEngineRebuild(TypedEngineRebuildWrite command,
             TypedInventoryMoveOutcome outcome, SqliteStateOwnerReceipt recovered)
         {
-            if (command == null || outcome?.Status != TypedInventoryMoveStatus.Committed || command.OperationReceipt == null || recovered == null ||
+            if (command == null || outcome?.Status != TypedInventoryMoveStatus.Committed || recovered == null ||
                 !SameEngineRebuildOwner(outcome.ExpectedOwner, command.ExpectedOwner) || outcome.NextOwner == null ||
                 recovered.Generation != command.ExpectedBinding.ResetGeneration || recovered.Generation < ResetFloor(command.ExpectedBinding.CanonicalPath) ||
                 recovered.CommitId < outcome.NextOwner.CommitId || recovered.LedgerRevision < outcome.NextOwner.LedgerRevision ||
@@ -180,13 +183,15 @@ namespace DragLab.Infrastructure
                 lock (gate)
                 {
                     if (path != Primary(path) || migrations == null || !IsDatabase(path)) return false;
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     using var db = new SqliteNative(path, true, create: false);
                     db.Exec("BEGIN DEFERRED");
                     try
                     {
-                        if (VerifySelectedCommandAuthority(db, path) < SelectedSchema5Version || !SameEngineRebuildOwner(ReadEngineOwner(db), recovered) ||
-                            !HasExactEngineRebuildReceipt(db, command)) return false;
-                        var verified = ConfirmEngineRebuildReceipt(db, command, recovered, outcome);
+                        int schema = VerifyEngineRebuildSchema(db, path);
+                        if (!SameEngineRebuildOwner(ReadEngineOwner(db), recovered) ||
+                            !HasExactEngineRebuildReceipt(db, command, schema, out bool predecessor)) return false;
+                        var verified = ConfirmEngineRebuildReceipt(db, command, recovered, outcome, schema, predecessor);
                         db.Exec("COMMIT");
                         return verified.Status == TypedInventoryMoveStatus.Committed;
                     }
@@ -194,6 +199,15 @@ namespace DragLab.Infrastructure
                 }
             }
             catch { return false; }
+        }
+
+        static int VerifyEngineRebuildSchema(SqliteNative db, string path)
+        {
+            int schema = VerifySelectedCommandAuthority(db, path, allowSchema8: true);
+            if (schema < SelectedSchema5Version)
+                throw new InvalidDataException("Scoped engine rebuild requires typed rebuild storage.");
+            if (schema == SelectedSchema8Version) ValidateSelectedLogicalContract(db);
+            return schema;
         }
 
         static CheckoutRowDelta[] WithDurableEngineRebuildOrders(SqliteNative db, TypedEngineRebuildWrite command)
@@ -360,7 +374,7 @@ namespace DragLab.Infrastructure
             return merged.Values.ToArray();
         }
 
-        static void VerifyEngineRebuildInputs(SqliteNative db, TypedEngineRebuildWrite command, IReadOnlyList<CheckoutRowDelta> rows)
+        static void VerifyEngineRebuildInputs(SqliteNative db, TypedEngineRebuildWrite command, IReadOnlyList<CheckoutRowDelta> rows, int schema)
         {
             var jobs = Schema4CheckoutTables.ReadScopedGroup(db, TypedEngineRebuildRecords.JobTable, ("car_id", command.CarId));
             if (command.IsStart)
@@ -380,7 +394,7 @@ namespace DragLab.Infrastructure
                     throw new InvalidDataException("The ordered rebuild target rows changed before collection.");
             }
 
-            VerifyEngineRebuildCarAndTargets(db, command, rows);
+            VerifyEngineRebuildCarAndTargets(db, command, rows, schema);
             foreach (var delta in rows)
                 VerifyCheckoutRow(db, delta.Key, Schema4CheckoutTables.ReadScopedRow(db, delta.Key),
                     Schema4CheckoutTables.TracksIntegrity(delta.Key.TableName), delta.Before);
@@ -408,34 +422,17 @@ namespace DragLab.Infrastructure
                 throw new InvalidDataException("Saved cart identity, lines, positions, holds or expiry changed during rebuild review.");
         }
 
-        static void VerifyEngineRebuildCarAndTargets(SqliteNative db, TypedEngineRebuildWrite command, IReadOnlyList<CheckoutRowDelta> rows)
+        static void VerifyEngineRebuildCarAndTargets(SqliteNative db, TypedEngineRebuildWrite command, IReadOnlyList<CheckoutRowDelta> rows, int schema)
         {
             if (command.CarBeforeFacts == null || command.CarBeforeFacts.ReadText("car_id") != command.CarId ||
                 command.CarBeforeFacts.ReadText("garage_job_id") != "")
                 throw new InvalidDataException("Rebuild owner has a conflicting business job or car identity.");
-            string coldKey = "id:" + command.CarId;
-            var coldCar = db.Query("SELECT record_key,ordinal,payload FROM state_records WHERE collection='$/cars' AND record_key=? LIMIT 2", coldKey);
-            if (coldCar.Count != 1 || coldCar[0][0] != coldKey || string.IsNullOrEmpty(coldCar[0][1]) || string.IsNullOrEmpty(coldCar[0][2]))
-                throw new InvalidDataException("Rebuild car cold owner payload is missing or ambiguous.");
-            var legacy = new StateRows.Row { path = "$/cars", key = coldCar[0][0],
-                order = int.Parse(coldCar[0][1], CultureInfo.InvariantCulture), json = coldCar[0][2] };
-            string coldHash = Hex(LegacyHash(legacy));
-            if (db.Scalar("SELECT row_hash_hex FROM record_integrity WHERE family='legacy' AND record_key=?", legacy.Id) != coldHash)
-                throw new InvalidDataException("Rebuild car cold owner payload failed its legacy row hash.");
-            var coldFields = db.Query("SELECT json_extract(?, '$.instanceId'),json_extract(?, '$.garageJobId')", legacy.json, legacy.json);
-            if (coldFields.Count != 1 || coldFields[0][0] != command.CarId || !string.IsNullOrEmpty(coldFields[0][1]))
-                throw new InvalidDataException("Rebuild car cold owner payload is missing or has an active business job.");
-            string engineId = command.EngineId;
-            if (string.IsNullOrEmpty(engineId) || db.Scalar("SELECT kind FROM owners WHERE id=?", command.CarId) != "car" ||
-                db.Scalar("SELECT kind FROM owners WHERE id=?", engineId) != "engine")
-                throw new InvalidDataException("Rebuild car or engine owner is missing.");
-            var link = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.CarLinkTable, command.CarId);
-            var placement = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.EnginePlacementTable, engineId);
-            VerifyCheckoutRow(db, link, link, true);
-            VerifyCheckoutRow(db, placement, placement, true);
-            if (link == null || link.ReadText("engine_assembly_id") != engineId || placement == null || placement.ReadText("parent_vehicle_id") != command.CarId)
-                throw new InvalidDataException("Rebuild engine mount is not reciprocal with the selected car.");
+            if (schema == SelectedSchema8Version)
+                VerifyEngineRebuildCarCore(db, command, after: false);
+            else
+                VerifyEngineRebuildPredecessorCar(db, command);
 
+            string engineId = command.EngineId;
             var targetJob = command.IsStart ? command.AfterJob : command.ExpectedJob;
             if (targetJob == null || targetJob.ReadText("engine_id") != engineId) throw new InvalidDataException("Rebuild job engine differs from the mounted engine.");
             var bindings = Schema4CheckoutTables.ReadScopedGroup(db, TypedOwnerPlacementRecords.BindingTable, ("owner_id", command.CarId))
@@ -465,6 +462,58 @@ namespace DragLab.Infrastructure
                 if (!plannedTargets.TryGetValue(command.FilterPartId, out var filter) || filter.ReadText("definition_id") != command.FilterDefinitionId)
                     throw new InvalidDataException("The installed oil filter changed after rebuild review.");
             }
+        }
+
+        static void VerifyEngineRebuildCarCore(SqliteNative db, TypedEngineRebuildWrite command, bool after)
+        {
+            var expected = after ? command.CarAfterFacts : command.CarBeforeFacts;
+            var fuel = after ? command.AfterFuel : command.BeforeFuel;
+            string model = expected.ReadText("vehicle_id");
+            var core = ReadScopedGarageCore(db, TypedGarageRecords.CarTable, command.CarId, "car");
+            if (core.ReadText("definition_id") != model || expected.ReadText("car_id") != command.CarId ||
+                expected.ReadText("engine_id") != command.EngineId ||
+                (core.Fields().Single(field => field.Name == "garage_job_id").TextValue ?? "") != expected.ReadText("garage_job_id"))
+                throw new InvalidDataException("Rebuild car identity or business availability changed.");
+            if (fuel == null || fuel.Fields().Any(field => core.ReadInt64(field.Name) != field.Int64Value))
+                throw new InvalidDataException("Rebuild car fuel changed after review.");
+
+            VerifyScopedMountedEngineModel(db, command.EngineId, model);
+            var placement = VerifyEngineRebuildMount(db, command);
+            if (command.EngineFacts.ReadText("vehicle_definition_id") != model ||
+                (placement.Fields().Single(field => field.Name == "storage_id").TextValue ?? "") != command.EngineFacts.ReadText("storage_id"))
+                throw new InvalidDataException("Rebuild engine model or storage placement changed.");
+        }
+
+        static void VerifyEngineRebuildPredecessorCar(SqliteNative db, TypedEngineRebuildWrite command)
+        {
+            string coldKey = "id:" + command.CarId;
+            var coldCar = db.Query("SELECT record_key,ordinal,payload FROM state_records WHERE collection='$/cars' AND record_key=? LIMIT 2", coldKey);
+            if (coldCar.Count != 1 || coldCar[0][0] != coldKey || string.IsNullOrEmpty(coldCar[0][1]) || string.IsNullOrEmpty(coldCar[0][2]))
+                throw new InvalidDataException("Rebuild car cold owner payload is missing or ambiguous.");
+            var legacy = new StateRows.Row { path = "$/cars", key = coldCar[0][0],
+                order = int.Parse(coldCar[0][1], CultureInfo.InvariantCulture), json = coldCar[0][2] };
+            string coldHash = Hex(LegacyHash(legacy));
+            if (db.Scalar("SELECT row_hash_hex FROM record_integrity WHERE family='legacy' AND record_key=?", legacy.Id) != coldHash)
+                throw new InvalidDataException("Rebuild car cold owner payload failed its legacy row hash.");
+            var coldFields = db.Query("SELECT json_extract(?, '$.instanceId'),json_extract(?, '$.garageJobId')", legacy.json, legacy.json);
+            if (coldFields.Count != 1 || coldFields[0][0] != command.CarId || !string.IsNullOrEmpty(coldFields[0][1]))
+                throw new InvalidDataException("Rebuild car cold owner payload is missing or has an active business job.");
+            if (string.IsNullOrEmpty(command.EngineId) || db.Scalar("SELECT kind FROM owners WHERE id=?", command.CarId) != "car" ||
+                db.Scalar("SELECT kind FROM owners WHERE id=?", command.EngineId) != "engine")
+                throw new InvalidDataException("Rebuild car or engine owner is missing.");
+            VerifyEngineRebuildMount(db, command);
+        }
+
+        static TypedStateRecord VerifyEngineRebuildMount(SqliteNative db, TypedEngineRebuildWrite command)
+        {
+            var link = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.CarLinkTable, command.CarId);
+            var placement = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.EnginePlacementTable, command.EngineId);
+            if (link == null || link.ReadText("engine_assembly_id") != command.EngineId ||
+                placement == null || placement.ReadText("parent_vehicle_id") != command.CarId)
+                throw new InvalidDataException("Rebuild engine mount is not reciprocal with the inspected car.");
+            VerifyCheckoutRow(db, link, link, true);
+            VerifyCheckoutRow(db, placement, placement, true);
+            return placement;
         }
 
         static void VerifyEngineRebuildSupply(SqliteNative db, TypedEngineRebuildWrite command, IReadOnlyList<CheckoutRowDelta> rows)
@@ -618,25 +667,27 @@ namespace DragLab.Infrastructure
         }
 
         static bool IsEngineRebuildBeforeState(SqliteNative db, TypedEngineRebuildWrite command, SqliteStateOwnerReceipt current,
-            string digest, string expectedDigest)
+            string digest, string expectedDigest, int schema)
         {
             if (!SameEngineRebuildOwner(current, command.ExpectedOwner)) return false;
             try
             {
                 VerifyCheckoutBaselineFence(db, command.ExpectedBinding, command.ExpectedOwner, command.CarId);
                 var rows = WithDurableEngineRebuildOrders(db, command);
-                VerifyEngineRebuildInputs(db, command, rows);
+                VerifyEngineRebuildInputs(db, command, rows, schema);
                 var economy = ReadCheckoutEconomy(db);
                 VerifyCheckoutRow(db, command.ExpectedEconomy, economy, true);
                 VerifyEngineRebuildReceiptWindow(db, command, after: false);
-                return digest == Hex(ReadCheckoutAggregate(db)) && (expectedDigest == null || expectedDigest == digest);
+                if (digest != Hex(ReadCheckoutAggregate(db))) return false;
+                return expectedDigest == null || expectedDigest == digest ||
+                    schema == SelectedSchema8Version && VerifyEngineRebuildHandoffDigest(command, current, expectedDigest, hasReceipt: false);
             }
             catch (InvalidDataException) { return false; }
         }
 
-        static bool HasExactEngineRebuildReceipt(SqliteNative db, TypedEngineRebuildWrite command)
+        static bool HasExactEngineRebuildReceipt(SqliteNative db, TypedEngineRebuildWrite command, int schema, out bool predecessor)
         {
-            if (command.OperationReceipt == null) return false;
+            predecessor = false;
             var identity = new StateCommandIdentity(command.ExpectedBinding.SaveSlot, command.ExpectedBinding.ResetGeneration, command.OperationId);
             var rows = db.QueryValues("SELECT " + TypedCheckoutReceiptRecords.Columns(TypedCheckoutReceiptRecords.OperationTable) +
                 " FROM operation_receipts WHERE save_slot=? AND reset_generation=? AND operation_id=? LIMIT 2", 0,
@@ -644,14 +695,18 @@ namespace DragLab.Infrastructure
             if (rows.Count == 0) { VerifyCheckoutRow(db, command.OperationReceipt, null, true, null); return false; }
             if (rows.Count != 1) throw new InvalidDataException("Engine rebuild operation identity is ambiguous.");
             var actual = TypedCheckoutReceiptRecords.Materialize(TypedCheckoutReceiptRecords.OperationTable, identity, rows[0]);
-            VerifyCheckoutRow(db, command.OperationReceipt, actual, true);
+            // Migration retains paid receipts verbatim. New schema-8 receipts
+            // must match version 2, including the accepted fuel witness.
+            predecessor = schema == SelectedSchema8Version && actual.ReadInt64("intent_version") == 1;
+            var expected = schema == SelectedSchema8Version && !predecessor
+                ? command.Schema8OperationReceipt : command.OperationReceipt;
+            VerifyCheckoutRow(db, expected, actual, true);
             return true;
         }
 
         static TypedInventoryMoveOutcome ConfirmEngineRebuildReceipt(SqliteNative db, TypedEngineRebuildWrite command,
-            SqliteStateOwnerReceipt current, TypedInventoryMoveOutcome prior)
+            SqliteStateOwnerReceipt current, TypedInventoryMoveOutcome prior, int schema, bool predecessor)
         {
-            if (command.OperationReceipt == null) throw new InvalidDataException("Engine rebuild receipt was not retained after an uncertain commit.");
             var next = command.NextOwner;
             if (current.Generation != next.Generation || current.CommitId < next.CommitId || current.LedgerRevision < next.LedgerRevision ||
                 current.ContentRevision != next.ContentRevision || current.PhysicsIdentity != next.PhysicsIdentity)
@@ -660,18 +715,43 @@ namespace DragLab.Infrastructure
             string digest = Hex(ReadCheckoutAggregate(db));
             if (!advanced)
             {
+                if (schema == SelectedSchema8Version)
+                    VerifyEngineRebuildCarCore(db, command, after: true);
                 var economy = ReadCheckoutEconomy(db);
                 VerifyCheckoutRow(db, command.NextEconomy, economy, true);
                 if (!CheckoutRowsEqual(command.NextEconomy, economy)) throw new InvalidDataException("Rebuild result economy differs from its saved receipt.");
                 VerifyEngineRebuildCommittedScope(db, command);
                 if (command.IsStart) VerifyEngineRebuildPaidReceipt(db, command, requireLatest: true);
                 VerifyEngineRebuildReceiptWindow(db, command, after: true);
-                if (prior?.AfterDigest != null && prior.AfterDigest != digest) throw new InvalidDataException("Engine rebuild receipt digest changed.");
+                if (prior?.AfterDigest != null && prior.AfterDigest != digest &&
+                    (!predecessor || !VerifyEngineRebuildHandoffDigest(command, current, prior.AfterDigest, hasReceipt: true)))
+                    throw new InvalidDataException("Engine rebuild receipt digest changed.");
             }
             else if (prior?.AfterDigest == null || prior.AfterDigest == prior.BeforeDigest)
                 throw new InvalidDataException("Advanced rebuild recovery lacks a retained committed digest.");
             return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Committed, command.ExpectedOwner, next, null,
                 prior?.BeforeDigest, advanced ? prior?.AfterDigest : digest, requiresRecovery: advanced);
+        }
+
+        static bool VerifyEngineRebuildHandoffDigest(TypedEngineRebuildWrite command, SqliteStateOwnerReceipt current,
+            string expectedDigest, bool hasReceipt)
+        {
+            string primary = command.ExpectedBinding.CanonicalPath;
+            string archive = primary + SelectedSchema7RollbackSuffix;
+            var expectedOwner = hasReceipt ? command.NextOwner : command.ExpectedOwner;
+            if (!SameEngineRebuildOwner(current, expectedOwner) || current.Generation < ResetFloor(primary) ||
+                !IsDatabase(archive) || !IsSelfContainedBackup(archive))
+                return false;
+            // A handoff changes the integrity digest without advancing the
+            // owner. Only the exact authenticated predecessor can account for it.
+            using var db = new SqliteNative(archive, true, create: false);
+            db.Exec("BEGIN DEFERRED");
+            if (!SameEngineRebuildOwner(ReadEngineOwner(db), current) || Hex(ReadCheckoutAggregate(db)) != expectedDigest)
+                return false;
+            ValidateSelectedLogicalContract(db);
+            VerifySelectedPrimaryRows(db, SelectedSchema7Version);
+            return HasExactEngineRebuildReceipt(db, command, SelectedSchema7Version, out _) == hasReceipt &&
+                current.Generation >= ResetFloor(primary);
         }
 
         static void VerifyEngineRebuildCommittedScope(SqliteNative db, TypedEngineRebuildWrite command)

@@ -566,6 +566,449 @@ namespace DragLab.Runtime
             CheckIntegrity(path, "unreserved scoped command primary");
         }
 
+        // Separate disposable schema-8 authority gate. The historical migration
+        // runner below continues to exercise its original selected schema.
+        public static void RunSchema8Standalone()
+        {
+            if (!Application.isBatchMode || UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode)
+                throw new InvalidOperationException("Schema-8 rebuild checks require a batch Editor.");
+            var args = Environment.GetCommandLineArgs();
+            const string flag = "--draglab-s10c-schema8-rebuild-run";
+            int index = Array.IndexOf(args, flag);
+            string run = index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
+            const string prefix = "schema8-rebuild-";
+            if (string.IsNullOrEmpty(run) || !run.StartsWith(prefix, StringComparison.Ordinal) ||
+                run.Length <= prefix.Length || run != Path.GetFileName(run) || run.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new ArgumentException("Provide " + flag + " " + prefix + "<id>.");
+            string root = Path.GetFullPath(Path.Combine(Application.dataPath, "../../reports/save-refactor/S10C"));
+            string directory = Path.GetFullPath(Path.Combine(root, run));
+            if (!directory.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || Directory.Exists(directory))
+                throw new IOException("Schema-8 rebuild output must be a new S10C run.");
+            Directory.CreateDirectory(directory);
+            report = new StringBuilder("S10C_SCHEMA8_ENGINE_REBUILD_V1\n");
+            report.AppendLine("Unity=" + Application.unityVersion + " SQLite=" + SqliteNative.Version);
+            checks = 0;
+            try
+            {
+                SqliteStateStore.PrepareSelectedSchema8();
+                var catalog = MechanicsTransactions.Catalog();
+                VerifySchema8Rebuild(directory, catalog);
+                VerifySchema8UnselectedRebuild(directory, catalog);
+                VerifySchema8HandoffReconciliation(directory, catalog);
+                report.AppendLine("RESULT PASS checks=" + checks.ToString(CultureInfo.InvariantCulture));
+            }
+            catch (Exception error)
+            {
+                report.AppendLine("RESULT FAIL checks=" + checks.ToString(CultureInfo.InvariantCulture));
+                report.AppendLine(error.ToString());
+                throw;
+            }
+            finally
+            {
+                SqliteStateStore.FailureInjection = null;
+                SqliteStateStore.DrainBackups();
+                SqliteStateStore.Invalidate();
+                File.WriteAllText(Path.Combine(directory, "verification.txt"), report.ToString(), new UTF8Encoding(false));
+            }
+        }
+
+        static void VerifySchema8Rebuild(string directory, MechanicalCatalog catalog)
+        {
+            string path = Path.Combine(directory, "rebuild.sqlite3");
+            var profile = NewProfile(catalog);
+            var car = profile.SelectedCar;
+            var pistons = profile.parts.Single(part => part.instanceId == car.installed.slots.Single(
+                slot => slot.slot == nameof(PartCategory.Pistons)).partInstanceId);
+            var block = profile.parts.Single(part => part.instanceId == car.installed.slots.Single(
+                slot => slot.slot == nameof(PartCategory.CylinderBlock)).partInstanceId);
+            pistons.condition.health = .2f;
+            foreach (var member in pistons.condition.elements) member.health = .2f;
+            pistons.condition.elements[0].fault = ElementFault.Seized;
+            block.condition.health = .6f;
+            block.condition.runningSeconds = 123.5;
+            block.condition.distanceM = 4567;
+            car.fluids.oilLitres *= .55;
+            car.fluids.coolantLitres *= .7;
+            car.fuel.litres *= .8;
+            foreach (var stock in profile.inventory.market.parts)
+            {
+                stock.units = Math.Max(stock.units, 20);
+                stock.initialUnits = Math.Max(stock.initialUnits, stock.units);
+            }
+            SqliteStateStore.WriteSelectedSchema4(path, SqliteStateStore.CaptureSchema4Legacy(profile,
+                Application.version, null, SqliteStateStore.SelectedSchema7Version));
+            SqliteStateStore.DrainBackups();
+            SqliteStateStore.InstallSelectedSchema8(path, catalog);
+            var before = SqliteStateStore.ReadSelectedSchema8Primary(path, catalog);
+            profile = before.LoadedProfile;
+            profile.catalog = catalog;
+            car = profile.SelectedCar;
+            string carId = car.instanceId, engineId = car.engineAssemblyId;
+            string pistonId = pistons.instanceId, blockId = block.instanceId;
+            double fuel = car.fuel.litres, coolant = car.fluids.coolantLitres;
+            Check(UserVersion(path) == 8 && car.engineRebuild == null && !CartReservations.Active(profile),
+                "Disposable established schema-8 owner has no active job or cart hold");
+            var now = new DateTime(Math.Max(DateTime.UtcNow.Ticks, profile.lastEconomyUtcTicks), DateTimeKind.Utc);
+            var policy = new OperatingPolicy();
+            var quote = EngineRebuildCommand.PreviewStart(profile, car, now, policy);
+            Check(quote.Targets.Any(t => t.PartId == pistonId && t.Replace) &&
+                quote.Targets.Any(t => t.PartId == blockId && !t.Replace),
+                "Start reviews replacement and reconditioning of real fitted components");
+            var binding = new TypedSaveSlotBinding(path, Slot, before.Generation);
+            var startPlan = EngineRebuildCommand.PrepareStart(profile, quote, now, policy);
+            var start = new TypedEngineRebuildWrite(binding, before.OwnerReceipt, startPlan);
+            Check(start.SupplyDeltas.Any(delta => !delta.IsHold && delta.After < delta.Before),
+                "Start includes a real local stock debit");
+            string originalDigest = RebuildTableDigest(path);
+            // A one-bit change far below display precision must still invalidate
+            // a fresh request against the authenticated persisted fuel row.
+            double originalFuel = car.fuel.litres;
+            car.fuel.litres = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(originalFuel) ^ 1L);
+            TypedEngineRebuildWrite staleFuel;
+            try
+            {
+                var alteredQuote = EngineRebuildCommand.PreviewStart(profile, car, now, policy);
+                staleFuel = new TypedEngineRebuildWrite(binding, before.OwnerReceipt,
+                    EngineRebuildCommand.PrepareStart(profile, alteredQuote, now, policy));
+            }
+            finally { car.fuel.litres = originalFuel; }
+            var staleResult = SqliteStateStore.CommitEngineRebuild(staleFuel);
+            Check(staleResult.Status == TypedInventoryMoveStatus.Stale && RebuildTableDigest(path) == originalDigest,
+                "Fresh Start with one-bit stale fuel is refused without changing any durable rows");
+            SqliteStateStore.FailureInjection = stage =>
+            {
+                if (stage == "engine-rebuild:start:after-state-rows") throw new IOException("Injected Start rollback.");
+            };
+            TypedInventoryMoveOutcome failed;
+            try { failed = SqliteStateStore.CommitEngineRebuild(start); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            Check(failed.Status == TypedInventoryMoveStatus.RolledBack && RebuildTableDigest(path) == originalDigest,
+                "Start rollback restores every durable row, including stock and economy");
+
+            SqliteStateStore.FailureInjection = stage =>
+            {
+                if (stage == "engine-rebuild:start:after-commit") throw new IOException("Lost Start acknowledgement.");
+            };
+            TypedInventoryMoveOutcome uncertain;
+            try { uncertain = SqliteStateStore.CommitEngineRebuild(start); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            Check(uncertain.Status == TypedInventoryMoveStatus.Unknown, "Lost Start acknowledgement is uncertain");
+            var started = SqliteStateStore.ReconcileEngineRebuild(start, uncertain);
+            Check(started.Status == TypedInventoryMoveStatus.Committed &&
+                SqliteStateStore.VerifyRecoveredEngineRebuild(start, started, started.NextOwner),
+                "Start receipt authenticates the recovered job and its affected rows");
+            var afterStart = SqliteStateStore.ReadSelectedSchema8Primary(path, catalog);
+            afterStart.LoadedProfile.catalog = catalog;
+            var job = afterStart.LoadedProfile.SelectedCar.engineRebuild;
+            Check(afterStart.Commit == before.Commit + 1 && job != null && job.active && job.engineId == engineId &&
+                job.paidPrice == quote.Price && job.startedUtcTicks == now.Ticks &&
+                afterStart.LoadedProfile.cash == profile.cash - quote.Price &&
+                afterStart.LoadedProfile.economyReceipts.Count == profile.economyReceipts.Count + 1,
+                "Start atomically records the exact job and one payment");
+            using (var db = new SqliteNative(path, true))
+                foreach (var delta in start.SupplyDeltas.Where(d => !d.IsHold).GroupBy(d => d.Positions.Single()).Select(g => g.Last()))
+                    Check(db.Scalar("SELECT units FROM new_part_stock WHERE market_generation=? AND stock_order=?",
+                        profile.inventory.market.generation, delta.Positions.Single()) == delta.After.ToString(CultureInfo.InvariantCulture),
+                        "Start persists the reviewed stock debit");
+            string startDigest = RebuildTableDigest(path);
+            Check(SqliteStateStore.CommitEngineRebuild(start).Status == TypedInventoryMoveStatus.Committed &&
+                RebuildTableDigest(path) == startDigest, "Start replay does not charge or consume stock again");
+            // Reuse the exact operation identity and owner with a different
+            // authenticated fuel intent. The retained receipt must reject it.
+            EngineRebuildCarState alteredBefore, alteredAfter;
+            var originalJob = car.engineRebuild;
+            car.fuel.litres = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(originalFuel) ^ 1L);
+            try
+            {
+                alteredBefore = new EngineRebuildCarState(car);
+                car.engineRebuild = startPlan.AfterJob;
+                alteredAfter = new EngineRebuildCarState(car);
+            }
+            finally { car.fuel.litres = originalFuel; car.engineRebuild = originalJob; }
+            var alteredPlan = new EngineRebuildPlan(startPlan.Kind, startPlan.CarId, startPlan.OperationId,
+                startPlan.JobId, startPlan.AcceptedUtcTicks, startPlan.ExpectedOwnerRevision, startPlan.ExpectedStorageCommit,
+                startPlan.Price, startPlan.CashBefore, startPlan.CashAfter, startPlan.LastEconomyUtcTicksBefore,
+                startPlan.LastEconomyUtcTicksAfter, startPlan.ExpectedJob, startPlan.AfterJob, startPlan.FluidsBefore,
+                startPlan.FluidsAfter, startPlan.TuneBefore, startPlan.TuneAfter, alteredBefore, alteredAfter,
+                startPlan.EngineFacts, startPlan.CartFacts, startPlan.Parts, startPlan.SupplyDeltas,
+                startPlan.SupplyRequirements, startPlan.FilterDefinitionId, startPlan.FilterPartId, startPlan.Policy,
+                startPlan.ReceiptCountBefore, startPlan.OldestReceiptIdBefore, startPlan.NextOldestReceiptIdBefore,
+                startPlan.LatestReceiptRevisionBefore, startPlan.Receipt);
+            var alteredReplay = new TypedEngineRebuildWrite(binding, before.OwnerReceipt, alteredPlan);
+            Check(SqliteStateStore.CommitEngineRebuild(alteredReplay).Status != TypedInventoryMoveStatus.Committed &&
+                RebuildTableDigest(path) == startDigest, "Exact-commit replay rejects changed fuel intent without changing durable rows");
+            VerifySchema8ChangedCommittedFuel(directory, catalog, path, afterStart, binding, before.OwnerReceipt, startPlan);
+            var ready = new DateTime(job.readyUtcTicks, DateTimeKind.Utc);
+            var review = EngineRebuildCommand.PreviewCollect(afterStart.LoadedProfile, carId, ready);
+            bool earlyRejected = false;
+            try { EngineRebuildCommand.PrepareCollect(afterStart.LoadedProfile, review, ready.AddTicks(-1)); }
+            catch (InvalidOperationException) { earlyRejected = true; }
+            Check(earlyRejected, "Collect before the persisted deadline is rejected");
+            var collect = new TypedEngineRebuildWrite(binding, afterStart.OwnerReceipt,
+                EngineRebuildCommand.PrepareCollect(afterStart.LoadedProfile, review, ready));
+            SqliteStateStore.FailureInjection = stage =>
+            {
+                if (stage == "engine-rebuild:collect:before-commit") throw new IOException("Injected Collect rollback.");
+            };
+            try { failed = SqliteStateStore.CommitEngineRebuild(collect); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            Check(failed.Status == TypedInventoryMoveStatus.RolledBack && RebuildTableDigest(path) == startDigest,
+                "Collect rollback preserves the paid job and all component rows");
+            SqliteStateStore.FailureInjection = stage =>
+            {
+                if (stage == "engine-rebuild:collect:after-commit") throw new IOException("Lost Collect acknowledgement.");
+            };
+            try { uncertain = SqliteStateStore.CommitEngineRebuild(collect); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            Check(uncertain.Status == TypedInventoryMoveStatus.Unknown, "Lost Collect acknowledgement is uncertain");
+            var collected = SqliteStateStore.ReconcileEngineRebuild(collect, uncertain);
+            Check(collected.Status == TypedInventoryMoveStatus.Committed &&
+                SqliteStateStore.VerifyRecoveredEngineRebuild(collect, collected, collected.NextOwner),
+                "Collect receipt authenticates the retired job and component results");
+            var final = SqliteStateStore.ReadSelectedSchema8Primary(path, catalog);
+            var finalCar = final.LoadedProfile.SelectedCar;
+            Check(final.Commit == before.Commit + 2 && finalCar.engineRebuild == null &&
+                finalCar.instanceId == carId && finalCar.engineAssemblyId == engineId &&
+                final.LoadedProfile.engines.Single(e => e.instanceId == engineId).parentVehicleId == carId &&
+                final.LoadedProfile.cash == afterStart.LoadedProfile.cash &&
+                final.LoadedProfile.economyReceipts.Count == afterStart.LoadedProfile.economyReceipts.Count,
+                "Collect retires the job without changing ownership or charging again");
+            Check(Math.Abs(finalCar.fuel.litres - fuel) < 1e-9 && Math.Abs(finalCar.fluids.coolantLitres - coolant) < 1e-9 &&
+                finalCar.fluids.oilCondition == 1 && !finalCar.installed.slots.Any(s => s.partInstanceId == pistonId) &&
+                finalCar.installed.slots.Any(s => s.partInstanceId == blockId) &&
+                final.LoadedProfile.parts.Single(p => p.instanceId == blockId).condition.health >= .95f &&
+                final.LoadedProfile.parts.Single(p => p.instanceId == blockId).condition.runningSeconds == 123.5 &&
+                final.LoadedProfile.parts.Single(p => p.instanceId == blockId).condition.distanceM == 4567,
+                "Collect replaces the failed piston, reconditions the same block and retains fuel and coolant");
+            string finalDigest = RebuildTableDigest(path);
+            Check(SqliteStateStore.CommitEngineRebuild(collect).Status == TypedInventoryMoveStatus.Committed &&
+                RebuildTableDigest(path) == finalDigest, "Collect replay does not repeat repairs or retire another job");
+            using (var db = new SqliteNative(path, true))
+                Check(db.Scalar("SELECT COUNT(*) FROM engine_rebuild_jobs WHERE car_id=?", carId) == "0" &&
+                    db.Scalar("SELECT COUNT(*) FROM engine_rebuild_targets WHERE car_id=?", carId) == "0",
+                    "Collected job and ordered target rows are retired");
+            CheckIntegrity(path, "schema-8 rebuild primary");
+        }
+
+        static string RebuildTableDigest(string path)
+        {
+            using var db = new SqliteNative(path, true);
+            var result = new StringBuilder();
+            foreach (var table in db.Query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"))
+            {
+                string name = table[0];
+                result.Append('[').Append(name).Append(']');
+                foreach (var row in db.QueryValues("SELECT * FROM \"" + name + "\"", 16 * 1024 * 1024))
+                {
+                    foreach (object field in row)
+                    {
+                        string value = field is byte[] bytes ? Convert.ToBase64String(bytes) : Convert.ToString(field, CultureInfo.InvariantCulture);
+                        result.Append(field == null ? 'N' : field is byte[] ? 'B' : field is long ? 'I' : 'T')
+                            .Append(value?.Length ?? 0).Append(':').Append(value);
+                    }
+                    result.Append('\n');
+                }
+            }
+            return result.ToString();
+        }
+
+        static void VerifySchema8ChangedCommittedFuel(string directory, MechanicalCatalog catalog, string source,
+            SqliteStateLoadResult committed, TypedSaveSlotBinding binding, SqliteStateOwnerReceipt expected,
+            EngineRebuildPlan plan)
+        {
+            // Create a separate, internally authenticated same-commit fixture.
+            // The original receipt is deliberately retained while its car fuel
+            // is changed by one bit, including the row hash and aggregate.
+            string path = Path.Combine(directory, "changed-committed-fuel.sqlite3");
+            using (var db = new SqliteNative(source, true)) db.Backup(path);
+            using (var db = new SqliteNative(path))
+            {
+                if (db.Scalar("PRAGMA journal_mode=DELETE") != "delete")
+                    throw new IOException("Cannot seal changed-fuel fixture.");
+                var car = committed.LoadedProfile.SelectedCar;
+                long order = long.Parse(db.Scalar("SELECT car_order FROM owned_car_core WHERE car_id=?", car.instanceId),
+                    CultureInfo.InvariantCulture);
+                var oldRow = TypedGarageRecords.CaptureCar(car, order);
+                double original = car.fuel.litres;
+                try
+                {
+                    car.fuel.litres = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(original) ^ 1L);
+                    var newRow = TypedGarageRecords.CaptureCar(car, order);
+                    Check(db.Scalar("SELECT row_hash_hex FROM record_integrity WHERE family=? AND record_key=?",
+                        oldRow.TableName, oldRow.RecordKey) == oldRow.HashHex(), "Changed-fuel fixture starts with an authenticated car");
+                    string digest = db.Scalar("SELECT value FROM state_meta WHERE name='records_digest'");
+                    var oldHash = oldRow.HashBytes();
+                    var newHash = newRow.HashBytes();
+                    var bytes = new byte[oldHash.Length];
+                    for (int i = 0; i < bytes.Length; i++)
+                        bytes[i] = (byte)(Convert.ToByte(digest.Substring(i * 2, 2), 16) ^ oldHash[i] ^ newHash[i]);
+                    string nextDigest = BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+                    db.Exec("BEGIN IMMEDIATE");
+                    try
+                    {
+                        using (var update = db.Prepare("UPDATE owned_car_core SET fuel_litres_bits=? WHERE car_id=?"))
+                            update.Execute(BitConverter.DoubleToInt64Bits(car.fuel.litres), car.instanceId);
+                        using (var update = db.Prepare("UPDATE record_integrity SET row_hash_hex=? WHERE family=? AND record_key=?"))
+                            update.Execute(newRow.HashHex(), newRow.TableName, newRow.RecordKey);
+                        using (var update = db.Prepare("UPDATE state_meta SET value=? WHERE name='records_digest'"))
+                            update.Execute(nextDigest);
+                        db.Exec("COMMIT");
+                    }
+                    finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+                }
+                finally { car.fuel.litres = original; }
+            }
+            File.WriteAllText(path + SqliteStateStore.SelectedSchema8AuthoritySuffix, "8", new UTF8Encoding(false));
+            var changed = SqliteStateStore.ReadSelectedSchema8Primary(path, catalog);
+            Check(changed.Commit == committed.Commit &&
+                BitConverter.DoubleToInt64Bits(changed.LoadedProfile.SelectedCar.fuel.litres) ==
+                    (BitConverter.DoubleToInt64Bits(committed.LoadedProfile.SelectedCar.fuel.litres) ^ 1L),
+                "Changed-fuel fixture authenticates at the same commit with a one-bit fuel difference");
+            string digestBefore = RebuildTableDigest(path);
+            var replay = new TypedEngineRebuildWrite(new TypedSaveSlotBinding(path, binding.SaveSlot, binding.ResetGeneration), expected, plan);
+            Check(SqliteStateStore.CommitEngineRebuild(replay).Status != TypedInventoryMoveStatus.Committed &&
+                RebuildTableDigest(path) == digestBefore, "Exact receipt cannot confirm a changed authenticated fuel row");
+        }
+
+        static void VerifySchema8HandoffReconciliation(string directory, MechanicalCatalog catalog)
+        {
+            string path = Path.Combine(directory, "handoff-rebuild.sqlite3");
+            var profile = NewProfile(catalog);
+            var car = profile.SelectedCar;
+            string carId = car.instanceId;
+            var piston = profile.parts.Single(part => part.instanceId == car.installed.slots.Single(
+                slot => slot.slot == nameof(PartCategory.Pistons)).partInstanceId);
+            piston.condition.health = .2f;
+            piston.condition.elements[0].fault = ElementFault.Seized;
+            SqliteStateStore.WriteSelectedSchema4(path, SqliteStateStore.CaptureSchema4Legacy(profile,
+                Application.version, null, SqliteStateStore.SelectedSchema7Version));
+            SqliteStateStore.DrainBackups();
+            var before = SqliteStateStore.ReadSelectedSchema7(path, catalog);
+            profile = before.LoadedProfile;
+            profile.catalog = catalog;
+            car = profile.SelectedCar;
+            var now = new DateTime(Math.Max(DateTime.UtcNow.Ticks, profile.lastEconomyUtcTicks), DateTimeKind.Utc);
+            var policy = new OperatingPolicy();
+            var quote = EngineRebuildCommand.PreviewStart(profile, car, now, policy);
+            var binding = new TypedSaveSlotBinding(path, Slot, before.Generation);
+            var start = new TypedEngineRebuildWrite(binding, before.OwnerReceipt,
+                EngineRebuildCommand.PrepareStart(profile, quote, now, policy));
+            SqliteStateStore.FailureInjection = stage =>
+            {
+                if (stage == "engine-rebuild:start:after-commit") throw new IOException("Lost schema-7 Start acknowledgement.");
+            };
+            TypedInventoryMoveOutcome uncertainStart;
+            try { uncertainStart = SqliteStateStore.CommitEngineRebuild(start); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            Check(uncertainStart.Status == TypedInventoryMoveStatus.Unknown &&
+                uncertainStart.BeforeDigest != null && uncertainStart.AfterDigest != null,
+                "Schema-7 Start retains both digests after losing its acknowledgement");
+            var started = SqliteStateStore.ReadSelectedSchema7(path, catalog);
+            started.LoadedProfile.catalog = catalog;
+            var job = started.LoadedProfile.SelectedCar.engineRebuild;
+            Check(job != null && job.active, "Schema-7 Start persisted the paid job");
+            var ready = new DateTime(job.readyUtcTicks, DateTimeKind.Utc);
+            var review = EngineRebuildCommand.PreviewCollect(started.LoadedProfile, carId, ready);
+            var collect = new TypedEngineRebuildWrite(binding, started.OwnerReceipt,
+                EngineRebuildCommand.PrepareCollect(started.LoadedProfile, review, ready));
+            string beforeCollect = RebuildTableDigest(path);
+            SqliteStateStore.FailureInjection = stage =>
+            {
+                if (stage == "engine-rebuild:collect:before-commit") throw new IOException("Schema-7 Collect rollback.");
+            };
+            TypedInventoryMoveOutcome rolled;
+            try { rolled = SqliteStateStore.CommitEngineRebuild(collect); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            Check(rolled.Status == TypedInventoryMoveStatus.RolledBack && rolled.BeforeDigest != null &&
+                RebuildTableDigest(path) == beforeCollect, "Schema-7 Collect rolls back to the exact paid-job state");
+            var uncertainCollect = new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown,
+                collect.ExpectedOwner, collect.NextOwner, "Fixture unresolved rollback.", rolled.BeforeDigest, null);
+            SqliteStateStore.DrainBackups();
+            SqliteStateStore.InstallSelectedSchema8(path, catalog);
+            var migrated = SqliteStateStore.ReadSelectedSchema8Primary(path, catalog);
+            Check(migrated.Commit == started.Commit && migrated.LoadedProfile.SelectedCar.engineRebuild.id == job.id,
+                "Schema-8 handoff preserves the committed schema-7 Start at the same commit");
+            Check(Meta(path, "records_digest") != uncertainStart.AfterDigest,
+                "The schema-8 handoff changed the digest used for the lost acknowledgement");
+            string migratedDigest = RebuildTableDigest(path);
+            var recovered = SqliteStateStore.ReconcileEngineRebuild(start, uncertainStart);
+            Check(recovered.Status == TypedInventoryMoveStatus.Committed &&
+                SqliteStateStore.VerifyRecoveredEngineRebuild(start, recovered, migrated.OwnerReceipt),
+                "Original schema-7 Start acknowledgement reconciles and verifies after schema-8 handoff: " + recovered.Error);
+            var rejectedCollect = SqliteStateStore.ReconcileEngineRebuild(collect, uncertainCollect);
+            Check(rejectedCollect.Status == TypedInventoryMoveStatus.RolledBack,
+                "Original schema-7 Collect is proven rolled back after schema-8 handoff: " + rejectedCollect.Error);
+            string badDigest = (uncertainStart.AfterDigest[0] == '0' ? "1" : "0") + uncertainStart.AfterDigest.Substring(1);
+            var altered = new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, uncertainStart.ExpectedOwner,
+                uncertainStart.NextOwner, "Altered committed digest.", uncertainStart.BeforeDigest, badDigest);
+            Check(SqliteStateStore.ReconcileEngineRebuild(start, altered).Status != TypedInventoryMoveStatus.Committed,
+                "Handoff refuses an altered original committed digest");
+            var alteredCommitted = new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Committed, recovered.ExpectedOwner,
+                recovered.NextOwner, "Altered committed digest.", recovered.BeforeDigest, badDigest);
+            Check(!SqliteStateStore.VerifyRecoveredEngineRebuild(start, alteredCommitted, migrated.OwnerReceipt),
+                "Handoff verification refuses an altered committed digest");
+            Check(RebuildTableDigest(path) == migratedDigest, "Handoff reconciliation leaves all schema-8 rows unchanged");
+        }
+
+        static void VerifySchema8UnselectedRebuild(string directory, MechanicalCatalog catalog)
+        {
+            string path = Path.Combine(directory, "unselected-rebuild.sqlite3");
+            var profile = NewProfile(catalog);
+            string selectedId = profile.SelectedCar.instanceId;
+            var vehicle = Resources.LoadAll<VehicleDefinition>("Data/Vehicles")
+                .Single(row => row.spec.id == profile.SelectedCar.vehicleId);
+            string inspectedId = VehicleCollection.Buy(profile, catalog, new VehicleOffer
+            {
+                model = vehicle.spec.id, price = 1, stock = vehicle.CreateStockTune(), paint = "#FFFFFF"
+            });
+            VehicleCollection.Select(profile, selectedId);
+            var inspected = profile.cars.Single(car => car.instanceId == inspectedId);
+            string pistonId = inspected.installed.slots.Single(slot => slot.slot == nameof(PartCategory.Pistons)).partInstanceId;
+            var piston = profile.parts.Single(part => part.instanceId == pistonId);
+            piston.condition.health = .2f;
+            piston.condition.elements[0].fault = ElementFault.Seized;
+            SqliteStateStore.WriteSelectedSchema4(path, SqliteStateStore.CaptureSchema4Legacy(profile,
+                Application.version, null, SqliteStateStore.SelectedSchema7Version));
+            SqliteStateStore.DrainBackups();
+            SqliteStateStore.InstallSelectedSchema8(path, catalog);
+            var before = SqliteStateStore.ReadSelectedSchema8Primary(path, catalog);
+            profile = before.LoadedProfile;
+            profile.catalog = catalog;
+            inspected = profile.cars.Single(car => car.instanceId == inspectedId);
+            Check(profile.SelectedCar.instanceId == selectedId && selectedId != inspectedId,
+                "Independent fixture inspects a different owned car than the selected garage car");
+            var now = new DateTime(Math.Max(DateTime.UtcNow.Ticks, profile.lastEconomyUtcTicks), DateTimeKind.Utc);
+            var policy = new OperatingPolicy();
+            var quote = EngineRebuildCommand.PreviewStart(profile, inspected, now, policy);
+            var binding = new TypedSaveSlotBinding(path, Slot, before.Generation);
+            var start = new TypedEngineRebuildWrite(binding, before.OwnerReceipt,
+                EngineRebuildCommand.PrepareStart(profile, quote, now, policy));
+            var started = SqliteStateStore.CommitEngineRebuild(start);
+            Check(started.Status == TypedInventoryMoveStatus.Committed,
+                "Start commits for the inspected nonselected car: " + started.Error);
+            var afterStart = SqliteStateStore.ReadSelectedSchema8Primary(path, catalog);
+            afterStart.LoadedProfile.catalog = catalog;
+            inspected = afterStart.LoadedProfile.cars.Single(car => car.instanceId == inspectedId);
+            Check(afterStart.LoadedProfile.SelectedCar.instanceId == selectedId &&
+                afterStart.LoadedProfile.SelectedCar.engineRebuild == null && inspected.engineRebuild != null,
+                "Only the inspected car receives the paid job");
+            var ready = new DateTime(inspected.engineRebuild.readyUtcTicks, DateTimeKind.Utc);
+            var review = EngineRebuildCommand.PreviewCollect(afterStart.LoadedProfile, inspectedId, ready);
+            var collect = new TypedEngineRebuildWrite(binding, afterStart.OwnerReceipt,
+                EngineRebuildCommand.PrepareCollect(afterStart.LoadedProfile, review, ready));
+            var collected = SqliteStateStore.CommitEngineRebuild(collect);
+            Check(collected.Status == TypedInventoryMoveStatus.Committed,
+                "Collect commits for the inspected nonselected car: " + collected.Error);
+            var final = SqliteStateStore.ReadSelectedSchema8Primary(path, catalog);
+            inspected = final.LoadedProfile.cars.Single(car => car.instanceId == inspectedId);
+            Check(final.LoadedProfile.SelectedCar.instanceId == selectedId &&
+                final.LoadedProfile.SelectedCar.engineRebuild == null && inspected.engineRebuild == null &&
+                !inspected.installed.slots.Any(slot => slot.partInstanceId == pistonId) &&
+                final.LoadedProfile.cash == before.LoadedProfile.cash - quote.Price,
+                "Collection repairs only the inspected car and preserves selection and the single charge");
+            CheckIntegrity(path, "nonselected schema-8 rebuild primary");
+        }
+
         public static void Run()
         {
             if (!Application.isBatchMode || UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode)
