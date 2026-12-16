@@ -287,10 +287,6 @@ __pycache__/
 /reports/slice-2-audit/pre-2j/
 # Corrected-stat workbench pages and machine-generated captures, beside receipts.
 /reports/audio-corrected-stats-20261021/reference/inputs/
-/reports/audio-corrected-stats-20261021/**/*.html
-/reports/audio-corrected-stats-20261021/**/*.audio-trace.json
-/reports/audio-corrected-stats-20261021/**/*.browser-controls.json
-/reports/audio-corrected-stats-20261021/**/*.diagnostic-manifest.json
 # Copied Unity projects can sit at any depth inside a validation run. Prune
 # their source as well as their caches. Test manifests come from the live tree.
 /reports/**/Game/
@@ -332,6 +328,14 @@ __pycache__/
 /reports/**/*.apk
 /reports/**/*.aab
 /reports/**/*.race.json
+# Audio tools can write to named run directories outside their default reports.
+/reports/**/*.audio-trace.json
+/reports/**/*.browser-controls.json
+/reports/**/*.diagnostic-manifest.json
+/reports/**/*.current-hardware.json
+# Generated report viewers embed replay inputs and traces. Authored HTML lives
+# in tools or other source directories.
+/reports/**/*.html
 /reports/**/frame-pacing.csv
 /reports/**/*-frame-detail.csv
 /reports/**/parts-frame-work.csv

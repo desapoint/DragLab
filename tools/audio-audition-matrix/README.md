@@ -50,6 +50,8 @@ Checks: finite bounded buffers for every pair; repeat/different-seed checks samp
 The separately requested effects extension adds 124 before/after examples across all 13 authored cars. Capture real 120 Hz `CarSimulation.IndependentStep` behavior and the production `EngineSoundController` first:
 
 ```powershell
+python -B tools/check_repository_discovery.py
+if ($LASTEXITCODE -ne 0) { throw 'Repository discovery failed.' }
 unity run "$PWD/Game" --editor-version 6000.6.4f1 --timeout 600 -- -nographics -executeMethod DragLab.Editor.EngineEffectsAudition.Run -logFile "$PWD/reports/audio-matrix-20261015/effects-capture.log"
 python tools/audio-audition-matrix/prepare-effects.py
 python tools/audio-audition-matrix/package.py

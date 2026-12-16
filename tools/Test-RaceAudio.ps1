@@ -4,6 +4,10 @@ $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $taskProject=Join-Path $taskRoot 'Game'
 $taskCli=Join-Path $env:LOCALAPPDATA 'Unity/bin/unity.exe'
 $taskReport=Join-Path $taskRoot 'reports/race-audio-audition'
+if(-not $SkipPrepare -or -not $SkipBuild){
+    & python -B (Join-Path $PSScriptRoot 'check_repository_discovery.py') --preflight
+    if($LASTEXITCODE -ne 0){throw 'Repository discovery failed. Fix the discovery rules before launching Unity validation.'}
+}
 if(-not $SkipPrepare){
     & $taskCli run $taskProject --timeout 1800 --log-file (Join-Path $taskRoot 'reports/race-audio-live-prepare.log') --no-tail -- -nographics -buildTarget Win64 -executeMethod DragLab.Editor.RaceAudioAuditionVerification.PrepareInputs
     if($LASTEXITCODE -ne 0){throw 'Race input generation failed. See race-audio-live-prepare.log.'}

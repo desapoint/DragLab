@@ -11,6 +11,8 @@ $audioRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $audioOut=if([IO.Path]::IsPathRooted($Output)){$Output}else{Join-Path $audioRoot $Output}
 $audioInputFolder=if([IO.Path]::IsPathRooted($InputFolder)){$InputFolder}else{Join-Path $audioRoot $InputFolder}
 if(-not $SkipCapture){
+    & python -B (Join-Path $PSScriptRoot 'check_repository_discovery.py') --preflight
+    if($LASTEXITCODE -ne 0){throw 'Repository discovery failed. Fix the discovery rules before launching Unity validation.'}
     $audioCommit=(& git -C $audioRoot rev-parse HEAD).Trim()
     if($LASTEXITCODE -ne 0){throw 'Cannot identify the source revision.'}
     $audioCli=Join-Path $env:LOCALAPPDATA 'Unity/bin/unity.exe'

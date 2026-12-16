@@ -58,6 +58,8 @@ GENERATED_DIRS = (
     "reports/race-exit-regression",
     "reports/shop-responsive-20261019/copied-run",
     "reports/validation-batches",
+    "reports/validation-batches/functional-20261215-120000-000-1/copied-project",
+    "reports/audio-settings-fixtures/standalone-audio",
     "reports/copied-run/reports/audio-settings-fixtures",
     "reports/copied-run/reports/player-fixtures",
     "reports/copied-run/reports/scene-fixtures",
@@ -204,6 +206,17 @@ GENERATED_FILES = (
     "reports/audio-corrected-stats-20261021/modes/03-i4-turbo-hiss.html",
     "reports/audio-corrected-stats-20261021/diagnostics/03-i4-turbo-hiss.browser-controls.json",
     "reports/audio-corrected-stats-20261021/diagnostics/03-i4-turbo-hiss.diagnostic-manifest.json",
+    "reports/custom-audio-reference/03-i4-turbo-hiss.audio-trace.json",
+    "reports/custom-audio-reference/inputs/03-i4-turbo-hiss.current-hardware.json",
+    "reports/custom-audio-reference/inputs/03-i4-turbo-hiss.race.json",
+    "reports/custom-audio-reference/03-i4-turbo-hiss.html",
+    "reports/custom-audio-reference/index.html",
+    "reports/custom-audio-reference/workbench.html",
+    "reports/custom-audio-reference/web/03-i4-turbo-hiss.browser-controls.json",
+    "reports/custom-audio-reference/web/03-i4-turbo-hiss.diagnostic-manifest.json",
+    "reports/race-audio-live-prepare.log",
+    "reports/race-audio-live-build.log",
+    "reports/unity-audio-reference-export.log",
     "reports/afterfire-lab-v3-20261021/reference-48000-0.f32",
     "reports/afterfire-lab-v3-20261021/pressure-48000-0.f32",
     "reports/afterfire-lab-v3-20261021/reference-manifest.json",
@@ -241,6 +254,7 @@ REQUIRED_PATHS = (
     "Game/ProjectSettings/ProjectVersion.txt",
     "docs/objective.md",
     "tools/Test-Example.ps1",
+    "tools/audio-workbench/DragLab_Audio_Workbench_DrivetrainFix.html",
     "reports/phases/2a/before/legacy-earned-profile-v1.json",
     "reports/phases/3g/repeated-loss-loss-diagnostic.txt",
     "reports/save-refactor/fixtures/cart-preview-legacy-trace-v1.txt",
@@ -256,6 +270,7 @@ REQUIRED_PATHS = (
     "reports/audio-signal-diagnostics-20261021/measurement-matrix.csv",
     "reports/audio-corrected-stats-20261021/CHANGES.md",
     "reports/audio-corrected-stats-20261021/modes/README.md",
+    "reports/custom-audio-reference/verification.txt",
     *CORRECTED_AUDIO_EVIDENCE,
     "reports/race-audio-audition/wav-manifest.csv",
     "reports/shared-backfire-audition-20261020/coverage-matrix.csv",
@@ -327,41 +342,49 @@ def check_tracked_paths(root):
     return len(tracked)
 
 
-def check_unity_launcher_preflight(root):
+def check_unity_launcher_preflights(root):
     powershell = shutil.which("powershell.exe") if sys.platform == "win32" else None
     if not powershell:
         raise SystemExit("The Unity launcher check requires Windows PowerShell.")
 
-    # Run the actual standalone launcher. A malformed rule or hidden authored
-    # input must stop it before it creates reports or starts an editor process.
+    # Run the actual launchers from outside the fixture's repository root.
     tool_dir = root / "tools"
     tool_dir.mkdir(parents=True)
-    for name in ("Invoke-Unity.ps1", "check_repository_discovery.py", "repository_discovery.py"):
+    launchers = (
+        ("Invoke-Unity.ps1", "-Action", "SceneCheck", "-EditorPath", sys.executable),
+        ("Run-Validation.ps1",),
+        ("Test-RaceAudio.ps1",),
+        ("Export-UnityAudioReference.ps1",),
+    )
+    for name in ("check_repository_discovery.py", "repository_discovery.py",
+                 *(launcher[0] for launcher in launchers)):
         shutil.copyfile(ROOT / "tools" / name, tool_dir / name)
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     (root / "source.cs").touch()
     subprocess.run(["git", "add", "--", "source.cs"], cwd=root, check=True)
 
-    command = [powershell, "-NoProfile", "-File", str(tool_dir / "Invoke-Unity.ps1"),
-               "-Action", "SceneCheck", "-EditorPath", sys.executable]
+    # Keep an unexpected bypass from reaching an installed Unity editor.
+    environment = {**os.environ, "LOCALAPPDATA": str(root / "no-installed-cli")}
     for rule, diagnostic in ((None, "Repository discovery requires"),
                              ("[broken-bracket\n", "[broken-bracket"),
                              ("/source.cs\n", "Tracked paths missing from rg discovery")):
         if rule is not None:
             (root / ".rgignore").write_text(rule, encoding="utf-8")
-        rejected = subprocess.run(command, cwd=tool_dir, capture_output=True, timeout=30)
-        if (rejected.returncode == 0 or (root / "reports").exists()
-                or diagnostic.encode("utf-8") not in rejected.stderr
-                or b"Fix the discovery rules before launching" not in rejected.stderr):
-            raise SystemExit(f"Standalone Unity launcher did not stop on {diagnostic!r}:\n"
-                             + rejected.stderr.decode("utf-8", errors="replace"))
+        for name, *arguments in launchers:
+            command = [powershell, "-NoProfile", "-File", str(tool_dir / name), *arguments]
+            rejected = subprocess.run(command, cwd=tool_dir, env=environment, capture_output=True, timeout=30)
+            if (rejected.returncode == 0 or (root / "reports").exists()
+                    or diagnostic.encode("utf-8") not in rejected.stderr
+                    or b"Fix the discovery rules before" not in rejected.stderr):
+                raise SystemExit(f"{name} did not stop on {diagnostic!r}:\n"
+                                 + rejected.stderr.decode("utf-8", errors="replace"))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preflight", action="store_true", help="Only verify the live tracked inventory.")
-    mode.add_argument("--with-launcher", action="store_true", help="Also exercise the Windows Unity launcher.")
+    mode.add_argument("--with-launcher", action="store_true", help="Also exercise the Windows Unity launchers.")
     options = parser.parse_args()
     tracked_count = check_tracked_paths(ROOT)
     if options.preflight:
@@ -373,7 +396,7 @@ def main():
     with TemporaryDirectory(prefix="draglab-discovery-") as temp:
         fixture = Path(temp)
         if options.with_launcher:
-            check_unity_launcher_preflight(fixture / "launcher-checkout")
+            check_unity_launcher_preflights(fixture / "launcher-checkout")
             fixture = fixture / "discovery-rules-fixture"
             fixture.mkdir()
         with patch("repository_discovery.subprocess.run") as scan:
@@ -514,6 +537,8 @@ def main():
 
     print(f"PASS: {tracked_count} tracked paths visible, "
           f"{len(GENERATED_DIRS)} generated directories pruned, {len(GENERATED_FILES)} generated files excluded")
+    if options.with_launcher:
+        print("PASS: Windows launchers rejected missing, malformed and tracked-source-hiding rules before output")
 
 
 if __name__ == "__main__":
