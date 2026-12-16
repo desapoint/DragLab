@@ -5,6 +5,25 @@ using DragLab.Domain;
 
 namespace DragLab.Domain.Mechanics
 {
+    internal sealed class CheckoutCarCoreWitness
+    {
+        internal readonly string CarId, VehicleId, ChassisId, GarageJobId;
+        internal readonly int InstalledVersion;
+        internal readonly bool FuelInitialized;
+        internal readonly CartApplyFuelSnapshot Fuel;
+
+        internal CheckoutCarCoreWitness(OwnedCar car)
+        {
+            CarId = car.instanceId;
+            VehicleId = car.vehicleId;
+            ChassisId = car.chassisId;
+            GarageJobId = car.garageJobId;
+            InstalledVersion = car.installed?.version ?? 0;
+            FuelInitialized = car.fuelInitialized;
+            Fuel = car.fuel == null ? null : new CartApplyFuelSnapshot(car.fuel);
+        }
+    }
+
     internal readonly struct CartPayableSupplyEffect
     {
         internal readonly int RowIndex, QuantityOrdinal, StockSourceOrdinal;
@@ -43,6 +62,7 @@ namespace DragLab.Domain.Mechanics
         internal readonly IReadOnlyList<CartPayableSaleEffect> Sales;
         internal readonly IReadOnlyList<CartPayableSupplyEffect> Supply;
         internal readonly IReadOnlyList<(int RowIndex, string Id)> Displacements;
+        internal readonly IReadOnlyList<CheckoutCarCoreWitness> CarCores;
         internal readonly bool ReleasesHold;
         internal readonly PreparedEngineSwapResult Swap;
 
@@ -65,6 +85,10 @@ namespace DragLab.Domain.Mechanics
             Swap = swap;
             this.finalIds = finalIds;
             holdBefore = owner.inventory.cart?.Copy();
+            var carIds = changes.Cars.Where(car => !car.Deleted).Select(car => ResolveIdentity(car.InstanceId))
+                .Append(carId).Distinct(StringComparer.Ordinal);
+            CarCores = Array.AsReadOnly(carIds.Select(id => owner.cars.Find(car => car.instanceId == id))
+                .Where(car => car != null).Select(car => new CheckoutCarCoreWitness(car)).ToArray());
         }
 
         internal string ResolveIdentity(CartApplyIdentityRef identity)

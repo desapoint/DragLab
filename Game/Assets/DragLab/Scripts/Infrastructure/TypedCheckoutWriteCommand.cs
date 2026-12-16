@@ -61,11 +61,13 @@ namespace DragLab.Infrastructure
         internal readonly CheckoutEngineSwap Swap;
         internal IReadOnlyList<CheckoutRowDelta> Rows { get; }
         internal IReadOnlyList<CheckoutStockAllocation> StockAllocations { get; }
+        internal IReadOnlyList<TypedStateRecord> GarageCores { get; }
 
         internal TypedCheckoutWriteCommand(TypedSaveSlotBinding expectedBinding, TypedCheckoutReceiptIntent intent,
             CheckoutReceiptResultBody result, TypedStateRecord expectedEconomy, int receiptCount,
             string oldestReceiptId, long latestReceiptOrder, IEnumerable<CheckoutRowDelta> rows,
-            IEnumerable<CheckoutStockAllocation> stockAllocations = null)
+            IEnumerable<CheckoutStockAllocation> stockAllocations = null,
+            IEnumerable<TypedStateRecord> garageCores = null)
         {
             ExpectedBinding = expectedBinding ?? throw new ArgumentNullException(nameof(expectedBinding));
             Intent = intent ?? throw new ArgumentNullException(nameof(intent));
@@ -107,6 +109,12 @@ namespace DragLab.Infrastructure
                 owned.Add(delta);
             }
             Rows = owned.AsReadOnly();
+            var cores = (garageCores ?? Array.Empty<TypedStateRecord>()).ToArray();
+            if (cores.Any(row => row == null || row.TableName != TypedGarageRecords.CarTable &&
+                row.TableName != TypedGarageRecords.EngineTable) ||
+                cores.Select(row => (row.TableName, row.RecordKey)).Distinct().Count() != cores.Length)
+                throw new ArgumentException("Checkout garage witnesses must be distinct authenticated core rows.", nameof(garageCores));
+            GarageCores = Array.AsReadOnly(cores);
             if (result.Swap != null) VerifySwapDeltas(result.Swap, Rows);
             var allocations = new List<CheckoutStockAllocation>();
             var allocationLines = new HashSet<int>();

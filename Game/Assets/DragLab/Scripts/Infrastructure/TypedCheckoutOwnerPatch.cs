@@ -187,7 +187,29 @@ namespace DragLab.Infrastructure
             if (receipts.Count > 0 && receipts[0].id != Command.OldestReceiptId) return false;
             foreach (var edit in stock)
                 if (!edit.Matches(market)) return false;
-            return physical.Matches(owner) && topology.Matches(owner);
+            return GarageCoresMatch() && physical.Matches(owner) && topology.Matches(owner);
+        }
+
+        bool GarageCoresMatch()
+        {
+            foreach (var expected in Command.GarageCores)
+            {
+                TypedStateRecord live;
+                if (expected.TableName == TypedGarageRecords.CarTable)
+                {
+                    var car = owner.cars?.Find(value => value?.instanceId == expected.RecordKey);
+                    if (car == null) return false;
+                    live = TypedGarageRecords.CaptureCar(car, expected.ReadInt64("car_order"));
+                }
+                else
+                {
+                    var engine = owner.engines?.Find(value => value?.instanceId == expected.RecordKey);
+                    if (engine == null) return false;
+                    live = TypedGarageRecords.CaptureEngine(engine, expected.ReadInt64("engine_order"));
+                }
+                if (!live.CanonicalBytes().AsSpan().SequenceEqual(expected.CanonicalBytes())) return false;
+            }
+            return true;
         }
 
         bool HoldMatches()

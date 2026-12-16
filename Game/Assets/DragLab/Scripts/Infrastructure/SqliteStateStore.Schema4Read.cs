@@ -144,10 +144,12 @@ namespace DragLab.Infrastructure
                 {
                     SqliteStateLoadResult state;
                     string storedVersion = db.Scalar("PRAGMA user_version");
-                    if (IsSelectedAuthorityVersion(storedVersion) || storedVersion == SelectedSchema7Version.ToString(CultureInfo.InvariantCulture))
+                    if (IsSelectedAuthorityVersion(storedVersion) || storedVersion == SelectedSchema7Version.ToString(CultureInfo.InvariantCulture) ||
+                        storedVersion == SelectedSchema8Version.ToString(CultureInfo.InvariantCulture))
                     {
-                        int version = VerifySelectedCommandAuthority(db, path);
-                        state = version == SelectedSchema7Version ? ReadSelectedSchema7InTransaction(db, catalog) :
+                        int version = VerifySelectedCommandAuthority(db, path, allowSchema8: true);
+                        state = version == SelectedSchema8Version ? ReadSelectedSchema8InTransaction(db, catalog) :
+                            version == SelectedSchema7Version ? ReadSelectedSchema7InTransaction(db, catalog) :
                             ReadSupportedSelectedSnapshot(db, catalog);
                     }
                     else

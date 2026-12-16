@@ -33,6 +33,7 @@ namespace DragLab.Infrastructure
                 payment.LedgerRevision != owner.LedgerRevision || payment.StorageCommit != owner.CommitId)
                 throw new InvalidDataException("Accepted quote, scoped checkout and durable owner do not agree.");
 
+            var garageCores = VerifyGarageCoreInputs(payment, baseline);
             var commerce = CheckoutCommerceDeltas.Prepare(payment, baseline, accepted, acceptedLiveDealerIds);
             var rows = CheckoutOwnerDeltas.Prepare(payment, baseline).Concat(commerce.Rows).ToArray();
             var result = new CheckoutReceiptResultBody(accepted.CarId, accepted.QuoteId,
@@ -45,7 +46,36 @@ namespace DragLab.Infrastructure
             var intent = new TypedCheckoutReceiptIntent(identity, version, owner.PhysicsIdentity,
                 payment.AcceptedTicks, CheckoutReceiptIntentCodec.Encode(accepted));
             return new TypedCheckoutWriteCommand(baseline.Binding, intent, result, baseline.Economy,
-                baseline.ReceiptCount, baseline.OldestReceiptId, baseline.LatestReceiptOrder, rows, commerce.Allocations);
+                baseline.ReceiptCount, baseline.OldestReceiptId, baseline.LatestReceiptOrder, rows, commerce.Allocations, garageCores);
+        }
+
+        static TypedStateRecord[] VerifyGarageCoreInputs(ScopedCartPayment payment, CheckoutDurableBaseline baseline)
+        {
+            if (baseline.Find(TypedGarageRecords.CarTable, payment.CarId) == null)
+                return Array.Empty<TypedStateRecord>(); // Earlier selected formats have no typed garage cores.
+
+            foreach (var car in payment.CarCores)
+            {
+                var core = baseline.Find(TypedGarageRecords.CarTable, car.CarId);
+                if (core == null || core.ReadText("definition_id") != car.VehicleId ||
+                    core.ReadText("chassis_id") != car.ChassisId ||
+                    core.Fields().Single(field => field.Name == "garage_job_id").TextValue != car.GarageJobId ||
+                    core.ReadInt64("installed_version") != car.InstalledVersion ||
+                    core.ReadInt64("fuel_initialized") != (car.FuelInitialized ? 1 : 0) || car.Fuel == null ||
+                    core.ReadInt64("fuel_litres_bits") != BitConverter.DoubleToInt64Bits(car.Fuel.Litres) ||
+                    core.ReadInt64("fuel_cumulative_used_bits") != BitConverter.DoubleToInt64Bits(car.Fuel.CumulativeUsedLitres) ||
+                    core.ReadInt64("fuel_flow_bits") != BitConverter.DoubleToInt64Bits(car.Fuel.FlowLitresPerSecond))
+                    throw new InvalidDataException("Checkout car identity, garage assignment or fuel differs from the accepted review.");
+            }
+            foreach (var engine in payment.Changes.Engines.Where(engine => !engine.Deleted))
+            {
+                var core = baseline.Find(TypedGarageRecords.EngineTable, payment.ResolveIdentity(engine.InstanceId));
+                if (core == null || core.ReadText("definition_id") != engine.VehicleDefinitionId ||
+                    core.Fields().Single(field => field.Name == "custom_name").TextValue != engine.CustomName)
+                    throw new InvalidDataException("Checkout engine identity differs from the accepted review.");
+            }
+            return baseline.Rows.Where(row => row.TableName == TypedGarageRecords.CarTable ||
+                row.TableName == TypedGarageRecords.EngineTable).ToArray();
         }
 
         // Call on the fenced owner using only the live and saved hold keys. The

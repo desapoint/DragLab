@@ -24,6 +24,7 @@ namespace DragLab.Infrastructure
                     string path = binding.CanonicalPath;
                     if (path != Primary(path) || migrations == null || !IsDatabase(path))
                         return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, "Selected checkout database is unavailable.");
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     using var db = new SqliteNative(path, create: false);
                     db.Exec("BEGIN IMMEDIATE");
                     bool verifiedAbsent = false;
@@ -32,7 +33,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("checkout:after-begin");
-                        int schema = VerifySelectedCommandAuthority(db, path);
+                        int schema = VerifyCheckoutSchema(db, path);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         ResolveResetIntent(path, generation, commit);
@@ -45,6 +46,9 @@ namespace DragLab.Infrastructure
                         switch (observed.Status)
                         {
                             case CheckoutReceiptStatus.Replayed:
+                                VerifySchema8CheckoutReplay(db, command, observed, commit, schema);
+                                if (generation < ResetFloor(path))
+                                    throw new InvalidDataException("Checkout replay was fenced by a newer reset.");
                                 var replay = CheckoutReplayOutcome(observed, commit);
                                 db.Exec("ROLLBACK");
                                 InvalidateRowsAfterTypedCommit(path, commit);
@@ -61,6 +65,7 @@ namespace DragLab.Infrastructure
                                 throw new InvalidDataException("Unsupported checkout receipt observation.");
                         }
 
+                        if (schema == SelectedSchema8Version) VerifySchema8CheckoutInputs(db, command);
                         VerifyCheckoutRows(db, command.Rows);
                         VerifyCheckoutCommerce(db, command);
                         if (command.HasPayment && command.Intent.AcceptedTick < SqliteEconomyState.FromStateRecord(economy).LastEconomyUtcTicks)
@@ -80,6 +85,7 @@ namespace DragLab.Infrastructure
                         Schema4CheckoutTables.ApplyScopedRows(db, command.Rows);
                         ApplyCheckoutIntegrity(db, command.Rows, aggregate);
                         VerifyCheckoutProjections(db, command.Rows);
+                        if (schema == SelectedSchema8Version) VerifyCheckoutGarage(db, command, requireCoreWitnesses: true);
                         VerifyPreparedSwapRetainedEngine(db, command.Result.Swap);
                         VerifyCheckoutHoldState(db);
                         VerifyCheckoutAssets(db, command);
@@ -132,6 +138,31 @@ namespace DragLab.Infrastructure
         static TypedCheckoutWriteOutcome CheckoutWriteFailure(TypedCheckoutCommitStatus status, string message)
             => new TypedCheckoutWriteOutcome(status, null, message);
 
+        static int VerifyCheckoutSchema(SqliteNative db, string path)
+        {
+            int schema = VerifySelectedCommandAuthority(db, path, allowSchema8: true);
+            if (schema == SelectedSchema8Version) ValidateSelectedLogicalContract(db);
+            return schema;
+        }
+
+        static void VerifySchema8CheckoutReplay(SqliteNative db, TypedCheckoutWriteCommand command,
+            CheckoutReceiptObservation observed, long commit, int schema)
+        {
+            if (schema != SelectedSchema8Version) return;
+            if (!TypedCheckoutReceiptRecords.Body(observed.Result).SequenceEqual(CheckoutReceiptResultCodec.Encode(command.Result)))
+                throw new InvalidDataException("Checkout replay differs from the retained result.");
+            if (commit != command.Result.CommitAfter) return;
+            VerifyCheckoutGarage(db, command, requireCoreWitnesses: false);
+            VerifyCheckoutCommittedRows(db, command);
+            var saved = ReadOptionalBusinessReceipt(db, command.Result.ReceiptId);
+            if (command.HasPayment)
+                VerifySavedCheckoutPayment(command, saved);
+            else if (saved != null)
+                throw new InvalidDataException("The no-cart swap unexpectedly changed paid receipt history.");
+            else
+                VerifyCheckoutReceiptWindow(db, command);
+        }
+
         static void VerifyCheckoutReceiptFence(SqliteNative db, CheckoutReceiptObservation observed, long commit)
         {
             if (observed.Envelope != null && (observed.Envelope.CommitAfter > commit ||
@@ -169,16 +200,7 @@ namespace DragLab.Infrastructure
                         receipts[0].ReceiptOrder <= expected.ReceiptOrder)
                         throw new InvalidDataException("The recovery save is missing checkout economy evidence.");
                 }
-                else
-                {
-                    var expectedItems = expected.ItemStateRecords().ToArray();
-                    var actualItems = saved.ItemStateRecords().ToArray();
-                    if (!CheckoutRowsEqual(expected.AsStateRecord(), saved.AsStateRecord()) || expectedItems.Length != actualItems.Length)
-                        throw new InvalidDataException("The recovery save has different checkout economy evidence.");
-                    for (int i = 0; i < expectedItems.Length; i++)
-                        if (!CheckoutRowsEqual(expectedItems[i], actualItems[i]))
-                            throw new InvalidDataException("The recovery save has different checkout receipt items.");
-                }
+                else VerifySavedCheckoutPayment(expected, saved);
             }
             else if (receipts.Any(value => value.Id == command.Result.ReceiptId))
             {
@@ -190,12 +212,106 @@ namespace DragLab.Infrastructure
             }
 
             if (state.Commit != command.Result.CommitAfter) return;
+            if (db.Scalar("PRAGMA user_version") == SelectedSchema8Version.ToString(CultureInfo.InvariantCulture))
+                VerifyCheckoutGarage(db, command, requireCoreWitnesses: false);
+            VerifyCheckoutCommittedRows(db, command);
+        }
+
+        static void VerifySavedCheckoutPayment(TypedCheckoutWriteCommand command, SqliteEconomyReceipt saved)
+        {
+            var expected = command.CreateEconomyReceipt(CheckoutReceiptIntentCodec.Decode(
+                TypedCheckoutReceiptRecords.Body(command.Intent.IntentRecord)));
+            VerifySavedCheckoutPayment(expected, saved);
+        }
+
+        static void VerifySavedCheckoutPayment(SqliteEconomyReceipt expected, SqliteEconomyReceipt saved)
+        {
+            if (saved == null || !CheckoutRowsEqual(expected.AsStateRecord(), saved.AsStateRecord()) ||
+                !expected.DisposedIds().SequenceEqual(saved.DisposedIds(), StringComparer.Ordinal) ||
+                !expected.RetainedIds().SequenceEqual(saved.RetainedIds(), StringComparer.Ordinal))
+                throw new InvalidDataException("Checkout paid receipt or its asset identities do not match the prepared payment.");
+        }
+
+        static void VerifyCheckoutCommittedRows(SqliteNative db, TypedCheckoutWriteCommand command)
+        {
             VerifyPreparedSwapRetainedEngine(db, command.Result.Swap);
             var expectedEconomy = command.CaptureEconomyAfter();
             VerifyCheckoutRow(db, expectedEconomy, ReadCheckoutEconomy(db), true);
             foreach (var delta in command.Rows)
                 VerifyCheckoutRow(db, delta.Key, Schema4CheckoutTables.ReadScopedRow(db, delta.Key),
                     Schema4CheckoutTables.TracksIntegrity(delta.Key.TableName), delta.After);
+        }
+
+        static void VerifyCheckoutGarage(SqliteNative db, TypedCheckoutWriteCommand command, bool requireCoreWitnesses)
+        {
+            string carId = command.Result.CarId;
+            if (ReadScopedGarageSelection(db) != carId)
+                throw new InvalidDataException("The durable selected car changed after checkout review.");
+
+            var carIds = command.GarageCores.Where(row => row.TableName == TypedGarageRecords.CarTable)
+                .Select(row => row.RecordKey).ToHashSet(StringComparer.Ordinal);
+            var engineIds = command.GarageCores.Where(row => row.TableName == TypedGarageRecords.EngineTable)
+                .Select(row => row.RecordKey).ToHashSet(StringComparer.Ordinal);
+            var swap = command.Result.Swap;
+            if (requireCoreWitnesses && (!carIds.Contains(carId) || swap != null &&
+                (!carIds.Contains(swap.TargetCarId) || !engineIds.Contains(swap.EngineId) ||
+                 swap.ExpectedOutgoingEngineId != null && !engineIds.Contains(swap.ExpectedOutgoingEngineId))))
+                throw new InvalidDataException("Checkout lacks reviewed typed garage cores. Review the cart again.");
+
+            foreach (var expected in command.GarageCores)
+            {
+                bool car = expected.TableName == TypedGarageRecords.CarTable;
+                var current = ReadScopedGarageCore(db, expected.TableName, expected.RecordKey, car ? "car" : "engine");
+                if (!CheckoutRowsEqual(expected, current))
+                    throw new InvalidDataException("The authenticated checkout car or engine core changed after review.");
+            }
+            carIds.Add(carId);
+            if (swap != null)
+            {
+                carIds.Add(swap.TargetCarId);
+                ReadScopedGarageCore(db, TypedGarageRecords.EngineTable, swap.EngineId, "engine");
+                if (swap.ExpectedOutgoingEngineId != null)
+                    ReadScopedGarageCore(db, TypedGarageRecords.EngineTable, swap.ExpectedOutgoingEngineId, "engine");
+            }
+            foreach (string id in carIds)
+            {
+                var core = ReadScopedGarageCore(db, TypedGarageRecords.CarTable, id, "car");
+                var link = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.CarLinkTable, id);
+                if (link == null) throw new InvalidDataException("A checkout car has no durable engine link.");
+                VerifyCheckoutRow(db, link, link, true);
+                if (!string.IsNullOrEmpty(link.Fields().Single(field => field.Name == "engine_assembly_id").TextValue))
+                    VerifyCheckoutMountedGarageEngine(db, id, core.ReadText("definition_id"), link);
+            }
+        }
+
+        static void VerifySchema8CheckoutInputs(SqliteNative db, TypedCheckoutWriteCommand command)
+        {
+            VerifyCheckoutGarage(db, command, requireCoreWitnesses: true);
+            foreach (var delta in command.Rows)
+                if (delta.Before == null && (delta.Key.TableName == "part_hardware" || delta.Key.TableName == "part_members"))
+                    VerifyCheckoutIndependentIdentity(db, delta.Key.RecordKey);
+        }
+
+        static void VerifyCheckoutIndependentIdentity(SqliteNative db, string id)
+        {
+            if (db.Scalar("SELECT 1 FROM owned_car_core WHERE chassis_id=? " +
+                "UNION ALL SELECT 1 FROM market_offer_keys WHERE offer_kind IN (0,1) AND offer_id=? " +
+                "UNION ALL SELECT 1 FROM prepared_engine_offers WHERE assembly_instance_id=? " +
+                "UNION ALL SELECT 1 FROM seller_part_hardware WHERE part_id=? " +
+                "UNION ALL SELECT 1 FROM seller_part_members WHERE member_id=? LIMIT 1", id, id, id, id, id) != null)
+                throw new InvalidDataException("Checkout acquisition identity already belongs to the garage or dealer stock.");
+        }
+
+        static TypedStateRecord VerifyCheckoutMountedGarageEngine(SqliteNative db, string carId, string model, TypedStateRecord link)
+        {
+            string engineId = link.ReadText("engine_assembly_id");
+            var engine = ReadScopedGarageCore(db, TypedGarageRecords.EngineTable, engineId, "engine");
+            var placement = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.EnginePlacementTable, engineId);
+            if (engine.ReadText("definition_id") != model || placement == null ||
+                placement.Fields().Single(field => field.Name == "parent_vehicle_id").TextValue != carId)
+                throw new InvalidDataException("Checkout engine model or reciprocal mount differs from the selected chassis.");
+            VerifyCheckoutRow(db, placement, placement, true);
+            return engine;
         }
 
         static void VerifyPreparedSwapRetainedEngine(SqliteNative db, CheckoutEngineSwap swap)
@@ -239,12 +355,13 @@ namespace DragLab.Infrastructure
                     string path = binding.CanonicalPath;
                     if (path != Primary(path) || migrations == null || !IsDatabase(path))
                         return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, "Selected checkout primary is unavailable.");
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     long initialFloor = ResetFloor(path);
                     using var db = new SqliteNative(path, true);
                     db.Exec("BEGIN DEFERRED");
                     try
                     {
-                        VerifySelectedCommandAuthority(db, path);
+                        int schema = VerifyCheckoutSchema(db, path);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         if (generation != binding.ResetGeneration || generation < initialFloor)
@@ -255,6 +372,7 @@ namespace DragLab.Infrastructure
                         switch (observed.Status)
                         {
                             case CheckoutReceiptStatus.Replayed:
+                                VerifySchema8CheckoutReplay(db, command, observed, commit, schema);
                                 outcome = CheckoutReplayOutcome(observed, commit);
                                 break;
                             case CheckoutReceiptStatus.Conflict:
@@ -265,6 +383,7 @@ namespace DragLab.Infrastructure
                                 bool unchanged = true;
                                 try
                                 {
+                                    if (schema == SelectedSchema8Version) VerifySchema8CheckoutInputs(db, command);
                                     VerifyCheckoutRows(db, command.Rows);
                                     VerifyCheckoutCommerce(db, command);
                                     VerifyCheckoutReceiptWindow(db, command);
@@ -319,7 +438,8 @@ namespace DragLab.Infrastructure
             foreach (var delta in command.Rows)
             {
                 if (CheckoutRowsEqual(delta.Before, delta.After)) continue;
-                if (delta.Key.TableName == "owners" || delta.Key.TableName == "parts_commerce_epoch" || delta.Key.TableName == "new_part_aliases")
+                if (delta.Key.TableName == "owners" || delta.Key.TableName == "parts_commerce_epoch" || delta.Key.TableName == "new_part_aliases" ||
+                    Schema4CheckoutTables.IsVehiclePurchaseTable(delta.Key.TableName))
                     throw new InvalidDataException("Checkout cannot change owner roots, market epochs or stock aliases.");
                 if (delta.Key.TableName == "new_part_stock")
                 {

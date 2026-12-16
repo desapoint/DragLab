@@ -19,6 +19,278 @@ namespace DragLab.Runtime
     {
         static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
+        // Disposable selected-schema-8 checkout gate. The historical S07 runner remains unchanged.
+        public static void RunSchema8Standalone()
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            if (!Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode || !args.Contains("-batchmode"))
+                throw new InvalidOperationException("Run schema-8 checkout checks in a batch Editor outside play mode.");
+            const string flag = "--draglab-s10c-schema8-checkout-run", prefix = "schema8-checkout-";
+            string run = Argument(args, flag);
+            if (!run.StartsWith(prefix, StringComparison.Ordinal) || run.Length <= prefix.Length || run.Length > 64 ||
+                run != Path.GetFileName(run) || run.Contains("..") || run.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new ArgumentException("Provide " + flag + " " + prefix + "<id>.");
+            string parent = Path.GetFullPath(Path.Combine(Application.dataPath, "../../reports/save-refactor/S10C"));
+            string root = Path.GetFullPath(Path.Combine(parent, run));
+            if (!root.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || Directory.Exists(root))
+                throw new IOException("Choose a new S10C checkout output directory.");
+            Directory.CreateDirectory(root);
+            var log = new StringBuilder("S10C_SCHEMA8_SCOPED_CHECKOUT\nUnity=" + Application.unityVersion + " SQLite=" + SqliteNative.Version + "\n");
+            int checks = 0;
+            void Check(bool pass, string label)
+            {
+                if (!pass) throw new InvalidDataException(label);
+                checks++;
+                log.AppendLine("PASS|" + label);
+            }
+            try
+            {
+                SqliteStateStore.PrepareSelectedSchema8();
+                var catalog = MechanicsTransactions.Catalog();
+                VerifySchema8Checkout(root, catalog, false, Check);
+                VerifySchema8Checkout(root, catalog, true, Check);
+                VerifySchema8CheckoutHandoff(root, catalog, Check);
+                log.AppendLine("RESULT|PASS|assertions=" + checks.ToString(CultureInfo.InvariantCulture));
+            }
+            catch (Exception error)
+            {
+                log.AppendLine("RESULT|FAIL|assertions=" + checks.ToString(CultureInfo.InvariantCulture));
+                log.AppendLine(error.ToString());
+                throw;
+            }
+            finally
+            {
+                SqliteStateStore.FailureInjection = null;
+                SqliteStateStore.DrainBackups();
+                SqliteStateStore.Invalidate();
+                File.WriteAllText(Path.Combine(root, "verification.txt"), log.ToString(), Utf8);
+            }
+        }
+
+        static void VerifySchema8Checkout(string root, MechanicalCatalog catalog, bool preparedSwap, Action<bool, string> check)
+        {
+            string name = preparedSwap ? "prepared-swap" : "mixed-cart";
+            string path = Path.Combine(root, name + ".sqlite3");
+            CreateCheckoutSeed(path, catalog, preparedSwap, out string donor);
+            SqliteStateStore.InstallSelectedSchema8(path, catalog);
+            var initial = SqliteStateStore.ReadSelectedSchema8Primary(path, catalog);
+            var owner = initial.LoadedProfile;
+            owner.catalog = catalog;
+            var car = owner.SelectedCar;
+            var binding = new TypedSaveSlotBinding(path, "s10c-checkout", initial.Generation);
+            var rows = owner.inventory.cart.lines.Select(line => line.Copy()).ToArray();
+            var swap = preparedSwap ? PreparedEngineSwap.Capture(owner, donor, car.instanceId) : null;
+            var command = PrepareCheckoutFixture(initial, binding, rows, name, swap, out var payment, out var baseline);
+            check(command.GarageCores.Any(row => row.TableName == TypedGarageRecords.CarTable && row.RecordKey == car.instanceId) &&
+                command.GarageCores.Any(row => row.TableName == TypedGarageRecords.EngineTable && row.RecordKey == car.engineAssemblyId),
+                name + " reads authenticated car and mounted engine cores");
+            check(command.Result.Lines.Count == 2 && command.Result.Lines[0].HeldUnits > 0 &&
+                command.Result.Lines[0].ExpressUnits > 0 && command.Result.Lines[0].Fee > 0,
+                name + " accepts held stock plus express delivery in the same line");
+            check(!command.Rows.Any(delta => Schema4CheckoutTables.IsVehiclePurchaseTable(delta.Key.TableName)),
+                name + " leaves typed garage and seller rows outside the write set");
+
+            var patch = new TypedCheckoutOwnerPatch(owner, new TypedCheckoutOwnerPatch.PreparedValues(payment, baseline, command));
+            string before = CheckoutFingerprint(path);
+            foreach (string id in new[] { car.chassisId, owner.vehicleStock.listings.First().listingId })
+            {
+                bool refused = false;
+                try
+                {
+                    SqliteStateStore.ReadCheckoutBaseline(binding, initial.OwnerReceipt,
+                        new CheckoutBaselineRequest(car.instanceId, new[] { id }, Array.Empty<string>(), Array.Empty<int>()));
+                }
+                catch (InvalidDataException error) when (error.Message.Contains("identity already belongs")) { refused = true; }
+                check(refused && CheckoutFingerprint(path) == before, name + " refuses an acquisition identity used by a chassis or seller offer");
+            }
+            double fuel = car.fuel.litres;
+            car.fuel.litres = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(fuel) ^ 1L);
+            try
+            {
+                check(!patch.Matches(), name + " blocks publication after a same-revision one-bit fuel edit");
+                bool refused = false;
+                try { PrepareCheckoutFixture(initial, binding, rows, "stale-" + name, swap: null, out _, out _); }
+                catch (InvalidDataException error) when (error.Message.Contains("garage assignment or fuel")) { refused = true; }
+                check(refused && CheckoutFingerprint(path) == before, name + " refuses a stale fuel review before any debit");
+            }
+            finally { car.fuel.litres = fuel; }
+            SqliteStateStore.FailureInjection = stage =>
+            {
+                if (stage == "checkout:before-commit") throw new IOException("Abort schema-8 checkout before commit.");
+            };
+            TypedCheckoutWriteOutcome rolled;
+            try { rolled = CommitCheckoutFixture(binding, command); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            check(rolled.Status == TypedCheckoutCommitStatus.Rejected && rolled.OwnerUnchanged &&
+                CheckoutFingerprint(path) == before &&
+                SqliteStateStore.ReconcileCheckout(binding, command).Status == TypedCheckoutCommitStatus.NotCommitted,
+                name + " rollback retains balance, stock, reservations and receipt absence / " + rolled.Error);
+            SqliteStateStore.FailureInjection = stage =>
+            {
+                if (stage == "checkout:after-commit") throw new IOException("Lose schema-8 checkout acknowledgement.");
+            };
+            TypedCheckoutWriteOutcome lost;
+            try { lost = CommitCheckoutFixture(binding, command); }
+            finally { SqliteStateStore.FailureInjection = null; }
+            check(lost.Status == TypedCheckoutCommitStatus.OutcomeUnknown, name + " lost acknowledgement retains the command");
+            var replay = SqliteStateStore.ReconcileCheckout(binding, command);
+            check(replay.Status == TypedCheckoutCommitStatus.Replayed && replay.DurableCommit == command.Result.CommitAfter,
+                name + " verifies the exact durable replay / " + replay.Error);
+            var recovered = SqliteStateStore.ReadPrimaryForControlledRecovery(path, catalog, command);
+            var loaded = recovered.LoadedProfile;
+            check(recovered.Commit == initial.Commit + 1 && loaded.cash == command.Result.CashAfter &&
+                loaded.inventory.cart == null && loaded.economyReceipts.Count == owner.economyReceipts.Count + 1 &&
+                loaded.economyReceipts.Last().id == command.Result.ReceiptId &&
+                BitConverter.DoubleToInt64Bits(loaded.SelectedCar.fuel.litres) == BitConverter.DoubleToInt64Bits(fuel),
+                name + " recovery restores one payment and exact retained fuel");
+            check(loaded.SelectedCar.engineAssemblyId == (donor ?? car.engineAssemblyId) &&
+                (!preparedSwap || string.IsNullOrEmpty(loaded.engines.Single(engine => engine.instanceId == car.engineAssemblyId).parentVehicleId)),
+                name + " restores original mount or swaps while retaining the outgoing engine");
+            var stock = command.Rows.Where(delta => delta.Key.TableName == TypedMarketRecords.StockTable).ToArray();
+            check(stock.Length > 0 && stock.All(delta => loaded.inventory.market.parts[
+                checked((int)delta.Key.ReadInt64("stock_order"))].units == delta.After.ReadInt64("units")) &&
+                command.Result.Lines.SelectMany(line => line.Acquired).All(id => loaded.parts.Any(part => part.instanceId == id)),
+                name + " restores all acquisitions and consumes exact shelf units");
+            check(patch.Matches(), name + " confirms precise live publication inputs");
+            patch.Apply();
+            check(owner.cash == loaded.cash && owner.inventory.cart == null && owner.storageCommit == recovered.Commit &&
+                owner.SelectedCar.engineAssemblyId == loaded.SelectedCar.engineAssemblyId,
+                name + " publishes paid checkout to the original owner");
+
+            string committed = CheckoutFingerprint(path);
+            check(CommitCheckoutFixture(binding, command).Status == TypedCheckoutCommitStatus.Replayed && CheckoutFingerprint(path) == committed,
+                name + " repeats no payment, hold removal, stock debit or swap");
+            if (!preparedSwap) VerifyMissingCheckoutPayment(root, path, binding, command, check);
+            using var db = new SqliteNative(path, true);
+            check(db.Scalar("PRAGMA quick_check") == "ok" && db.Query("PRAGMA foreign_key_check").Count == 0,
+                name + " SQLite integrity and foreign keys agree");
+        }
+
+        static void VerifyMissingCheckoutPayment(string root, string primary, TypedSaveSlotBinding original,
+            TypedCheckoutWriteCommand command, Action<bool, string> check)
+        {
+            string path = Path.Combine(root, "missing-paid-receipt.sqlite3");
+            using (var source = new SqliteNative(primary, true)) source.Backup(path);
+            using (var db = new SqliteNative(path))
+            using (var statement = db.Prepare("DELETE FROM economy_receipts WHERE id=?"))
+                statement.Execute(command.Result.ReceiptId);
+            File.WriteAllText(path + SqliteStateStore.SelectedSchema8AuthoritySuffix, "8", Utf8);
+            var binding = new TypedSaveSlotBinding(path, original.SaveSlot, original.ResetGeneration);
+            var rebound = new TypedCheckoutWriteCommand(binding, command.Intent, command.Result, command.ExpectedEconomy,
+                command.ReceiptCount, command.OldestReceiptId, command.LatestReceiptOrder, command.Rows, command.StockAllocations,
+                command.GarageCores);
+            string before = CheckoutFingerprint(path);
+            var replay = SqliteStateStore.ReconcileCheckout(binding, rebound);
+            check(replay.Status == TypedCheckoutCommitStatus.OutcomeUnknown && !string.IsNullOrEmpty(replay.Error) &&
+                replay.Error.Contains("paid receipt") && CheckoutFingerprint(path) == before,
+                "Exact checkout replay refuses missing payment evidence and leaves the fixture untouched / " + replay.Error);
+        }
+
+        static void VerifySchema8CheckoutHandoff(string root, MechanicalCatalog catalog, Action<bool, string> check)
+        {
+            string path = Path.Combine(root, "handoff-checkout.sqlite3");
+            CreateCheckoutSeed(path, catalog, false, out _);
+            var initial = SqliteStateStore.ReadSelectedSchema7(path, catalog);
+            var owner = initial.LoadedProfile;
+            owner.catalog = catalog;
+            var binding = new TypedSaveSlotBinding(path, "s10c-checkout", initial.Generation);
+            var rows = owner.inventory.cart.lines.Select(line => line.Copy()).ToArray();
+            var paid = PrepareCheckoutFixture(initial, binding, rows, "prior-paid", null, out _, out _);
+            check(paid.GarageCores.Count == 0 &&
+                CommitCheckoutFixture(binding, paid).Status == TypedCheckoutCommitStatus.Committed,
+                "Predecessor commits a checkout with its existing receipt format");
+            var advanced = SqliteStateStore.ReadSelectedSchema7(path, catalog);
+            advanced.LoadedProfile.catalog = catalog;
+            var uncommitted = PrepareCheckoutFixture(advanced, binding, rows, "prior-uncommitted", null, out _, out _);
+            SqliteStateStore.DrainBackups();
+            SqliteStateStore.InstallSelectedSchema8(path, catalog);
+            string before = CheckoutFingerprint(path);
+            var replay = SqliteStateStore.ReconcileCheckout(binding, paid);
+            check(replay.Status == TypedCheckoutCommitStatus.Replayed &&
+                SqliteStateStore.ReadPrimaryForControlledRecovery(path, catalog, paid).Commit == advanced.Commit &&
+                CheckoutFingerprint(path) == before, "Schema-7 committed receipt verifies unchanged after handoff / " + replay.Error);
+            var rejected = CommitCheckoutFixture(binding, uncommitted);
+            check(rejected.Status == TypedCheckoutCommitStatus.Rejected && CheckoutFingerprint(path) == before,
+                "Uncommitted schema-7 quote requires new authenticated review after handoff / " + rejected.Error);
+        }
+
+        static void CreateCheckoutSeed(string path, MechanicalCatalog catalog, bool preparedSwap, out string donor)
+        {
+            var owner = PlayerProfile.New(DateTime.UtcNow.Ticks);
+            owner.catalog = catalog;
+            MechanicsOwnership.Ensure(owner, catalog);
+            owner.cash = 1000000;
+            owner.reputation = 1000;
+            var model = Resources.LoadAll<VehicleDefinition>("Data/Vehicles").OrderBy(vehicle => vehicle.spec.id, StringComparer.Ordinal).First();
+            string Buy() => VehicleCollection.Buy(owner, catalog, new VehicleOffer
+            {
+                model = model.spec.id, price = 1, stock = model.CreateStockTune(), paint = "#FFFFFF"
+            });
+            string target = Buy();
+            donor = preparedSwap ? AssemblyOperations.Detach(owner, Buy()) : null;
+            VehicleCollection.Select(owner, target);
+            var car = owner.SelectedCar;
+            car.fuel.litres *= .8;
+            car.fuel.cumulativeUsedLitres = .25;
+            string brake = car.installed.slots.Single(slot => slot.slot == nameof(PartCategory.Brakes)).partInstanceId;
+            string filter = car.installed.slots.Single(slot => slot.slot == nameof(PartCategory.OilFilter)).partInstanceId;
+            var brakeDefinition = catalog.Find(owner.parts.Single(part => part.instanceId == brake).definitionId);
+            var filterDefinition = catalog.Find(owner.parts.Single(part => part.instanceId == filter).definitionId);
+            var shelf = PartsMarket.Stock(owner, brakeDefinition);
+            if (shelf == null)
+            {
+                shelf = new NewPartStock { definitions = new List<string> { brakeDefinition.id }, deliveryPercent = 8, discovered = true };
+                owner.inventory.market.parts.Add(shelf);
+                owner.inventory.market.index = null;
+            }
+            shelf.units = 1;
+            shelf.initialUnits = Math.Max(1, shelf.initialUnits);
+            var otherShelf = PartsMarket.Stock(owner, filterDefinition);
+            if (otherShelf != null) otherShelf.units = 0;
+            CartReservations.Capture(owner, target, new[]
+            {
+                new PartCartLine { action = CartAction.NewSet, quantity = 1, install = true, definitionId = brakeDefinition.id },
+                new PartCartLine { action = CartAction.NewSet, quantity = 1, definitionId = filterDefinition.id }
+            });
+            SqliteStateStore.WriteSelectedSchema4(path, SqliteStateStore.CaptureSchema4Legacy(owner, Application.version, null,
+                SqliteStateStore.SelectedSchema7Version));
+            SqliteStateStore.DrainBackups();
+        }
+
+        static TypedCheckoutWriteCommand PrepareCheckoutFixture(SqliteStateLoadResult initial, TypedSaveSlotBinding binding,
+            PartCartLine[] rows, string id, PreparedEngineSwap swap, out ScopedCartPayment payment, out CheckoutDurableBaseline baseline)
+        {
+            var owner = initial.LoadedProfile;
+            string carId = owner.SelectedCar.instanceId;
+            long issued = checked(owner.lastEconomyUtcTicks + 1024);
+            var input = CartQueryInput.Capture(rows);
+            var policy = ValuationPolicy.Defaults();
+            var query = OrderedCartQueryProjection.Evaluate(owner, carId, input, ReservedBuildContext.FromImportedResults(null),
+                CartQueryPurpose.TotalOnly, CartQueryOutputRequest.None, policy, new CartQueryClockInput(issued), true, false,
+                includeReadProvenance: false);
+            if (query.RequestError != null || query.TotalResult == null || !query.TotalResult.Success || !query.TotalResult.HasTotal)
+                throw new InvalidDataException(id + " cannot quote cart / " + (query.RequestError?.ErrorMessage ?? query.TotalResult?.ErrorMessage));
+            payment = ScopedCartPayment.Apply(owner, carId, input, query.TotalResult, policy, issued, issued + 1, swap: swap);
+            baseline = SqliteStateStore.ReadCheckoutBaseline(binding, initial.OwnerReceipt, CheckoutBaselineRequest.FromPayment(carId, payment));
+            var swapTerms = swap == null ? null : new CheckoutEngineSwap(swap.EngineId, swap.TargetCarId, swap.ExpectedOutgoingId);
+            var intent = new CheckoutReceiptIntentBody(carId, id, issued, checked(issued + TimeSpan.TicksPerSecond),
+                query.TotalResult.Total, CartRowsSnapshot.Capture(rows), swapTerms);
+            return CheckoutCommandAssembly.Prepare(intent, id, payment, baseline, CheckoutCommandAssembly.CaptureHeldDealerPresence(owner, baseline));
+        }
+
+        static TypedCheckoutWriteOutcome CommitCheckoutFixture(TypedSaveSlotBinding binding, TypedCheckoutWriteCommand command)
+            => SqliteStateStore.CommitCheckout(binding, command, () => command.Intent.AcceptedTick);
+
+        static string CheckoutFingerprint(string path)
+        {
+            using var db = new SqliteNative(path, true);
+            return Digest(db) + "|" + db.Scalar("SELECT value FROM state_meta WHERE name='commit_id'") + "|" +
+                db.Scalar("SELECT cash FROM profile_economy WHERE singleton=1") + "|" +
+                db.Scalar("SELECT COUNT(*) FROM operation_receipts") + "|" +
+                db.Scalar("SELECT COUNT(*) FROM economy_receipts") + "|" +
+                db.Scalar("SELECT COUNT(*) FROM parts_cart_hold");
+        }
+
         public static void RunStandalone()
         {
             string[] args = Environment.GetCommandLineArgs();

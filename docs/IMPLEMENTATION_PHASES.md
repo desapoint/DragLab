@@ -1,6 +1,8 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
-**S10c timed engine rebuild verified on schema 8.** The final Editor suite passed 42 checks and built Windows. A paid Start can be confirmed after handoff from schema 7, and an interrupted Collect remains rolled back. The checkpoint also passed 490 predecessor storage checks and 1,196 mechanics checks before the final handoff fix. Scoped checkout is next. [Engine rebuild evidence](save-refactor/EXECUTION.md#s10c-schema-8-timed-engine-rebuild-compatibility).
+**S10c scoped checkout verified on schema 8.** Unity passed 38 checkout, 57 payment and 66 coordinator checks, then built Windows. Mixed reserved/express supply, prepared engine swap, rollback, lost acknowledgement and receipt replay across handoff were verified. The next checkpoint is cart reservation writes. [Checkout evidence](save-refactor/EXECUTION.md#s10c-schema-8-scoped-checkout-compatibility).
+
+**S10c timed engine rebuild verified on schema 8.** The final Editor suite passed 42 checks and built Windows. A paid Start can be confirmed after handoff from schema 7, and an interrupted Collect remains rolled back. The checkpoint also passed 490 predecessor storage checks and 1,196 mechanics checks before the final handoff fix. [Engine rebuild evidence](save-refactor/EXECUTION.md#s10c-schema-8-timed-engine-rebuild-compatibility).
 
 **S10c inventory sale verified on schema 8.** The Editor passed 101 current sale and handoff checks plus 79 earlier-schema regressions, then built Windows. Engine retirement, retained fuel, and one-time payment were verified. [Inventory sale evidence](save-refactor/EXECUTION.md#s10c-schema-8-inventory-sale-compatibility).
 

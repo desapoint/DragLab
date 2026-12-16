@@ -53,7 +53,13 @@ namespace DragLab.Infrastructure
             var newIds = changes.Identities.Select(id => payment.ResolveIdentity(CartApplyIdentityRef.Virtual(id.TokenOrdinal)));
             var owners = changes.Cars.Cast<CartApplyRecordSnapshot>().Concat(changes.Engines).Concat(changes.Owners)
                 .Select(row => payment.ResolveIdentity(row.Identity));
-            var swapParts = payment.Swap?.AffectedPartIds ?? Array.Empty<string>();
+            var swap = payment.Swap;
+            if (swap != null)
+            {
+                owners = owners.Append(swap.TargetCarId).Append(swap.EngineId);
+                if (swap.ExpectedOutgoingEngineId != null) owners = owners.Append(swap.ExpectedOutgoingEngineId);
+            }
+            var swapParts = swap?.AffectedPartIds ?? Array.Empty<string>();
             return new CheckoutBaselineRequest(carId, assets.Concat(newIds).Concat(swapParts), owners,
                 payment.Supply.Where(row => row.StockSourceOrdinal >= 0).Select(row => row.StockSourceOrdinal));
         }
@@ -123,10 +129,13 @@ namespace DragLab.Infrastructure
                 db.Exec("BEGIN");
                 try
                 {
-                    int schema = VerifySelectedCommandAuthority(db, path, allowSchema8: request.IsInventorySale);
+                    int schema = VerifySelectedCommandAuthority(db, path, allowSchema8: true);
                     VerifyCheckoutBaselineFence(db, binding, expected, request.CarId, request.IsInventorySale);
+                    bool typedGarage = schema == SelectedSchema8Version;
+                    if (typedGarage && !request.IsInventorySale && ReadScopedGarageSelection(db) != request.CarId)
+                        throw new InvalidDataException("The durable selected car differs from the checkout quote.");
                     var reader = new CheckoutBaselineReader(db);
-                    var result = reader.Read(binding, expected, request, typedGarage: schema == SelectedSchema8Version);
+                    var result = reader.Read(binding, expected, request, typedGarage);
                     if (binding.ResetGeneration < ResetFloor(path))
                         throw new InvalidDataException("Checkout baseline was fenced by a newer reset.");
                     db.Exec("COMMIT");
@@ -199,8 +208,9 @@ namespace DragLab.Infrastructure
                 var heldUsed = hold?.lines.Where(line => line.action == CartAction.BuyUsed && !string.IsNullOrWhiteSpace(line.assetId))
                     .Select(line => line.assetId) ??
                     Enumerable.Empty<string>();
-                foreach (string id in request.AssetIds.Concat(heldUsed).Distinct(StringComparer.Ordinal)) ReadAsset(id);
-                foreach (string id in request.OwnerIds) ReadOwner(id, typedGarage);
+                foreach (string id in request.AssetIds.Concat(heldUsed).Distinct(StringComparer.Ordinal))
+                    ReadAsset(id, typedGarage && !request.IsInventorySale);
+                foreach (string id in request.OwnerIds) ReadOwner(id, typedGarage, verifyMount: !request.IsInventorySale);
                 string retiredEngineShellHash = !typedGarage && request.RetiredEngineId != null
                     ? ReadInventorySaleEngineShell(db, request.RetiredEngineId).Hash : null;
                 foreach (int stockOrder in request.StockOrders)
@@ -218,7 +228,7 @@ namespace DragLab.Infrastructure
                     retiredEngineShellHash);
             }
 
-            void ReadAsset(string id)
+            void ReadAsset(string id, bool checkSellerIdentity)
             {
                 if (string.IsNullOrWhiteSpace(id)) throw new InvalidDataException("Checkout asset root has no identity.");
                 Row("owners", id);
@@ -228,6 +238,8 @@ namespace DragLab.Infrastructure
                 var loose = Row("loose_part_units", id);
                 var listing = Row("parts_dealer_listings", id);
                 var component = Row("components", id);
+                if (checkSellerIdentity && hardware == null && member == null)
+                    VerifyCheckoutIndependentIdentity(db, id);
                 if ((hardware == null) != (condition == null) || hardware != null && member != null || loose != null && member == null)
                     throw new InvalidDataException("Checkout physical asset closure is inconsistent.");
                 long? partOrder = null, unitOrder = null;
@@ -251,7 +263,7 @@ namespace DragLab.Infrastructure
                     throw new InvalidDataException("Checkout dealer asset is missing its listing.");
             }
 
-            void ReadOwner(string id, bool typedGarage)
+            void ReadOwner(string id, bool typedGarage, bool verifyMount)
             {
                 var owner = Row("owners", id);
                 string kind = owner?.ReadText("kind");
@@ -266,6 +278,12 @@ namespace DragLab.Infrastructure
                 var tune = Row("owner_active_tunes", id);
                 if (placement == null || tune == null)
                     throw new InvalidDataException("Checkout fit owner has incomplete placement or tune data.");
+                if (typedGarage && verifyMount && kind == "car" && !string.IsNullOrEmpty(
+                    placement.Fields().Single(field => field.Name == "engine_assembly_id").TextValue))
+                {
+                    var engine = VerifyCheckoutMountedGarageEngine(db, id, owner.ReadText("definition_id"), placement);
+                    Add(engine);
+                }
                 Schema4CheckoutTables.ValidateScopedRow(tune);
                 var fluids = Group("fluid_states", ("owner_kind", kind), ("owner_id", id));
                 bool expectsFluid = kind == "car" || string.IsNullOrEmpty(placement.Fields().Single(field => field.Name == "parent_vehicle_id").TextValue);

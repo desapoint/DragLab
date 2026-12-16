@@ -73,10 +73,8 @@ namespace DragLab.Infrastructure
                 if (car.Fluids == null) throw Invalid("Changed car has no fluid snapshot.");
                 Add(after, Fluid("car", id, car.Fluids));
 
-                // Supported payable transitions do not modify fuel. Fuel has no schema-4
-                // typed row or authenticated before-image in CheckoutDurableBaseline.
-                // If a future checkout transition changes fuel, this projection must be
-                // extended with an owned durable before-image and typed fuel authority.
+                // Checkout leaves the car core unchanged. The schema-8 command
+                // carries it as an authenticated witness, outside the write set.
             }
 
             foreach (CartApplyEngineSnapshot engine in engines.Values)
