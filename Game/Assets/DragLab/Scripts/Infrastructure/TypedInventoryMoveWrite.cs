@@ -7,31 +7,6 @@ using DragLab.Domain.Mechanics;
 
 namespace DragLab.Infrastructure
 {
-    internal sealed class TypedInventoryMoveOwnerFacts
-    {
-        internal readonly string EngineId, EngineModel, EngineName;
-        internal readonly CheckoutCarCoreWitness Car;
-        internal readonly int Cash;
-        internal readonly long LastEconomyTicks;
-
-        internal TypedInventoryMoveOwnerFacts(EngineAssemblyInstance engine, OwnedCar car, int cash, long lastEconomyUtcTicks)
-        {
-            if (engine == null) throw new ArgumentNullException(nameof(engine));
-            if (cash < 0 || lastEconomyUtcTicks < 0) throw new ArgumentOutOfRangeException(nameof(cash));
-            EngineId = engine.instanceId;
-            EngineModel = engine.vehicleDefinitionId;
-            EngineName = engine.customName;
-            Car = car == null ? null : new CheckoutCarCoreWitness(car);
-            Cash = cash;
-            LastEconomyTicks = lastEconomyUtcTicks;
-        }
-
-        internal bool Matches(PlayerProfile owner, EngineAssemblyInstance engine)
-            => owner.cash == Cash && owner.lastEconomyUtcTicks == LastEconomyTicks &&
-                (Car == null ? owner.SelectedCar == null : Car.Matches(owner.SelectedCar)) &&
-                engine != null && engine.instanceId == EngineId && engine.vehicleDefinitionId == EngineModel && engine.customName == EngineName;
-    }
-
     /// <summary>Detached scoped row changes for a direct physical inventory move.</summary>
     internal sealed class TypedInventoryMoveWrite
     {
@@ -49,12 +24,12 @@ namespace DragLab.Infrastructure
         internal string OperationId { get; }
         internal TypedStateRecord OperationReceipt { get; }
         internal TypedStateRecord Schema8OperationReceipt { get; }
-        internal TypedInventoryMoveOwnerFacts OwnerFacts { get; }
+        internal TypedGarageWriteWitness OwnerFacts { get; }
         internal SqliteStateOwnerReceipt NextOwner { get; }
 
         internal TypedInventoryMoveWrite(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt expectedOwner,
             string carId, TypedStateRecord enginePlacement, IReadOnlyList<CheckoutRowDelta> rows,
-            string operationId, long acceptedTick, TypedInventoryMoveOwnerFacts ownerFacts = null)
+            string operationId, long acceptedTick, TypedGarageWriteWitness ownerFacts = null)
         {
             ExpectedBinding = binding ?? throw new ArgumentNullException(nameof(binding));
             ExpectedOwner = expectedOwner ?? throw new ArgumentNullException(nameof(expectedOwner));
@@ -147,7 +122,7 @@ namespace DragLab.Infrastructure
             byte[] original = sha.ComputeHash(CanonicalIntent(identity, CarId, EnginePlacement, Rows));
             OperationReceipt = CreateOperationReceipt(identity, acceptedTick, sha, original, 1);
             if (ownerFacts != null)
-                Schema8OperationReceipt = CreateOperationReceipt(identity, acceptedTick, sha, GarageIntent(original), 2);
+                Schema8OperationReceipt = CreateOperationReceipt(identity, acceptedTick, sha, OwnerFacts.BindIntent("inventory_move_intent", original), 2);
         }
 
         TypedStateRecord CreateOperationReceipt(StateCommandIdentity identity, long acceptedTick, SHA256 sha, byte[] digest, int version)
@@ -171,38 +146,6 @@ namespace DragLab.Infrastructure
                 TypedStateField.Null("domain_receipt_id")
             };
             return new TypedStateRecord(TypedCheckoutReceiptRecords.OperationTable, TypedCheckoutReceiptRecords.Key(identity), fields);
-        }
-
-        byte[] GarageIntent(byte[] original)
-        {
-            var fields = new List<TypedStateField>
-            {
-                TypedStateField.Blob("original_intent", original),
-                TypedStateField.Text("engine_model", OwnerFacts.EngineModel),
-                Text("engine_name", OwnerFacts.EngineName),
-                TypedStateField.Int64("cash", OwnerFacts.Cash),
-                TypedStateField.Int64("economy_ticks", OwnerFacts.LastEconomyTicks)
-            };
-            var car = OwnerFacts.Car;
-            if (car != null)
-            {
-                fields.Add(TypedStateField.Text("car_model", car.VehicleId));
-                fields.Add(TypedStateField.Text("chassis_id", car.ChassisId));
-                fields.Add(Text("garage_job_id", car.GarageJobId));
-                fields.Add(Text("mounted_engine_id", car.EngineId));
-                fields.Add(TypedStateField.Int64("installed_version", car.InstalledVersion));
-                fields.Add(TypedStateField.Int64("fuel_initialized", car.FuelInitialized ? 1 : 0));
-                if (car.Fuel != null)
-                {
-                    fields.Add(TypedStateField.Int64("fuel_litres_bits", BitConverter.DoubleToInt64Bits(car.Fuel.Litres)));
-                    fields.Add(TypedStateField.Int64("fuel_cumulative_used_bits", BitConverter.DoubleToInt64Bits(car.Fuel.CumulativeUsedLitres)));
-                    fields.Add(TypedStateField.Int64("fuel_flow_bits", BitConverter.DoubleToInt64Bits(car.Fuel.FlowLitresPerSecond)));
-                }
-            }
-            return new TypedStateRecord("inventory_move_intent", "v2", fields).HashBytes();
-
-            TypedStateField Text(string key, string value)
-                => value == null ? TypedStateField.Null(key) : TypedStateField.Text(key, value);
         }
 
         internal static CheckoutRowDelta[] CaptureRows(StoredEnginePartMove move)

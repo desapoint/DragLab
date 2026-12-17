@@ -20,6 +20,7 @@ namespace DragLab.Infrastructure
                 {
                     if (path != Primary(path) || migrations == null || !IsDatabase(path))
                         return MemberFailure(TypedInventoryMoveStatus.Unknown, command.ExpectedOwner, "Selected member installation database is unavailable.");
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     using var db = new SqliteNative(path, create: false);
                     db.Exec("BEGIN IMMEDIATE");
                     string beforeDigest = null, afterDigest = null;
@@ -28,37 +29,36 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("member-install:after-begin");
-                        int schema = VerifySelectedCommandAuthority(db, path);
-                        long generation = VerifyMigrationClock(db, "reset_generation", true);
-                        long commit = VerifyMigrationClock(db, "commit_id", true);
-                        long ledger = VerifyMigrationClock(db, "ledger_revision", true);
-                        long content = VerifyMigrationClock(db, "content_revision", true);
-                        string physics = Meta(db, "physics_identity");
-                        ResolveResetIntent(path, generation, commit);
-                        var observed = new SqliteStateOwnerReceipt(commit, generation, ledger, content, physics);
-                        if (generation == command.ExpectedBinding.ResetGeneration && generation >= ResetFloor(path) && HasExactMemberReceipt(db, command))
+                        int schema = VerifyCheckoutSchema(db, path);
+                        var observed = ReadScopedWriteOwner(db);
+                        long generation = observed.Generation;
+                        ResolveResetIntent(path, generation, observed.CommitId);
+                        if (generation == command.ExpectedBinding.ResetGeneration && generation >= ResetFloor(path) &&
+                            HasExactMemberReceipt(db, command, schema, out bool predecessor))
                         {
-                            var replay = ConfirmMemberReceipt(db, command, observed, null);
+                            var replay = ConfirmMemberReceipt(db, command, observed, null, schema, predecessor);
+                            VerifyScopedWriteResetFence(path, generation);
                             db.Exec("COMMIT");
                             InvalidateRowsAfterTypedCommit(path, observed.CommitId);
                             ScheduleBackup(path, schema);
                             return replay;
                         }
-                        if (!SameMemberOwner(observed, command.ExpectedOwner) || generation != command.ExpectedBinding.ResetGeneration || generation < ResetFloor(path))
+                        if (!SameScopedWriteOwner(observed, command.ExpectedOwner) || generation != command.ExpectedBinding.ResetGeneration || generation < ResetFloor(path))
                         {
                             db.Exec("ROLLBACK");
                             return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Stale, command.ExpectedOwner, observed, "Selected member installation owner changed.");
                         }
                         ownerVerified = true;
                         VerifyCheckoutBaselineFence(db, command.ExpectedBinding, command.ExpectedOwner, command.CarId, allowNoCar: command.CarId == null);
+                        if (schema == SelectedSchema8Version)
+                            VerifyScopedGarageWrite(db, command.CarId, command.DetachedEngineId, command.OwnerFacts, requireReview: true);
+                        if (command.Purchase != null)
+                            VerifyPurchasedMemberIdentity(db, command.Purchase.NewMemberId, schema);
                         var rows = WithDurableMemberOrders(db, command);
                         rows = WithMemberPurchaseStock(db, command, rows);
                         VerifyMemberInputs(db, command, rows);
                         var economy = ReadCheckoutEconomy(db);
-                        VerifyCheckoutRow(db, economy, economy, true);
-                        var savedEconomy = SqliteEconomyState.FromStateRecord(economy);
-                        if (savedEconomy.Revision != ledger || command.Purchase != null && savedEconomy.Cash != command.Purchase.CashBefore)
-                            throw new InvalidDataException("Member installation economy cash or revision differs from its accepted quote.");
+                        var savedEconomy = VerifyMemberEconomy(db, command, economy, schema, observed.LedgerRevision, after: false);
                         byte[] aggregate = ReadCheckoutAggregate(db);
                         beforeDigest = Hex(aggregate);
                         if (MemberInstallationHoldConflict(db, command, rows) is string conflict)
@@ -73,21 +73,21 @@ namespace DragLab.Infrastructure
                         VerifyMemberResult(db, command, rows);
                         FailureInjection?.Invoke("member-install:after-state-rows");
 
-                        long nextCommit = checked(commit + 1), nextLedger = checked(ledger + 1);
+                        next = command.NextOwner;
+                        long nextCommit = next.CommitId, nextLedger = next.LedgerRevision;
                         int nextCash = command.Purchase == null ? savedEconomy.Cash : command.Purchase.CashAfter;
                         var nextEconomy = new SqliteEconomyState(nextCash, nextLedger, savedEconomy.LastEconomyUtcTicks).AsStateRecord();
                         UpsertTypedRecord(db, nextEconomy);
                         ReplaceCheckoutIntegrity(db, economy, nextEconomy, aggregate);
-                        var receipt = command.OperationReceipt;
+                        var receipt = schema == SelectedSchema8Version ? command.Schema8OperationReceipt : command.OperationReceipt;
                         InsertTypedRecords(db, new[] { receipt });
                         ReplaceCheckoutIntegrity(db, null, receipt, aggregate);
                         afterDigest = Hex(aggregate);
                         SetMeta(db, "records_digest", afterDigest);
                         SetMeta(db, "commit_id", nextCommit.ToString(CultureInfo.InvariantCulture));
                         SetMeta(db, "ledger_revision", nextLedger.ToString(CultureInfo.InvariantCulture));
-                        next = new SqliteStateOwnerReceipt(nextCommit, generation, nextLedger, content, physics);
                         FailureInjection?.Invoke("member-install:before-commit");
-                        if (generation < ResetFloor(path)) throw new InvalidDataException("Member installation was fenced by a newer reset.");
+                        VerifyScopedWriteResetFence(path, generation);
                         db.Exec("COMMIT");
                         committed = true;
                         InvalidateRowsAfterTypedCommit(path, nextCommit);
@@ -114,7 +114,7 @@ namespace DragLab.Infrastructure
 
         internal static TypedInventoryMoveOutcome ReconcileMemberInstallation(TypedMemberInstallationWrite command, TypedInventoryMoveOutcome prior)
         {
-            if (command == null || prior?.Status != TypedInventoryMoveStatus.Unknown || !SameMemberOwner(command.ExpectedOwner, prior.ExpectedOwner))
+            if (command == null || prior?.Status != TypedInventoryMoveStatus.Unknown || !SameScopedWriteOwner(command.ExpectedOwner, prior.ExpectedOwner))
                 return MemberFailure(TypedInventoryMoveStatus.Unknown, command?.ExpectedOwner, "Member installation reconciliation proof is incomplete.");
             string path = command.ExpectedBinding.CanonicalPath;
             try
@@ -122,30 +122,32 @@ namespace DragLab.Infrastructure
                 lock (gate)
                 {
                     if (path != Primary(path) || migrations == null || !IsDatabase(path)) return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, command.ExpectedOwner, prior.NextOwner, "Selected member installation database is unavailable.", prior.BeforeDigest, prior.AfterDigest);
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     using var db = new SqliteNative(path, true, create: false);
                     db.Exec("BEGIN DEFERRED");
                     try
                     {
                         FailureInjection?.Invoke("member-install:reconcile");
-                        int schema = VerifySelectedCommandAuthority(db, path);
-                        long generation = VerifyMigrationClock(db, "reset_generation", true), commit = VerifyMigrationClock(db, "commit_id", true);
-                        long ledger = VerifyMigrationClock(db, "ledger_revision", true), content = VerifyMigrationClock(db, "content_revision", true);
-                        var current = new SqliteStateOwnerReceipt(commit, generation, ledger, content, Meta(db, "physics_identity"));
+                        int schema = VerifyCheckoutSchema(db, path);
+                        var current = ReadScopedWriteOwner(db);
+                        long generation = current.Generation;
                         string digest = Meta(db, "records_digest");
                         if (generation != command.ExpectedBinding.ResetGeneration || generation < ResetFloor(path))
                             return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Stale, command.ExpectedOwner, current, "Save generation changed during member installation.", prior.BeforeDigest, prior.AfterDigest);
-                        if (HasExactMemberReceipt(db, command))
+                        if (HasExactMemberReceipt(db, command, schema, out bool predecessor))
                         {
-                            var recovered = ConfirmMemberReceipt(db, command, current, prior);
+                            var recovered = ConfirmMemberReceipt(db, command, current, prior, schema, predecessor);
+                            VerifyScopedWriteResetFence(path, generation);
                             db.Exec("COMMIT"); InvalidateRowsAfterTypedCommit(path, current.CommitId); ScheduleBackup(path, schema); return recovered;
                         }
-                        if (IsMemberBeforeState(db, command, current, digest, prior.BeforeDigest))
+                        if (IsMemberBeforeState(db, command, current, digest, prior.BeforeDigest, schema))
                         {
+                            VerifyScopedWriteResetFence(path, generation);
                             db.Exec("COMMIT");
                             return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.RolledBack, command.ExpectedOwner, current, prior.Error, digest, digest);
                         }
                         db.Exec("COMMIT");
-                        bool same = SameMemberOwner(current, command.ExpectedOwner);
+                        bool same = SameScopedWriteOwner(current, command.ExpectedOwner);
                         bool unchanged = same && prior.BeforeDigest != null && digest == prior.BeforeDigest;
                         return new TypedInventoryMoveOutcome(same ? (unchanged ? TypedInventoryMoveStatus.Stale : TypedInventoryMoveStatus.Unknown) : TypedInventoryMoveStatus.Stale,
                             command.ExpectedOwner, current, same ? (unchanged ? "Member installation baseline rows changed." : "Member installation state could not be proven.") : "Selected owner advanced without the exact member installation receipt.", prior.BeforeDigest, prior.AfterDigest);
@@ -154,6 +156,62 @@ namespace DragLab.Infrastructure
                 }
             }
             catch (Exception error) { return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Unknown, command.ExpectedOwner, prior.NextOwner, error.Message, prior.BeforeDigest, prior.AfterDigest); }
+        }
+
+        internal static bool VerifyRecoveredMemberInstallation(TypedMemberInstallationWrite command,
+            TypedInventoryMoveOutcome outcome, SqliteStateOwnerReceipt recovered)
+        {
+            if (command == null || outcome?.Status != TypedInventoryMoveStatus.Committed || recovered == null ||
+                !SameScopedWriteOwner(outcome.ExpectedOwner, command.ExpectedOwner) ||
+                !SameScopedWriteOwner(outcome.NextOwner, command.NextOwner)) return false;
+            string path = command.ExpectedBinding.CanonicalPath;
+            try
+            {
+                lock (gate)
+                {
+                    if (path != Primary(path) || migrations == null || !IsDatabase(path)) return false;
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
+                    using var db = new SqliteNative(path, true, create: false);
+                    db.Exec("BEGIN DEFERRED");
+                    try
+                    {
+                        int schema = VerifyCheckoutSchema(db, path);
+                        if (!SameScopedWriteOwner(ReadScopedWriteOwner(db), recovered) ||
+                            !HasExactMemberReceipt(db, command, schema, out bool predecessor)) return false;
+                        ConfirmMemberReceipt(db, command, recovered, outcome, schema, predecessor);
+                        VerifyScopedWriteResetFence(path, recovered.Generation);
+                        db.Exec("COMMIT");
+                        return true;
+                    }
+                    finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+                }
+            }
+            catch { return false; }
+        }
+
+        static SqliteEconomyState VerifyMemberEconomy(SqliteNative db, TypedMemberInstallationWrite command,
+            TypedStateRecord economy, int schema, long revision, bool after)
+        {
+            VerifyCheckoutRow(db, economy, economy, true);
+            var saved = SqliteEconomyState.FromStateRecord(economy);
+            var reviewed = schema == SelectedSchema8Version ? command.OwnerFacts : null;
+            int? expectedCash = command.Purchase == null ? reviewed?.Cash :
+                after ? command.Purchase.CashAfter : command.Purchase.CashBefore;
+            if (saved.Revision != revision || expectedCash.HasValue && saved.Cash != expectedCash.Value ||
+                reviewed != null && saved.LastEconomyUtcTicks != reviewed.LastEconomyTicks)
+                throw new InvalidDataException("Member installation economy differs from the reviewed balance and revision.");
+            return saved;
+        }
+
+        static void VerifyPurchasedMemberIdentity(SqliteNative db, string id, int schema)
+        {
+            if (db.Scalar("SELECT 1 FROM owners WHERE id=? " +
+                "UNION ALL SELECT 1 FROM part_hardware WHERE part_id=? " +
+                "UNION ALL SELECT 1 FROM part_members WHERE member_id=? " +
+                "UNION ALL SELECT 1 FROM parts_dealer_listings WHERE listing_id=? LIMIT 1", id, id, id, id) != null)
+                throw new InvalidDataException("The purchased member identity is already in use.");
+            if (schema == SelectedSchema8Version)
+                VerifyCheckoutIndependentIdentity(db, id);
         }
 
         static CheckoutRowDelta[] WithDurableMemberOrders(SqliteNative db, TypedMemberInstallationWrite command)
@@ -214,29 +272,7 @@ namespace DragLab.Infrastructure
                 purchase.Quote.LocalUnits != 0 || purchase.ShelfDeliveryPercent != 10)
                 throw new InvalidDataException("Member purchase without a shelf cannot consume local stock.");
 
-            int held = 0;
-            var holdRows = ReadCartHoldRows(db);
-            bool hasActiveHold = VerifyCheckoutHoldState(db, holdRows);
-            if (holdRows.Length != 0 && !hasActiveHold)
-            {
-                var currentEpoch = checked((int)epoch.ReadInt64("completed_runs"));
-                var savedHold = TypedCartHoldRecords.Restore(holdRows, checked((int)purchase.MarketGeneration), currentEpoch);
-                // Expired reservations are authenticated but do not reduce the available shelf.
-                if (savedHold == null) throw new InvalidDataException("Member purchase cart reservation is invalid.");
-            }
-            if (hasActiveHold)
-            {
-                var state = TypedCartHoldRecords.Restore(holdRows, checked((int)purchase.MarketGeneration), checked((int)epoch.ReadInt64("completed_runs")));
-                var definitions = new HashSet<string>(purchase.ShelfDefinitions, StringComparer.Ordinal) { purchase.DefinitionId };
-                var active = state.supply.Select((row, index) => new { Row = row, Index = index })
-                    .Where(item => item.Row != null && item.Row.generation == purchase.MarketGeneration && definitions.Contains(item.Row.definitionId)).ToArray();
-                if (active.Length != purchase.ActiveHolds.Length || active.Where((item, index) =>
-                    item.Index != purchase.ActiveHolds[index].SupplyOrdinal || item.Row.definitionId != purchase.ActiveHolds[index].DefinitionId ||
-                    item.Row.generation != purchase.ActiveHolds[index].Generation || item.Row.units != purchase.ActiveHolds[index].Units).Any())
-                    throw new InvalidDataException("Member purchase active cart hold witness changed.");
-                held = active.Sum(item => item.Row.units);
-            }
-            else if (purchase.ActiveHolds.Length != 0) throw new InvalidDataException("Member purchase claims cart holds that are no longer active.");
+            int held = VerifyMemberPurchaseHolds(db, purchase, epoch);
             int expectedAvailable = stock == null ? 0 : Math.Max(0, checked(purchase.ShelfUnits - held));
             if (purchase.EffectiveAvailableUnits != expectedAvailable)
                 throw new InvalidDataException("Member purchase effective local stock differs from authenticated holds.");
@@ -281,17 +317,42 @@ namespace DragLab.Infrastructure
             return rows.Concat(stockDeltas).ToArray();
         }
 
+        static int VerifyMemberPurchaseHolds(SqliteNative db, TypedMemberPurchase purchase, TypedStateRecord epoch)
+        {
+            int held = 0;
+            var holdRows = ReadCartHoldRows(db);
+            bool hasActiveHold = VerifyCheckoutHoldState(db, holdRows);
+            if (holdRows.Length != 0 && !hasActiveHold)
+            {
+                var currentEpoch = checked((int)epoch.ReadInt64("completed_runs"));
+                var savedHold = TypedCartHoldRecords.Restore(holdRows, checked((int)purchase.MarketGeneration), currentEpoch);
+                // Expired reservations are authenticated but do not reduce the available shelf.
+                if (savedHold == null) throw new InvalidDataException("Member purchase cart reservation is invalid.");
+            }
+            if (hasActiveHold)
+            {
+                var state = TypedCartHoldRecords.Restore(holdRows, checked((int)purchase.MarketGeneration), checked((int)epoch.ReadInt64("completed_runs")));
+                var definitions = new HashSet<string>(purchase.ShelfDefinitions, StringComparer.Ordinal) { purchase.DefinitionId };
+                var active = state.supply.Select((row, index) => new { Row = row, Index = index })
+                    .Where(item => item.Row != null && item.Row.generation == purchase.MarketGeneration && definitions.Contains(item.Row.definitionId)).ToArray();
+                if (active.Length != purchase.ActiveHolds.Length || active.Where((item, index) =>
+                    item.Index != purchase.ActiveHolds[index].SupplyOrdinal || item.Row.definitionId != purchase.ActiveHolds[index].DefinitionId ||
+                    item.Row.generation != purchase.ActiveHolds[index].Generation || item.Row.units != purchase.ActiveHolds[index].Units).Any())
+                    throw new InvalidDataException("Member purchase active cart hold witness changed.");
+                held = active.Sum(item => item.Row.units);
+            }
+            else if (purchase.ActiveHolds.Length != 0) throw new InvalidDataException("Member purchase claims cart holds that are no longer active.");
+            return held;
+        }
+
         static void VerifyMemberPurchasePostState(SqliteNative db, TypedMemberInstallationWrite command)
         {
             var purchase = command.Purchase;
             if (purchase == null) return;
-            var economy = ReadCheckoutEconomy(db);
-            VerifyCheckoutRow(db, economy, economy, true);
-            if (economy.ReadInt64("cash") != purchase.CashAfter || economy.ReadInt64("revision") != command.NextOwner.LedgerRevision)
-                throw new InvalidDataException("Paid member installation cash or ledger revision differs from its receipt.");
             var epoch = Schema4CheckoutTables.ReadScopedGroup(db, TypedMarketRecords.EpochTable, ("singleton", 1L)).Single();
             VerifyCheckoutRow(db, epoch, epoch, true);
             if (epoch.ReadInt64("market_generation") != purchase.MarketGeneration) throw new InvalidDataException("Paid member installation market epoch changed.");
+            VerifyMemberPurchaseHolds(db, purchase, epoch);
             if (purchase.ShelfOrdinal >= 0)
             {
                 var positions = purchase.StockDeltas.SelectMany(delta => delta.Positions).DefaultIfEmpty(purchase.ShelfOrdinal).Distinct().ToArray();
@@ -318,7 +379,7 @@ namespace DragLab.Infrastructure
             => row == null ? null : new TypedStateRecord(row.TableName, row.RecordKey,
                 row.Fields().Select(field => field.Name == "owned_order" ? (order ?? field) : field).ToArray());
 
-        static void VerifyMemberInputs(SqliteNative db, TypedMemberInstallationWrite command, IReadOnlyList<CheckoutRowDelta> rows)
+        static void VerifyMemberPlacement(SqliteNative db, TypedMemberInstallationWrite command)
         {
             VerifyCheckoutRow(db, command.TargetPlacement, Schema4CheckoutTables.ReadScopedRow(db, command.TargetPlacement), true);
             VerifyCheckoutRow(db, command.TargetBinding, Schema4CheckoutTables.ReadScopedRow(db, command.TargetBinding), true);
@@ -327,6 +388,11 @@ namespace DragLab.Infrastructure
                 var link = command.TargetPlacement;
                 if (link.ReadText("car_id") != command.CarId) throw new InvalidDataException("Selected car engine binding changed.");
             }
+        }
+
+        static void VerifyMemberInputs(SqliteNative db, TypedMemberInstallationWrite command, IReadOnlyList<CheckoutRowDelta> rows)
+        {
+            VerifyMemberPlacement(db, command);
             foreach (var delta in rows)
             {
                 var actual = Schema4CheckoutTables.ReadScopedRow(db, delta.Key);
@@ -422,40 +488,65 @@ namespace DragLab.Infrastructure
             return null;
         }
 
-        static bool IsMemberBeforeState(SqliteNative db, TypedMemberInstallationWrite command, SqliteStateOwnerReceipt current, string digest, string expected)
+        static bool IsMemberBeforeState(SqliteNative db, TypedMemberInstallationWrite command, SqliteStateOwnerReceipt current,
+            string digest, string expected, int schema)
         {
-            if (!SameMemberOwner(current, command.ExpectedOwner)) return false;
-            try { VerifyCheckoutBaselineFence(db, command.ExpectedBinding, command.ExpectedOwner, command.CarId, allowNoCar: command.CarId == null); var rows = WithMemberPurchaseStock(db, command, WithDurableMemberOrders(db, command)); VerifyMemberInputs(db, command, rows); var economy = ReadCheckoutEconomy(db); return (command.Purchase == null || economy.ReadInt64("cash") == command.Purchase.CashBefore) && digest == Hex(ReadCheckoutAggregate(db)) && (expected == null || digest == expected); }
+            if (!SameScopedWriteOwner(current, command.ExpectedOwner)) return false;
+            try
+            {
+                VerifyCheckoutBaselineFence(db, command.ExpectedBinding, command.ExpectedOwner, command.CarId, allowNoCar: command.CarId == null);
+                if (schema == SelectedSchema8Version)
+                    VerifyScopedGarageWrite(db, command.CarId, command.DetachedEngineId, command.OwnerFacts, requireReview: false);
+                VerifyMemberInputs(db, command, WithMemberPurchaseStock(db, command, WithDurableMemberOrders(db, command)));
+                VerifyMemberEconomy(db, command, ReadCheckoutEconomy(db), schema, current.LedgerRevision, after: false);
+                return digest == Hex(ReadCheckoutAggregate(db)) && (expected == null ||
+                    ScopedWriteHandoffDigestMatches(db, command.ExpectedBinding.CanonicalPath, current, schema, digest, expected));
+            }
             catch (InvalidDataException) { return false; }
         }
 
-        static bool HasExactMemberReceipt(SqliteNative db, TypedMemberInstallationWrite command)
+        static bool HasExactMemberReceipt(SqliteNative db, TypedMemberInstallationWrite command, int schema, out bool predecessor)
         {
-            string table = TypedCheckoutReceiptRecords.OperationTable;
-            var rows = db.Query("SELECT " + TypedCheckoutReceiptRecords.Columns(table) + " FROM " + table + " WHERE save_slot=? AND reset_generation=? AND operation_id=? LIMIT 2", command.ExpectedBinding.SaveSlot, command.ExpectedBinding.ResetGeneration, command.OperationId);
-            if (rows.Count == 0) { VerifyCheckoutRow(db, command.OperationReceipt, null, true, null); return false; }
-            if (rows.Count != 1) throw new InvalidDataException("Member installation operation identity is ambiguous.");
-            var actual = CreateTypedRecord(table, rows[0]);
-            VerifyCheckoutRow(db, command.OperationReceipt, actual, true); return true;
+            predecessor = false;
+            var actual = ReadScopedOperationReceipt(db, command.OperationReceipt);
+            if (actual == null)
+            {
+                VerifyCheckoutRow(db, command.OperationReceipt, null, true, null);
+                return false;
+            }
+            predecessor = schema == SelectedSchema8Version && actual.ReadInt64("intent_version") == 1;
+            var expected = schema == SelectedSchema8Version && !predecessor ? command.Schema8OperationReceipt : command.OperationReceipt;
+            if (expected == null)
+                throw new InvalidDataException("The member installation receipt lacks its reviewed garage facts.");
+            VerifyCheckoutRow(db, expected, actual, true);
+            return true;
         }
 
-        static TypedInventoryMoveOutcome ConfirmMemberReceipt(SqliteNative db, TypedMemberInstallationWrite command, SqliteStateOwnerReceipt current, TypedInventoryMoveOutcome prior)
+        static TypedInventoryMoveOutcome ConfirmMemberReceipt(SqliteNative db, TypedMemberInstallationWrite command,
+            SqliteStateOwnerReceipt current, TypedInventoryMoveOutcome prior, int schema, bool predecessor)
         {
             var next = command.NextOwner;
             if (current.Generation != next.Generation || current.CommitId < next.CommitId || current.LedgerRevision < next.LedgerRevision || current.ContentRevision != next.ContentRevision || current.PhysicsIdentity != next.PhysicsIdentity)
                 throw new InvalidDataException("Member installation receipt is outside the selected owner versions.");
             string digest = Hex(ReadCheckoutAggregate(db)); bool advanced = current.CommitId > next.CommitId;
+            if (predecessor)
+                VerifyScopedPredecessorReceipt(db, command.ExpectedBinding.CanonicalPath, command.OperationReceipt,
+                    next, current, digest, prior?.AfterDigest, advanced);
             if (!advanced)
             {
                 VerifyCheckoutBaselineFence(db, command.ExpectedBinding, next, command.CarId, allowNoCar: command.CarId == null);
-                if (prior?.AfterDigest != null && prior.AfterDigest != digest) throw new InvalidDataException("Member installation receipt does not match its committed digest.");
+                if (schema == SelectedSchema8Version)
+                    VerifyScopedGarageWrite(db, command.CarId, command.DetachedEngineId, command.OwnerFacts, requireReview: !predecessor);
+                if (!predecessor && prior?.AfterDigest != null && prior.AfterDigest != digest)
+                    throw new InvalidDataException("Member installation receipt does not match its committed digest.");
+                VerifyMemberPlacement(db, command);
                 VerifyMemberResult(db, command, command.Rows, allowDurableOrderRebase: true);
+                VerifyMemberEconomy(db, command, ReadCheckoutEconomy(db), schema, next.LedgerRevision, after: true);
                 VerifyMemberPurchasePostState(db, command);
             }
             return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.Committed, command.ExpectedOwner, next, null, prior?.BeforeDigest, advanced ? prior?.AfterDigest : digest, advanced);
         }
 
-        static bool SameMemberOwner(SqliteStateOwnerReceipt a, SqliteStateOwnerReceipt b) => a != null && b != null && a.CommitId == b.CommitId && a.Generation == b.Generation && a.LedgerRevision == b.LedgerRevision && a.ContentRevision == b.ContentRevision && a.PhysicsIdentity == b.PhysicsIdentity;
         static string OptionalMemberText(TypedStateRecord row, string name)
         {
             if (row == null) return null;

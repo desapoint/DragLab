@@ -34,20 +34,20 @@ namespace DragLab.Infrastructure
                     {
                         FailureInjection?.Invoke("inventory-move:after-begin");
                         int schema = VerifyCheckoutSchema(db, path);
-                        var observed = ReadInventoryMoveOwner(db);
+                        var observed = ReadScopedWriteOwner(db);
                         long generation = observed.Generation;
                         ResolveResetIntent(path, generation, observed.CommitId);
                         if (generation == command.ExpectedBinding.ResetGeneration && generation >= ResetFloor(path) &&
                             HasExactInventoryMoveReceipt(db, command, schema, out bool predecessor))
                         {
                             var replay = ConfirmInventoryMoveReceipt(db, command, observed, null, schema, predecessor);
-                            VerifyInventoryMoveResetFence(path, generation);
+                            VerifyScopedWriteResetFence(path, generation);
                             db.Exec("COMMIT");
                             InvalidateRowsAfterTypedCommit(path, observed.CommitId);
                             ScheduleBackup(path, schema);
                             return replay;
                         }
-                        if (!SameInventoryMoveOwner(observed, command.ExpectedOwner) || generation != command.ExpectedBinding.ResetGeneration ||
+                        if (!SameScopedWriteOwner(observed, command.ExpectedOwner) || generation != command.ExpectedBinding.ResetGeneration ||
                             generation < ResetFloor(path))
                         {
                             db.Exec("ROLLBACK");
@@ -92,7 +92,7 @@ namespace DragLab.Infrastructure
                         SetMeta(db, "commit_id", nextCommit.ToString(CultureInfo.InvariantCulture));
                         SetMeta(db, "ledger_revision", nextLedger.ToString(CultureInfo.InvariantCulture));
                         FailureInjection?.Invoke("inventory-move:before-commit");
-                        VerifyInventoryMoveResetFence(path, generation);
+                        VerifyScopedWriteResetFence(path, generation);
                         db.Exec("COMMIT");
                         committed = true;
                         InvalidateRowsAfterTypedCommit(path, nextCommit);
@@ -137,7 +137,7 @@ namespace DragLab.Infrastructure
             TypedInventoryMoveOutcome prior)
         {
             if (command == null || prior?.Status != TypedInventoryMoveStatus.Unknown ||
-                !SameInventoryMoveOwner(command.ExpectedOwner, prior.ExpectedOwner))
+                !SameScopedWriteOwner(command.ExpectedOwner, prior.ExpectedOwner))
                 return MoveFailure(TypedInventoryMoveStatus.Unknown, command?.ExpectedOwner,
                     "Inventory move reconciliation proof is incomplete.");
             string path = command.ExpectedBinding.CanonicalPath;
@@ -156,7 +156,7 @@ namespace DragLab.Infrastructure
                     {
                         FailureInjection?.Invoke("inventory-move:reconcile");
                         int schema = VerifyCheckoutSchema(db, path);
-                        var current = ReadInventoryMoveOwner(db);
+                        var current = ReadScopedWriteOwner(db);
                         long generation = current.Generation;
                         string digest = Meta(db, "records_digest");
                         if (generation != command.ExpectedBinding.ResetGeneration || generation < ResetFloor(path))
@@ -166,7 +166,7 @@ namespace DragLab.Infrastructure
                         if (HasExactInventoryMoveReceipt(db, command, schema, out bool predecessor))
                         {
                             var recovered = ConfirmInventoryMoveReceipt(db, command, current, prior, schema, predecessor);
-                            VerifyInventoryMoveResetFence(path, generation);
+                            VerifyScopedWriteResetFence(path, generation);
                             db.Exec("COMMIT");
                             InvalidateRowsAfterTypedCommit(path, current.CommitId);
                             ScheduleBackup(path, schema);
@@ -174,13 +174,13 @@ namespace DragLab.Infrastructure
                         }
                         if (IsInventoryMoveBeforeState(db, command, current, digest, prior.BeforeDigest, schema))
                         {
-                            VerifyInventoryMoveResetFence(path, generation);
+                            VerifyScopedWriteResetFence(path, generation);
                             db.Exec("COMMIT");
                             return new TypedInventoryMoveOutcome(TypedInventoryMoveStatus.RolledBack,
                                 command.ExpectedOwner, current, prior.Error, digest, digest);
                         }
                         db.Exec("COMMIT");
-                        bool sameOwner = SameInventoryMoveOwner(current, command.ExpectedOwner);
+                        bool sameOwner = SameScopedWriteOwner(current, command.ExpectedOwner);
                         bool unchangedDigest = sameOwner && prior.BeforeDigest != null && digest == prior.BeforeDigest;
                         return new TypedInventoryMoveOutcome(sameOwner ? (unchangedDigest ? TypedInventoryMoveStatus.Stale : TypedInventoryMoveStatus.Unknown) : TypedInventoryMoveStatus.Stale,
                             command.ExpectedOwner, current, sameOwner ? (unchangedDigest ? "Inventory move baseline rows changed." : "Inventory move state could not be proven.") : "Selected owner advanced without the exact inventory move proof.",
@@ -200,8 +200,8 @@ namespace DragLab.Infrastructure
             TypedInventoryMoveOutcome outcome, SqliteStateOwnerReceipt recovered)
         {
             if (command == null || outcome?.Status != TypedInventoryMoveStatus.Committed ||
-                !SameInventoryMoveOwner(outcome.ExpectedOwner, command.ExpectedOwner) ||
-                !SameInventoryMoveOwner(outcome.NextOwner, command.NextOwner) || recovered == null)
+                !SameScopedWriteOwner(outcome.ExpectedOwner, command.ExpectedOwner) ||
+                !SameScopedWriteOwner(outcome.NextOwner, command.NextOwner) || recovered == null)
                 return false;
             string path = command.ExpectedBinding.CanonicalPath;
             try
@@ -215,11 +215,11 @@ namespace DragLab.Infrastructure
                     try
                     {
                         int schema = VerifyCheckoutSchema(db, path);
-                        VerifyInventoryMoveResetFence(path, recovered.Generation);
-                        if (!SameInventoryMoveOwner(ReadInventoryMoveOwner(db), recovered) ||
+                        VerifyScopedWriteResetFence(path, recovered.Generation);
+                        if (!SameScopedWriteOwner(ReadScopedWriteOwner(db), recovered) ||
                             !HasExactInventoryMoveReceipt(db, command, schema, out bool predecessor)) return false;
                         var verified = ConfirmInventoryMoveReceipt(db, command, recovered, outcome, schema, predecessor);
-                        VerifyInventoryMoveResetFence(path, recovered.Generation);
+                        VerifyScopedWriteResetFence(path, recovered.Generation);
                         db.Exec("COMMIT");
                         return verified.Status == TypedInventoryMoveStatus.Committed;
                     }
@@ -229,42 +229,19 @@ namespace DragLab.Infrastructure
             catch { return false; }
         }
 
-        static SqliteStateOwnerReceipt ReadInventoryMoveOwner(SqliteNative db)
+        static SqliteStateOwnerReceipt ReadScopedWriteOwner(SqliteNative db)
             => new SqliteStateOwnerReceipt(VerifyMigrationClock(db, "commit_id", true),
                 VerifyMigrationClock(db, "reset_generation", true), VerifyMigrationClock(db, "ledger_revision", true),
                 VerifyMigrationClock(db, "content_revision", true), Meta(db, "physics_identity"));
 
-        static void VerifyInventoryMoveResetFence(string path, long generation)
+        static void VerifyScopedWriteResetFence(string path, long generation)
         {
             if (generation < ResetFloor(path))
-                throw new InvalidDataException("Inventory move was fenced by a newer reset.");
+                throw new InvalidDataException("Scoped command was fenced by a newer reset.");
         }
 
         static void VerifyInventoryMoveGarage(SqliteNative db, TypedInventoryMoveWrite command, bool requireReview)
-        {
-            var facts = command.OwnerFacts;
-            if (requireReview && facts == null)
-                throw new InvalidDataException("Inventory move lacks reviewed garage facts. Review the move again.");
-            if (ReadScopedGarageSelection(db) != command.CarId)
-                throw new InvalidDataException("The durable selected car changed after inventory move review.");
-            var engine = ReadScopedGarageCore(db, TypedGarageRecords.EngineTable, command.EnginePlacement.RecordKey, "engine");
-            if (facts != null && (engine.ReadText("definition_id") != facts.EngineModel ||
-                OptionalInventoryMoveText(engine, "custom_name") != facts.EngineName))
-                throw new InvalidDataException("The detached engine identity changed after inventory move review.");
-
-            if (command.CarId == null) return;
-            var car = ReadScopedGarageCore(db, TypedGarageRecords.CarTable, command.CarId, "car");
-            if (facts != null && !TypedGarageRecords.MatchesCartCore(car, facts.Car))
-                throw new InvalidDataException("The selected car identity or fuel changed after inventory move review.");
-            var link = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.CarLinkTable, command.CarId);
-            if (link == null) throw new InvalidDataException("The inventory move car has no durable engine link.");
-            VerifyCheckoutRow(db, link, link, true);
-            string mounted = OptionalInventoryMoveText(link, "engine_assembly_id");
-            if (facts != null && (mounted ?? "") != (facts.Car.EngineId ?? ""))
-                throw new InvalidDataException("The selected car engine changed after inventory move review.");
-            if (!string.IsNullOrEmpty(mounted))
-                VerifyCheckoutMountedGarageEngine(db, command.CarId, car.ReadText("definition_id"), link);
-        }
+            => VerifyScopedGarageWrite(db, command.CarId, command.EnginePlacement.RecordKey, command.OwnerFacts, requireReview);
 
         static SqliteEconomyState VerifyInventoryMoveEconomy(SqliteNative db, TypedInventoryMoveWrite command,
             TypedStateRecord economy, int schema, long revision)
@@ -389,7 +366,7 @@ namespace DragLab.Infrastructure
         static bool IsInventoryMoveBeforeState(SqliteNative db, TypedInventoryMoveWrite command,
             SqliteStateOwnerReceipt current, string digest, string expectedDigest, int schema)
         {
-            if (!SameInventoryMoveOwner(current, command.ExpectedOwner)) return false;
+            if (!SameScopedWriteOwner(current, command.ExpectedOwner)) return false;
             try
             {
                 VerifyCheckoutBaselineFence(db, command.ExpectedBinding, command.ExpectedOwner, command.CarId, allowNoCar: true);
@@ -398,34 +375,29 @@ namespace DragLab.Infrastructure
                 InventoryMoveHoldConflict(db, command);
                 VerifyInventoryMoveEconomy(db, command, ReadCheckoutEconomy(db), schema, current.LedgerRevision);
                 return digest == Hex(ReadCheckoutAggregate(db)) && (expectedDigest == null ||
-                    InventoryMoveDigestMatches(db, command, current, schema, digest, expectedDigest));
+                    ScopedWriteHandoffDigestMatches(db, command.ExpectedBinding.CanonicalPath, current, schema, digest, expectedDigest));
             }
             catch (InvalidDataException) { return false; }
         }
 
-        static bool InventoryMoveDigestMatches(SqliteNative db, TypedInventoryMoveWrite command,
+        static bool ScopedWriteHandoffDigestMatches(SqliteNative db, string path,
             SqliteStateOwnerReceipt current, int schema, string digest, string expectedDigest)
         {
             if (digest == expectedDigest) return true;
             if (schema != SelectedSchema8Version || string.IsNullOrEmpty(expectedDigest)) return false;
             VerifySelectedPrimaryRows(db, schema);
-            return SelectedHandoffDigestMatches(db, command.ExpectedBinding.CanonicalPath, schema, current, digest, expectedDigest);
+            return SelectedHandoffDigestMatches(db, path, schema, current, digest, expectedDigest);
         }
 
         static bool HasExactInventoryMoveReceipt(SqliteNative db, TypedInventoryMoveWrite command, int schema, out bool predecessor)
         {
             predecessor = false;
-            const string table = TypedCheckoutReceiptRecords.OperationTable;
-            var rows = db.Query("SELECT " + TypedCheckoutReceiptRecords.Columns(table) + " FROM " + table +
-                " WHERE save_slot=? AND reset_generation=? AND operation_id=? LIMIT 2", command.ExpectedBinding.SaveSlot,
-                command.ExpectedBinding.ResetGeneration, command.OperationId);
-            if (rows.Count == 0)
+            var actual = ReadScopedOperationReceipt(db, command.OperationReceipt);
+            if (actual == null)
             {
                 VerifyCheckoutRow(db, command.OperationReceipt, null, true, null);
                 return false;
             }
-            if (rows.Count != 1) throw new InvalidDataException("The inventory move operation identity is ambiguous.");
-            var actual = CreateTypedRecord(table, rows[0]);
             predecessor = schema == SelectedSchema8Version && actual.ReadInt64("intent_version") == 1;
             var expected = schema == SelectedSchema8Version && !predecessor ? command.Schema8OperationReceipt : command.OperationReceipt;
             if (expected == null)
@@ -445,7 +417,8 @@ namespace DragLab.Infrastructure
             string digest = Hex(ReadCheckoutAggregate(db));
             bool advanced = current.CommitId > next.CommitId;
             if (predecessor)
-                VerifyPredecessorInventoryMoveReceipt(db, command, current, digest, prior?.AfterDigest, advanced);
+                VerifyScopedPredecessorReceipt(db, command.ExpectedBinding.CanonicalPath, command.OperationReceipt,
+                    next, current, digest, prior?.AfterDigest, advanced);
             if (!advanced)
             {
                 VerifyCheckoutBaselineFence(db, command.ExpectedBinding, next, command.CarId, allowNoCar: true);
@@ -460,34 +433,43 @@ namespace DragLab.Infrastructure
                 next, null, prior?.BeforeDigest, advanced ? prior?.AfterDigest : digest, requiresRecovery: advanced);
         }
 
-        static void VerifyPredecessorInventoryMoveReceipt(SqliteNative db, TypedInventoryMoveWrite command,
-            SqliteStateOwnerReceipt current, string digest, string reported, bool advanced)
+        static TypedStateRecord ReadScopedOperationReceipt(SqliteNative db, TypedStateRecord expected)
         {
-            string path = command.ExpectedBinding.CanonicalPath;
+            const string table = TypedCheckoutReceiptRecords.OperationTable;
+            var rows = db.Query("SELECT " + TypedCheckoutReceiptRecords.Columns(table) + " FROM " + table +
+                " WHERE save_slot=? AND reset_generation=? AND operation_id=? LIMIT 2",
+                expected.ReadText("save_slot"), expected.ReadInt64("reset_generation"), expected.ReadText("operation_id"));
+            if (rows.Count > 1) throw new InvalidDataException("Scoped operation receipt identity is ambiguous.");
+            return rows.Count == 0 ? null : CreateTypedRecord(table, rows[0]);
+        }
+
+        static void VerifyScopedPredecessorReceipt(SqliteNative db, string path, TypedStateRecord expected,
+            SqliteStateOwnerReceipt next, SqliteStateOwnerReceipt current, string digest, string reported, bool advanced)
+        {
             string archive = path + SelectedSchema7RollbackSuffix;
             if (!IsDatabase(archive) || !IsSelfContainedBackup(archive))
-                throw new InvalidDataException("The original inventory move receipt archive is unavailable.");
+                throw new InvalidDataException("The original command receipt archive is unavailable.");
             using var predecessor = new SqliteNative(archive, true, create: false);
             predecessor.Exec("BEGIN DEFERRED");
             ValidateSelectedLogicalContract(predecessor);
             VerifySelectedPrimaryRows(predecessor, SelectedSchema7Version);
-            var archived = ReadInventoryMoveOwner(predecessor);
+            var archived = ReadScopedWriteOwner(predecessor);
             if (archived.Generation != current.Generation || archived.ContentRevision != current.ContentRevision ||
-                archived.PhysicsIdentity != current.PhysicsIdentity || archived.CommitId < command.NextOwner.CommitId ||
-                archived.CommitId > current.CommitId || archived.LedgerRevision < command.NextOwner.LedgerRevision ||
-                archived.LedgerRevision > current.LedgerRevision ||
-                !HasExactInventoryMoveReceipt(predecessor, command, SelectedSchema7Version, out _))
-                throw new InvalidDataException("The inventory move receipt is missing from its authenticated predecessor.");
+                archived.PhysicsIdentity != current.PhysicsIdentity || archived.CommitId < next.CommitId ||
+                archived.CommitId > current.CommitId || archived.LedgerRevision < next.LedgerRevision ||
+                archived.LedgerRevision > current.LedgerRevision)
+                throw new InvalidDataException("The command receipt is outside its authenticated predecessor's owner versions.");
+            VerifyCheckoutRow(predecessor, expected, ReadScopedOperationReceipt(predecessor, expected), true);
             if (advanced) return;
 
             VerifySelectedPrimaryRows(db, SelectedSchema8Version);
             string archiveDigest = Hex(ReadCheckoutAggregate(predecessor));
-            if (!SameInventoryMoveOwner(archived, current) || !SelectedHandoffRetainedRowsMatch(db, predecessor) ||
+            if (!SameScopedWriteOwner(archived, current) || !SelectedHandoffRetainedRowsMatch(db, predecessor) ||
                 reported != null && reported != digest && reported != archiveDigest)
-                throw new InvalidDataException("The migrated inventory move does not match its original committed state.");
+                throw new InvalidDataException("The migrated command does not match its original committed state.");
         }
 
-        static bool SameInventoryMoveOwner(SqliteStateOwnerReceipt left, SqliteStateOwnerReceipt right)
+        static bool SameScopedWriteOwner(SqliteStateOwnerReceipt left, SqliteStateOwnerReceipt right)
             => left != null && right != null && left.CommitId == right.CommitId && left.Generation == right.Generation &&
                 left.LedgerRevision == right.LedgerRevision && left.ContentRevision == right.ContentRevision &&
                 string.Equals(left.PhysicsIdentity, right.PhysicsIdentity, StringComparison.Ordinal);

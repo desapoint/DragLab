@@ -60,7 +60,7 @@ namespace DragLab.Infrastructure
                             return InventorySaleOutcome(TypedCheckoutCommitStatus.Replayed, null, commit);
                         }
 
-                        if (!SameInventoryMoveOwner(actual, command.ExpectedOwner))
+                        if (!SameScopedWriteOwner(actual, command.ExpectedOwner))
                             return InventorySaleOutcome(TypedCheckoutCommitStatus.OutcomeUnknown,
                                 "Save owner advanced without the exact inventory sale receipt.", commit);
 

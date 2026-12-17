@@ -27,12 +27,17 @@ namespace DragLab.Infrastructure
         internal IReadOnlyList<CheckoutRowDelta> Rows { get; }
         internal string OperationId { get; }
         internal TypedStateRecord OperationReceipt { get; }
+        internal TypedStateRecord Schema8OperationReceipt { get; }
         internal SqliteStateOwnerReceipt NextOwner { get; }
         internal TypedMemberPurchase Purchase { get; }
+        internal TypedGarageWriteWitness OwnerFacts { get; }
+        internal string DetachedEngineId => TargetPlacement.TableName == TypedOwnerPlacementRecords.EnginePlacementTable
+            ? TargetPlacement.RecordKey : null;
 
         internal TypedMemberInstallationWrite(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt expectedOwner,
             string carId, TypedStateRecord targetPlacement, TypedStateRecord targetBinding,
-            IReadOnlyList<CheckoutRowDelta> rows, string operationId, long acceptedTick, TypedMemberPurchase purchase = null)
+            IReadOnlyList<CheckoutRowDelta> rows, string operationId, long acceptedTick, TypedMemberPurchase purchase = null,
+            TypedGarageWriteWitness ownerFacts = null)
         {
             ExpectedBinding = binding ?? throw new ArgumentNullException(nameof(binding));
             ExpectedOwner = expectedOwner ?? throw new ArgumentNullException(nameof(expectedOwner));
@@ -69,6 +74,9 @@ namespace DragLab.Infrastructure
                 throw new ArgumentException("Engine placement must identify one detached engine.");
             if (Purchase != null && TargetPlacement.TableName != TypedOwnerPlacementRecords.EnginePlacementTable)
                 throw new ArgumentException("Paid individual member purchase is limited to a detached stored engine.", nameof(purchase));
+            if (ownerFacts != null && (ownerFacts.Car?.CarId != carId || ownerFacts.EngineId != DetachedEngineId ||
+                purchase != null && purchase.CashBefore != ownerFacts.Cash))
+                throw new ArgumentException("Reviewed garage facts do not match the selected car, target engine, or purchase balance.", nameof(ownerFacts));
             if (rows == null || rows.Count == 0) throw new ArgumentException("Member installation rows are required.", nameof(rows));
 
             var owned = new List<CheckoutRowDelta>(rows.Count);
@@ -92,6 +100,8 @@ namespace DragLab.Infrastructure
             var conditions = owned.Where(row => row.Key.TableName == "part_conditions").ToArray();
             if (hardware.Length != 1 || hardware[0].Key.RecordKey != partId || conditions.Length != 1 || conditions[0].Key.RecordKey != partId)
                 throw new ArgumentException("Member installation is scoped to exactly one existing fitted part.", nameof(rows));
+            string fittedDefinition = hardware[0].Before.ReadText("definition_id");
+            string fittedSlot = hardware[0].Before.ReadText("slot");
             if (!SameConditionExceptServiceAggregate(conditions[0].Before, conditions[0].After))
                 throw new ArgumentException("Member installation may update only the pack's aggregate condition and service note.", nameof(rows));
             if (OptionalInt(conditions[0].Before, "members_present") != 1 || OptionalInt(conditions[0].After, "members_present") != 1)
@@ -145,7 +155,13 @@ namespace DragLab.Infrastructure
                 else if (beforeParent == partId && beforeOrder.HasValue && afterParent == null && afterOrder == null)
                 {
                     outgoingIds.Add(delta.Key.RecordKey);
-                    if (!SameMemberExceptPlacement(delta.Before, delta.After, allowTireContactReset: false, allowDefinitionChange: false) ||
+                    // A stock tire may inherit the pack definition while fitted.
+                    // Its loose wrapper records that same effective definition.
+                    bool materializedTireDefinition = fittedSlot == "Tires" &&
+                        delta.Before.ReadInt64("type_tag") == TypedPartMemberRecord.TireTypeTag &&
+                        string.IsNullOrEmpty(OptionalText(delta.Before, "element_definition_id")) &&
+                        OptionalText(delta.After, "element_definition_id") == fittedDefinition;
+                    if (!SameMemberExceptPlacement(delta.Before, delta.After, allowTireContactReset: false, allowDefinitionChange: materializedTireDefinition) ||
                         delta.Before.ReadInt64("cylinder") != delta.After.ReadInt64("cylinder") || delta.Before.ReadInt64("valve") != delta.After.ReadInt64("valve") ||
                         !outgoingPositions.Add(beforeOrder.Value) || !outgoingByPosition.TryAdd(beforeOrder.Value, delta.Before))
                         throw new ArgumentException("Returned member identity, condition, type and physical position must be preserved.", nameof(rows));
@@ -186,14 +202,15 @@ namespace DragLab.Infrastructure
                 var physical = pairedMember.Before;
                 TypedStateRecord wrapper = consumed ? delta.Before : delta.After;
                 string memberDefinition = OptionalText(physical, "element_definition_id");
+                if (returned && string.IsNullOrEmpty(memberDefinition) && (fittedSlot == "Tires" || fittedSlot == "Wheels"))
+                    memberDefinition = fittedDefinition;
                 if (!string.IsNullOrEmpty(memberDefinition) && wrapper.ReadText("definition_id") != memberDefinition ||
                     wrapper.ReadInt64("tire_unit") != (physical.ReadInt64("type_tag") == TypedPartMemberRecord.TireTypeTag ? 1 : 0))
                     throw new ArgumentException("Loose wrapper definition and tire subtype must match the member being exchanged.", nameof(rows));
                 if (consumed)
                 {
                     string installedDefinition = OptionalText(pairedMember.After, "element_definition_id");
-                    string slot = hardware[0].Before.ReadText("slot");
-                    bool definitionIsAssigned = slot == "Tires" || slot == "Wheels";
+                    bool definitionIsAssigned = fittedSlot == "Tires" || fittedSlot == "Wheels";
                     if (definitionIsAssigned && installedDefinition != wrapper.ReadText("definition_id") ||
                         !definitionIsAssigned && !string.IsNullOrEmpty(installedDefinition) && installedDefinition != wrapper.ReadText("definition_id"))
                         throw new ArgumentException("Incoming member definition does not match its fitted specification and loose wrapper.", nameof(rows));
@@ -210,23 +227,36 @@ namespace DragLab.Infrastructure
             var returnedOrders = looseRows.Where(row => row.After != null).Select(row => OptionalLong(row.After, "owned_order").Value).OrderBy(value => value).ToArray();
             if (returnedOrders.Where((value, index) => value != index).Any())
                 throw new ArgumentException("Returned loose members require contiguous relative append ordinals starting at zero.", nameof(rows));
-            if (Purchase != null && (Purchase.Quote.Cost != checked(Purchase.BasePrice + Purchase.Quote.Fee) ||
+            if (Purchase != null && (Purchase.DefinitionId != fittedDefinition ||
+                Purchase.MemberCount != beforeFitted.Count ||
+                Purchase.Quote.Cost != checked(Purchase.BasePrice + Purchase.Quote.Fee) ||
                 Purchase.Quote.LocalUnits + Purchase.Quote.ExpressUnits != 1 || Purchase.CashAfter != Purchase.CashBefore - Purchase.Quote.Cost ||
                 Purchase.MarketGeneration != Purchase.VehicleStockGeneration))
-                throw new ArgumentException("Paid member purchase quote, cash, or market source is inconsistent.", nameof(purchase));
+                throw new ArgumentException("Paid member purchase pack, quote, cash, or market source is inconsistent.", nameof(purchase));
 
             CarId = carId;
             Rows = owned.AsReadOnly();
+            OwnerFacts = ownerFacts;
             OperationId = identity.OperationId;
             NextOwner = new SqliteStateOwnerReceipt(checked(expectedOwner.CommitId + 1), expectedOwner.Generation,
                 checked(expectedOwner.LedgerRevision + 1), expectedOwner.ContentRevision, expectedOwner.PhysicsIdentity);
-            OperationReceipt = CreateReceipt(identity, acceptedTick, Rows);
+            using var sha = SHA256.Create();
+            byte[] original = sha.ComputeHash(CanonicalIntent(identity, TargetPlacement, TargetBinding, Rows, Purchase));
+            OperationReceipt = CreateReceipt(identity, acceptedTick, sha, original, 1);
+            if (OwnerFacts != null)
+            {
+                var context = new TypedStateRecord("member_installation_garage_base", "v2", new[]
+                {
+                    TypedStateField.Blob("original_intent", original),
+                    CarId == null ? TypedStateField.Null("selected_car_id") : TypedStateField.Text("selected_car_id", CarId)
+                });
+                Schema8OperationReceipt = CreateReceipt(identity, acceptedTick, sha,
+                    OwnerFacts.BindIntent("member_installation_garage_intent", context.HashBytes()), 2);
+            }
         }
 
-        TypedStateRecord CreateReceipt(StateCommandIdentity identity, long acceptedTick, IReadOnlyList<CheckoutRowDelta> rows)
+        TypedStateRecord CreateReceipt(StateCommandIdentity identity, long acceptedTick, SHA256 sha, byte[] intent, int version)
         {
-            using var sha = SHA256.Create();
-            byte[] intent = sha.ComputeHash(CanonicalIntent(identity, TargetPlacement, TargetBinding, rows, Purchase));
             return new TypedStateRecord(TypedCheckoutReceiptRecords.OperationTable,
                 TypedCheckoutReceiptRecords.Key(identity), new[]
                 {
@@ -234,7 +264,7 @@ namespace DragLab.Infrastructure
                     TypedStateField.Int64("reset_generation", identity.ResetGeneration),
                     TypedStateField.Text("operation_id", identity.OperationId),
                     TypedStateField.Text("command_kind", CommandKind),
-                    TypedStateField.Int64("intent_version", 1),
+                    TypedStateField.Int64("intent_version", version),
                     TypedStateField.Text("intent_hex", TypedStateEncoding.ToLowerHex(intent)),
                     TypedStateField.Text("intent_sha256_hex", TypedStateEncoding.ToLowerHex(sha.ComputeHash(intent))),
                     TypedStateField.Int64("ledger_revision_before", ExpectedOwner.LedgerRevision),

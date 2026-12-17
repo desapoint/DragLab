@@ -112,7 +112,7 @@ namespace DragLab.Runtime
             {
                 var owner = loaded.LoadedProfile;
                 var move = StoredEnginePartMove.Prepare(owner, EngineId, IncomingId, install);
-                var facts = legacy ? null : new TypedInventoryMoveOwnerFacts(move.Engine, owner.SelectedCar,
+                var facts = legacy ? null : new TypedGarageWriteWitness(move.Engine, owner.SelectedCar,
                     owner.cash, owner.lastEconomyUtcTicks);
                 return new TypedInventoryMoveWrite(new TypedSaveSlotBinding(Path, "s10c-move", loaded.Generation),
                     loaded.OwnerReceipt, owner.SelectedCar?.instanceId, TypedOwnerPlacementRecords.CaptureEnginePlacement(move.Engine),
@@ -214,7 +214,7 @@ namespace DragLab.Runtime
             var resetWrite = new TypedInventoryMoveWrite(new TypedSaveSlotBinding(reset, "s10c-move", resetOwner.Generation),
                 resetOwner.OwnerReceipt, resetOwner.LoadedProfile.SelectedCar.instanceId,
                 TypedOwnerPlacementRecords.CaptureEnginePlacement(resetFixture.Engine), TypedInventoryMoveWrite.CaptureRows(resetFixture),
-                "reset-fenced-fit", 638000000000000000L, new TypedInventoryMoveOwnerFacts(resetFixture.Engine,
+                "reset-fenced-fit", 638000000000000000L, new TypedGarageWriteWitness(resetFixture.Engine,
                     resetOwner.LoadedProfile.SelectedCar, resetOwner.LoadedProfile.cash, resetOwner.LoadedProfile.lastEconomyUtcTicks));
             string resetBefore = Digest(reset);
             SqliteStateStore.FailureInjection = stage =>

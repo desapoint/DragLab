@@ -60,9 +60,7 @@ namespace DragLab.Runtime
                 if (publication.ConflictsWithCart(profile, cart, cartOwner) ||
                     CartReservations.Active(profile) && publication.ConflictsWithCart(profile, savedCart.lines, savedCart.carId))
                     throw new InvalidOperationException("The cart already uses one of these components or positions.");
-                var command = new TypedMemberInstallationWrite(binding, receipt, publication.CarId,
-                    publication.Placement, publication.Binding, publication.Rows, Guid.NewGuid().ToString("N"),
-                    RuntimeEntropy.UtcNow.Ticks, publication.Purchase);
+                var command = publication.CreateWrite(binding, receipt, Guid.NewGuid().ToString("N"), RuntimeEntropy.UtcNow.Ticks);
                 inventoryMovePublication = publication;
                 return command;
             }, out var error);
@@ -374,14 +372,14 @@ namespace DragLab.Runtime
             readonly StoredEnginePartMove move;
             internal readonly TypedStateRecord Placement;
             internal readonly CheckoutRowDelta[] Rows;
-            internal readonly TypedInventoryMoveOwnerFacts OwnerFacts;
+            internal readonly TypedGarageWriteWitness OwnerFacts;
 
             internal InventoryMovePublication(StoredEnginePartMove move, PlayerProfile owner) : base(owner.SelectedCar?.instanceId)
             {
                 this.move = move;
                 Placement = TypedOwnerPlacementRecords.CaptureEnginePlacement(move.Engine);
                 Rows = TypedInventoryMoveWrite.CaptureRows(move);
-                OwnerFacts = new TypedInventoryMoveOwnerFacts(move.Engine, owner.SelectedCar, owner.cash, owner.lastEconomyUtcTicks);
+                OwnerFacts = new TypedGarageWriteWitness(move.Engine, owner.SelectedCar, owner.cash, owner.lastEconomyUtcTicks);
             }
 
             internal override bool MatchesLive(PlayerProfile owner)

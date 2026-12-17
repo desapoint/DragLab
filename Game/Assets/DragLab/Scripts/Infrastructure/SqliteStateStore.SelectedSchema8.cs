@@ -154,6 +154,34 @@ namespace DragLab.Infrastructure
             return core;
         }
 
+        static void VerifyScopedGarageWrite(SqliteNative db, string carId, string detachedEngineId,
+            TypedGarageWriteWitness witness, bool requireReview)
+        {
+            if (requireReview && witness == null)
+                throw new InvalidDataException("Reviewed garage facts are missing. Review the command again.");
+            if (ReadScopedGarageSelection(db) != carId)
+                throw new InvalidDataException("The durable selected car changed after review.");
+            if (detachedEngineId != null)
+            {
+                var engine = ReadScopedGarageCore(db, TypedGarageRecords.EngineTable, detachedEngineId, "engine");
+                if (witness != null && (engine.ReadText("definition_id") != witness.EngineModel ||
+                    engine.Fields().Single(field => field.Name == "custom_name").TextValue != witness.EngineName))
+                    throw new InvalidDataException("The detached engine identity changed after review.");
+            }
+            if (carId == null) return;
+            var car = ReadScopedGarageCore(db, TypedGarageRecords.CarTable, carId, "car");
+            if (witness != null && !TypedGarageRecords.MatchesCartCore(car, witness.Car))
+                throw new InvalidDataException("The selected car identity or fuel changed after review.");
+            var link = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.CarLinkTable, carId);
+            if (link == null) throw new InvalidDataException("The selected car has no durable engine link.");
+            VerifyCheckoutRow(db, link, link, true);
+            string mounted = link.Fields().Single(field => field.Name == "engine_assembly_id").TextValue;
+            if (witness != null && (mounted ?? "") != (witness.Car.EngineId ?? ""))
+                throw new InvalidDataException("The selected car engine changed after review.");
+            if (!string.IsNullOrEmpty(mounted))
+                VerifyCheckoutMountedGarageEngine(db, carId, car.ReadText("definition_id"), link);
+        }
+
         static void VerifyScopedMountedEngineModel(SqliteNative db, string engineId, string vehicleModel)
         {
             var core = ReadScopedGarageCore(db, TypedGarageRecords.EngineTable, engineId, "engine");

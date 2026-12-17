@@ -10,6 +10,16 @@ namespace DragLab.Runtime
 {
     public sealed partial class PrototypeGame
     {
+#if UNITY_EDITOR
+        internal static TypedMemberInstallationWrite CaptureMemberInstallationForVerification(PlayerProfile owner,
+            IndividualMemberInstallation move, TypedSaveSlotBinding binding, SqliteStateOwnerReceipt receipt,
+            string operationId, long acceptedTick, bool predecessor = false)
+        {
+            var publication = new MemberInstallationPublication(owner, move, owner.SelectedCar?.instanceId);
+            return publication.CreateWrite(binding, receipt, operationId, acceptedTick, predecessor);
+        }
+#endif
+
         sealed class MemberInstallationPublication : InventoryPublication
         {
             readonly IndividualMemberInstallation move;
@@ -30,6 +40,7 @@ namespace DragLab.Runtime
             internal TypedStateRecord Binding { get; }
             internal CheckoutRowDelta[] Rows { get; }
             internal TypedMemberPurchase Purchase { get; }
+            readonly TypedGarageWriteWitness ownerFacts;
 
             internal MemberInstallationPublication(PlayerProfile owner, IndividualMemberInstallation move, string selectedCarId)
                 : base(selectedCarId)
@@ -48,6 +59,7 @@ namespace DragLab.Runtime
                 Placement = placement;
                 Binding = binding;
                 Purchase = move.Purchase == null ? null : TypedMemberPurchase.Capture(move.Purchase);
+                ownerFacts = new TypedGarageWriteWitness(move.Engine, owner.SelectedCar, owner.cash, owner.lastEconomyUtcTicks);
                 partOrder = owner.parts.IndexOf(move.LivePart);
                 beforeHardware = TypedPartRecord.CaptureHardware(beforePart, partOrder);
                 beforeCondition = TypedPartRecord.CaptureCondition(partId, beforePart.condition);
@@ -95,6 +107,15 @@ namespace DragLab.Runtime
                 Rows = rows.ToArray();
             }
 
+            internal TypedMemberInstallationWrite CreateWrite(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt receipt,
+                string operationId, long acceptedTick, bool predecessor = false)
+                => new TypedMemberInstallationWrite(binding, receipt, CarId, Placement, Binding, Rows, operationId,
+                    acceptedTick, Purchase, predecessor ? null : ownerFacts);
+
+            bool MatchesGarage(PlayerProfile owner, int? expectedCash = null)
+                => ownerFacts.Matches(owner, storedEngine ? owner.engines.Find(engine => engine.instanceId == ownerId) : null,
+                    expectedCash);
+
             bool TryCaptureTarget(PlayerProfile owner, out TypedStateRecord placement, out TypedStateRecord binding)
             {
                 placement = null;
@@ -128,7 +149,8 @@ namespace DragLab.Runtime
 
             internal override bool MatchesLive(PlayerProfile owner)
             {
-                if (!move.MatchesTopology(owner) || !TryCaptureTarget(owner, out var placement, out var binding) ||
+                if (!move.MatchesTopology(owner) || !MatchesGarage(owner) ||
+                    !TryCaptureTarget(owner, out var placement, out var binding) ||
                     !Same(Placement, placement) || !Same(Binding, binding) ||
                     !Same(beforeHardware, TypedPartRecord.CaptureHardware(move.LivePart, partOrder)) ||
                     !Same(beforeCondition, TypedPartRecord.CaptureCondition(partId, move.LivePart.condition)) ||
@@ -146,8 +168,10 @@ namespace DragLab.Runtime
             internal override bool MatchesRecovered(PlayerProfile owner, TypedInventoryMoveOperation operation,
                 SqliteStateOwnerReceipt receipt)
             {
+                if (!operation.VerifyRecoveredMemberInstallation(receipt)) return false;
                 if (receipt.CommitId != operation.Outcome.NextOwner.CommitId) return true;
-                if (!TryCaptureTarget(owner, out var placement, out var binding) || !Same(Placement, placement) || !Same(Binding, binding) ||
+                if (!MatchesGarage(owner, Purchase?.CashAfter) || !TryCaptureTarget(owner, out var placement, out var binding) ||
+                    !Same(Placement, placement) || !Same(Binding, binding) ||
                     partOrder >= owner.parts.Count || owner.parts[partOrder].instanceId != partId ||
                     !move.MatchesRecoveredPurchase(owner))
                     return false;

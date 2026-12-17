@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c individual member installation verified on schema 8.** Unity passed 32 member-installation checks and all 29 inventory-move regression checks. The suite verified mounted tire swaps, owned piston reuse and stocked or express piston purchases. Payment, stock and the member exchange roll back together. The next compatibility checkpoint is fluids. [Member installation evidence](save-refactor/EXECUTION.md#s10c-schema-8-individual-member-installation-compatibility).
+
 **S10c scoped inventory moves verified on schema 8.** Unity passed 29 move and 28 cart reservation checks, then built Windows. Fitting and removing physical parts on a stored engine preserves each member's condition and identity, exact fuel, cash, stock and reservations. Recovery covers lost acknowledgement, advanced ownership, predecessor handoff and a newer reset before commit. Individual member installation is next. [Inventory move evidence](save-refactor/EXECUTION.md#s10c-schema-8-scoped-inventory-move-compatibility).
 
 **S10c cart reservations verified on schema 8.** Unity passed 28 reservation and 38 checkout checks, then built Windows. Reservations preserve exact fuel, cash and stock, release expired used listings and recover across handoff. Scoped inventory moves are next. [Reservation evidence](save-refactor/EXECUTION.md#s10c-schema-8-cart-reservation-compatibility).
