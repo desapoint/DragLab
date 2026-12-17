@@ -2,10 +2,36 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
+using DragLab.Domain;
 using DragLab.Domain.Mechanics;
 
 namespace DragLab.Infrastructure
 {
+    internal sealed class TypedInventoryMoveOwnerFacts
+    {
+        internal readonly string EngineId, EngineModel, EngineName;
+        internal readonly CheckoutCarCoreWitness Car;
+        internal readonly int Cash;
+        internal readonly long LastEconomyTicks;
+
+        internal TypedInventoryMoveOwnerFacts(EngineAssemblyInstance engine, OwnedCar car, int cash, long lastEconomyUtcTicks)
+        {
+            if (engine == null) throw new ArgumentNullException(nameof(engine));
+            if (cash < 0 || lastEconomyUtcTicks < 0) throw new ArgumentOutOfRangeException(nameof(cash));
+            EngineId = engine.instanceId;
+            EngineModel = engine.vehicleDefinitionId;
+            EngineName = engine.customName;
+            Car = car == null ? null : new CheckoutCarCoreWitness(car);
+            Cash = cash;
+            LastEconomyTicks = lastEconomyUtcTicks;
+        }
+
+        internal bool Matches(PlayerProfile owner, EngineAssemblyInstance engine)
+            => owner.cash == Cash && owner.lastEconomyUtcTicks == LastEconomyTicks &&
+                (Car == null ? owner.SelectedCar == null : Car.Matches(owner.SelectedCar)) &&
+                engine != null && engine.instanceId == EngineId && engine.vehicleDefinitionId == EngineModel && engine.customName == EngineName;
+    }
+
     /// <summary>Detached scoped row changes for a direct physical inventory move.</summary>
     internal sealed class TypedInventoryMoveWrite
     {
@@ -22,11 +48,13 @@ namespace DragLab.Infrastructure
         internal IReadOnlyList<CheckoutRowDelta> Rows { get; }
         internal string OperationId { get; }
         internal TypedStateRecord OperationReceipt { get; }
+        internal TypedStateRecord Schema8OperationReceipt { get; }
+        internal TypedInventoryMoveOwnerFacts OwnerFacts { get; }
         internal SqliteStateOwnerReceipt NextOwner { get; }
 
         internal TypedInventoryMoveWrite(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt expectedOwner,
             string carId, TypedStateRecord enginePlacement, IReadOnlyList<CheckoutRowDelta> rows,
-            string operationId, long acceptedTick)
+            string operationId, long acceptedTick, TypedInventoryMoveOwnerFacts ownerFacts = null)
         {
             ExpectedBinding = binding ?? throw new ArgumentNullException(nameof(binding));
             ExpectedOwner = expectedOwner ?? throw new ArgumentNullException(nameof(expectedOwner));
@@ -42,6 +70,8 @@ namespace DragLab.Infrastructure
                 ? null : enginePlacement.ReadText("parent_vehicle_id");
             if (enginePlacement.ReadText("engine_id") != enginePlacement.RecordKey || !string.IsNullOrEmpty(parent))
                 throw new ArgumentException("Inventory moves require an unchanged detached engine placement.", nameof(enginePlacement));
+            if (ownerFacts != null && (ownerFacts.EngineId != enginePlacement.RecordKey || ownerFacts.Car?.CarId != carId))
+                throw new ArgumentException("Inventory move facts must match the selected car and detached engine.", nameof(ownerFacts));
             if (rows == null || rows.Count == 0) throw new ArgumentException("Inventory move rows are required.", nameof(rows));
 
             var owned = new List<CheckoutRowDelta>(rows.Count);
@@ -109,23 +139,26 @@ namespace DragLab.Infrastructure
             CarId = carId;
             EnginePlacement = enginePlacement;
             Rows = owned.AsReadOnly();
+            OwnerFacts = ownerFacts;
             OperationId = identity.OperationId;
             NextOwner = new SqliteStateOwnerReceipt(checked(expectedOwner.CommitId + 1), expectedOwner.Generation,
                 checked(expectedOwner.LedgerRevision + 1), expectedOwner.ContentRevision, expectedOwner.PhysicsIdentity);
-            OperationReceipt = CreateOperationReceipt(identity, acceptedTick);
+            using var sha = SHA256.Create();
+            byte[] original = sha.ComputeHash(CanonicalIntent(identity, CarId, EnginePlacement, Rows));
+            OperationReceipt = CreateOperationReceipt(identity, acceptedTick, sha, original, 1);
+            if (ownerFacts != null)
+                Schema8OperationReceipt = CreateOperationReceipt(identity, acceptedTick, sha, GarageIntent(original), 2);
         }
 
-        TypedStateRecord CreateOperationReceipt(StateCommandIdentity identity, long acceptedTick)
+        TypedStateRecord CreateOperationReceipt(StateCommandIdentity identity, long acceptedTick, SHA256 sha, byte[] digest, int version)
         {
-            using var sha = SHA256.Create();
-            byte[] digest = sha.ComputeHash(CanonicalIntent(identity, CarId, EnginePlacement, Rows));
             var fields = new[]
             {
                 TypedStateField.Text("save_slot", identity.SaveSlot),
                 TypedStateField.Int64("reset_generation", identity.ResetGeneration),
                 TypedStateField.Text("operation_id", identity.OperationId),
                 TypedStateField.Text("command_kind", CommandKind),
-                TypedStateField.Int64("intent_version", 1),
+                TypedStateField.Int64("intent_version", version),
                 TypedStateField.Text("intent_hex", TypedStateEncoding.ToLowerHex(digest)),
                 TypedStateField.Text("intent_sha256_hex", TypedStateEncoding.ToLowerHex(sha.ComputeHash(digest))),
                 TypedStateField.Int64("ledger_revision_before", ExpectedOwner.LedgerRevision),
@@ -138,6 +171,83 @@ namespace DragLab.Infrastructure
                 TypedStateField.Null("domain_receipt_id")
             };
             return new TypedStateRecord(TypedCheckoutReceiptRecords.OperationTable, TypedCheckoutReceiptRecords.Key(identity), fields);
+        }
+
+        byte[] GarageIntent(byte[] original)
+        {
+            var fields = new List<TypedStateField>
+            {
+                TypedStateField.Blob("original_intent", original),
+                TypedStateField.Text("engine_model", OwnerFacts.EngineModel),
+                Text("engine_name", OwnerFacts.EngineName),
+                TypedStateField.Int64("cash", OwnerFacts.Cash),
+                TypedStateField.Int64("economy_ticks", OwnerFacts.LastEconomyTicks)
+            };
+            var car = OwnerFacts.Car;
+            if (car != null)
+            {
+                fields.Add(TypedStateField.Text("car_model", car.VehicleId));
+                fields.Add(TypedStateField.Text("chassis_id", car.ChassisId));
+                fields.Add(Text("garage_job_id", car.GarageJobId));
+                fields.Add(Text("mounted_engine_id", car.EngineId));
+                fields.Add(TypedStateField.Int64("installed_version", car.InstalledVersion));
+                fields.Add(TypedStateField.Int64("fuel_initialized", car.FuelInitialized ? 1 : 0));
+                if (car.Fuel != null)
+                {
+                    fields.Add(TypedStateField.Int64("fuel_litres_bits", BitConverter.DoubleToInt64Bits(car.Fuel.Litres)));
+                    fields.Add(TypedStateField.Int64("fuel_cumulative_used_bits", BitConverter.DoubleToInt64Bits(car.Fuel.CumulativeUsedLitres)));
+                    fields.Add(TypedStateField.Int64("fuel_flow_bits", BitConverter.DoubleToInt64Bits(car.Fuel.FlowLitresPerSecond)));
+                }
+            }
+            return new TypedStateRecord("inventory_move_intent", "v2", fields).HashBytes();
+
+            TypedStateField Text(string key, string value)
+                => value == null ? TypedStateField.Null(key) : TypedStateField.Text(key, value);
+        }
+
+        internal static CheckoutRowDelta[] CaptureRows(StoredEnginePartMove move)
+        {
+            var rows = new List<CheckoutRowDelta>();
+            foreach (var part in move.Parts)
+            {
+                rows.Add(new CheckoutRowDelta(TypedPartRecord.CaptureHardware(part.Before, part.Order),
+                    TypedPartRecord.CaptureHardware(part.After, part.Order)));
+                rows.Add(new CheckoutRowDelta(CaptureComponent(part.Before), CaptureComponent(part.After)));
+                Keep(TypedPartRecord.CaptureCondition(part.Before.instanceId, part.Before.condition));
+                foreach (var member in TypedPartRecord.CaptureMembers(part.Before)) Keep(member);
+            }
+            var before = CaptureBindings(move.Engine.instanceId, move.BeforeBindings).ToDictionary(row => (row.TableName, row.RecordKey));
+            var after = CaptureBindings(move.Engine.instanceId, move.AfterBindings).ToDictionary(row => (row.TableName, row.RecordKey));
+            foreach (var key in before.Keys.Union(after.Keys))
+            {
+                before.TryGetValue(key, out var old);
+                after.TryGetValue(key, out var next);
+                rows.Add(new CheckoutRowDelta(old, next));
+            }
+            return rows.ToArray();
+
+            void Keep(TypedStateRecord row) => rows.Add(new CheckoutRowDelta(row, row));
+        }
+
+        internal static TypedStateRecord CaptureComponent(PartInstance part) =>
+            new TypedStateRecord("components", part.instanceId, new[]
+            {
+                TypedStateField.Text("id", part.instanceId), TypedStateField.Text("definition_id", part.definitionId),
+                string.IsNullOrEmpty(part.ownerId) ? TypedStateField.Null("owner_id") : TypedStateField.Text("owner_id", part.ownerId),
+                TypedStateField.Int64("location", (int)part.location)
+            });
+
+        internal static IEnumerable<TypedStateRecord> CaptureBindings(string engineId, IReadOnlyList<SlotBinding> bindings)
+        {
+            var owner = TypedStateField.Text("owner_id", engineId);
+            for (int index = 0; index < bindings.Count; index++)
+            {
+                var binding = bindings[index];
+                yield return TypedOwnerPlacementRecords.CaptureBinding(engineId, binding, index);
+                var slot = TypedStateField.Text("slot", binding.slot);
+                yield return new TypedStateRecord("installed_slots", TypedStateEncoding.CompositeKey(owner, slot),
+                    new[] { owner, slot, TypedStateField.Text("part_id", binding.partInstanceId) });
+            }
         }
 
         static byte[] CanonicalIntent(StateCommandIdentity identity, string carId,

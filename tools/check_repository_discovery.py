@@ -153,6 +153,8 @@ GENERATED_DIRS = (
     "reports/save-refactor/S10C/checkout-package-20261216-010000-000",
     "reports/save-refactor/S10C/schema8-hold-20261216-020000-000",
     "reports/save-refactor/S10C/hold-package-20261216-020000-000",
+    "reports/save-refactor/S10C/schema8-move-20261216-030000-000",
+    "reports/save-refactor/S10C/move-package-20261216-030000-000",
     "reports/v8-backfire-matrix-20261020/copied-run",
     "reports/bison-backfire-versions-20261020/copied-run",
     "reports/intake-levels-20261020/minus15db/copied-run",

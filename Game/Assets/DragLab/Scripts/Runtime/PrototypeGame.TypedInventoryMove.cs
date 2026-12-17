@@ -33,10 +33,10 @@ namespace DragLab.Runtime
             bool began = inventoryMoveOperation.TryBegin(profile, (binding, receipt) =>
             {
                 if (!move.MatchesTopology(profile)) throw new InvalidOperationException("The selected part or engine changed.");
-                var publication = new InventoryMovePublication(move, Build?.instanceId);
+                var publication = new InventoryMovePublication(move, profile);
                 if (!publication.MatchesLive(profile)) throw new InvalidOperationException("The reviewed engine or part condition changed.");
                 var command = new TypedInventoryMoveWrite(binding, receipt, publication.CarId,
-                    publication.Placement, publication.Rows, Guid.NewGuid().ToString("N"), RuntimeEntropy.UtcNow.Ticks);
+                    publication.Placement, publication.Rows, Guid.NewGuid().ToString("N"), RuntimeEntropy.UtcNow.Ticks, publication.OwnerFacts);
                 inventoryMovePublication = publication;
                 return command;
             }, out var error);
@@ -374,36 +374,22 @@ namespace DragLab.Runtime
             readonly StoredEnginePartMove move;
             internal readonly TypedStateRecord Placement;
             internal readonly CheckoutRowDelta[] Rows;
+            internal readonly TypedInventoryMoveOwnerFacts OwnerFacts;
 
-            internal InventoryMovePublication(StoredEnginePartMove move, string carId) : base(carId)
+            internal InventoryMovePublication(StoredEnginePartMove move, PlayerProfile owner) : base(owner.SelectedCar?.instanceId)
             {
                 this.move = move;
                 Placement = TypedOwnerPlacementRecords.CaptureEnginePlacement(move.Engine);
-                var rows = new List<CheckoutRowDelta>();
-                foreach (var part in move.Parts)
-                {
-                    rows.Add(new CheckoutRowDelta(TypedPartRecord.CaptureHardware(part.Before, part.Order),
-                        TypedPartRecord.CaptureHardware(part.After, part.Order)));
-                    rows.Add(new CheckoutRowDelta(Component(part.Before), Component(part.After)));
-                    Keep(rows, TypedPartRecord.CaptureCondition(part.Before.instanceId, part.Before.condition));
-                    foreach (var member in TypedPartRecord.CaptureMembers(part.Before)) Keep(rows, member);
-                }
-                var before = Bindings(move.Engine.instanceId, move.BeforeBindings).ToDictionary(row => (row.TableName, row.RecordKey));
-                var after = Bindings(move.Engine.instanceId, move.AfterBindings).ToDictionary(row => (row.TableName, row.RecordKey));
-                foreach (var key in before.Keys.Union(after.Keys))
-                {
-                    before.TryGetValue(key, out var old);
-                    after.TryGetValue(key, out var next);
-                    rows.Add(new CheckoutRowDelta(old, next));
-                }
-                Rows = rows.ToArray();
+                Rows = TypedInventoryMoveWrite.CaptureRows(move);
+                OwnerFacts = new TypedInventoryMoveOwnerFacts(move.Engine, owner.SelectedCar, owner.cash, owner.lastEconomyUtcTicks);
             }
 
             internal override bool MatchesLive(PlayerProfile owner)
                 => move.MatchesTopology(owner) && Matches(owner, after: false);
 
             internal override bool MatchesRecovered(PlayerProfile owner, TypedInventoryMoveOperation operation,
-                SqliteStateOwnerReceipt receipt) => receipt.CommitId != operation.Outcome.NextOwner.CommitId || Matches(owner, after: true);
+                SqliteStateOwnerReceipt receipt) => operation.VerifyRecoveredInventoryMove(receipt) &&
+                    (receipt.CommitId != operation.Outcome.NextOwner.CommitId || Matches(owner, after: true));
 
             internal override void Apply() => move.Apply();
 
@@ -417,7 +403,7 @@ namespace DragLab.Runtime
                     var item = owner.parts[part.Order];
                     if (item.instanceId != part.Before.instanceId) return false;
                     Add(TypedPartRecord.CaptureHardware(item, part.Order));
-                    Add(Component(item));
+                    Add(TypedInventoryMoveWrite.CaptureComponent(item));
                     Add(TypedPartRecord.CaptureCondition(item.instanceId, item.condition));
                     var members = TypedPartRecord.CaptureMembers(item);
                     memberCount += members.Length;
@@ -426,11 +412,11 @@ namespace DragLab.Runtime
 
                 var engine = owner.engines.Find(item => item.instanceId == move.Engine.instanceId);
                 var bindings = after ? move.AfterBindings : move.BeforeBindings;
-                if (engine == null || engine.slots.Count != bindings.Length ||
+                if (!OwnerFacts.Matches(owner, engine) || engine.slots.Count != bindings.Length ||
                     !Same(Placement, TypedOwnerPlacementRecords.CaptureEnginePlacement(engine)) ||
                     memberCount != Rows.Count(row => row.Key.TableName == "part_members"))
                     return false;
-                foreach (var row in Bindings(engine.instanceId, engine.slots)) Add(row);
+                foreach (var row in TypedInventoryMoveWrite.CaptureBindings(engine.instanceId, engine.slots)) Add(row);
                 foreach (var row in Rows)
                 {
                     physical.TryGetValue((row.Key.TableName, row.Key.RecordKey), out var observed);
@@ -441,28 +427,6 @@ namespace DragLab.Runtime
                 void Add(TypedStateRecord row) => physical.Add((row.TableName, row.RecordKey), row);
             }
 
-            static void Keep(List<CheckoutRowDelta> rows, TypedStateRecord record) => rows.Add(new CheckoutRowDelta(record, record));
-
-            static TypedStateRecord Component(PartInstance part) =>
-                new TypedStateRecord("components", part.instanceId, new[]
-                {
-                    TypedStateField.Text("id", part.instanceId), TypedStateField.Text("definition_id", part.definitionId),
-                    string.IsNullOrEmpty(part.ownerId) ? TypedStateField.Null("owner_id") : TypedStateField.Text("owner_id", part.ownerId),
-                    TypedStateField.Int64("location", (int)part.location)
-                });
-
-            static IEnumerable<TypedStateRecord> Bindings(string engineId, IReadOnlyList<SlotBinding> bindings)
-            {
-                var owner = TypedStateField.Text("owner_id", engineId);
-                for (int index = 0; index < bindings.Count; index++)
-                {
-                    var binding = bindings[index];
-                    yield return TypedOwnerPlacementRecords.CaptureBinding(engineId, binding, index);
-                    var slot = TypedStateField.Text("slot", binding.slot);
-                    yield return new TypedStateRecord("installed_slots", TypedStateEncoding.CompositeKey(owner, slot),
-                        new[] { owner, slot, TypedStateField.Text("part_id", binding.partInstanceId) });
-                }
-            }
         }
     }
 }

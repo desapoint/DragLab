@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c scoped inventory moves verified on schema 8.** Unity passed 29 move and 28 cart reservation checks, then built Windows. Fitting and removing physical parts on a stored engine preserves each member's condition and identity, exact fuel, cash, stock and reservations. Recovery covers lost acknowledgement, advanced ownership, predecessor handoff and a newer reset before commit. Individual member installation is next. [Inventory move evidence](save-refactor/EXECUTION.md#s10c-schema-8-scoped-inventory-move-compatibility).
+
 **S10c cart reservations verified on schema 8.** Unity passed 28 reservation and 38 checkout checks, then built Windows. Reservations preserve exact fuel, cash and stock, release expired used listings and recover across handoff. Scoped inventory moves are next. [Reservation evidence](save-refactor/EXECUTION.md#s10c-schema-8-cart-reservation-compatibility).
 
 **S10c scoped checkout verified on schema 8.** Unity passed 38 checkout, 57 payment and 66 coordinator checks, then built Windows. Mixed reserved/express supply, prepared engine swap, rollback, lost acknowledgement and receipt replay across handoff were verified. [Checkout evidence](save-refactor/EXECUTION.md#s10c-schema-8-scoped-checkout-compatibility).

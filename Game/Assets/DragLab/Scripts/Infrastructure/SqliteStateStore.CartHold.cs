@@ -167,7 +167,7 @@ namespace DragLab.Infrastructure
                         if (SameHoldOwner(current, prior.NextOwner) &&
                             current.CommitId != command.ExpectedOwner.CommitId &&
                             HoldRowsEqual(rows, prior.NextHoldRows) &&
-                            CartHoldDigestMatches(db, path, schema, current, digest, prior.NextDigest))
+                            SelectedHandoffDigestMatches(db, path, schema, current, digest, prior.NextDigest))
                         {
                             if (schema == SelectedSchema8Version) VerifyCartHoldGarage(db, command, requireReview: false);
                             return FinishHoldReconcile(db, new TypedCartHoldWriteOutcome(TypedCartHoldWriteStatus.Committed,
@@ -176,7 +176,7 @@ namespace DragLab.Infrastructure
                         if (SameHoldOwner(current, command.ExpectedOwner))
                         {
                             if (HoldRowsEqual(rows, prior.BeforeHoldRows) &&
-                                CartHoldDigestMatches(db, path, schema, current, digest, prior.BeforeDigest) || prior.NextOwner == null &&
+                                SelectedHandoffDigestMatches(db, path, schema, current, digest, prior.BeforeDigest) || prior.NextOwner == null &&
                                 prior.BeforeDigest == null && OriginalCartHoldInputsMatch(db, command))
                             {
                                 if (schema == SelectedSchema8Version) VerifyCartHoldGarage(db, command, requireReview: false);
@@ -217,7 +217,9 @@ namespace DragLab.Infrastructure
                 VerifyCheckoutMountedGarageEngine(db, command.CarId, core.ReadText("definition_id"), link);
         }
 
-        static bool CartHoldDigestMatches(SqliteNative db, string path, int schema, SqliteStateOwnerReceipt current,
+        // The caller must have authenticated the current typed rows before using
+        // the predecessor archive to explain a changed digest.
+        static bool SelectedHandoffDigestMatches(SqliteNative db, string path, int schema, SqliteStateOwnerReceipt current,
             string digest, string expected)
         {
             if (digest == expected) return true;
@@ -236,10 +238,14 @@ namespace DragLab.Infrastructure
             if (!SameHoldOwner(owner, current) || Hex(ReadCheckoutAggregate(predecessor)) != expected) return false;
             ValidateSelectedLogicalContract(predecessor);
             VerifySelectedPrimaryRows(predecessor, SelectedSchema7Version);
+            return SelectedHandoffRetainedRowsMatch(db, predecessor) && current.Generation >= ResetFloor(path);
+        }
+
+        static bool SelectedHandoffRetainedRowsMatch(SqliteNative db, SqliteNative predecessor)
+        {
             const string integrity = "SELECT family,record_key,row_hash_hex FROM record_integrity WHERE family<>'legacy' ORDER BY family,record_key";
             return RowsEqual(predecessor.Query(integrity), db.Query(integrity)
-                .Where(row => !Schema4CheckoutTables.IsVehiclePurchaseTable(row[0])).ToList()) &&
-                current.Generation >= ResetFloor(path);
+                .Where(row => !Schema4CheckoutTables.IsVehiclePurchaseTable(row[0])).ToList());
         }
 
         static bool OriginalCartHoldInputsMatch(SqliteNative db, TypedCartHoldWrite command)

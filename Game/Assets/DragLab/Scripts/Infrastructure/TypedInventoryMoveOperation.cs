@@ -328,6 +328,9 @@ namespace DragLab.Infrastructure
                 SqliteStateStore.VerifyRecoveredEngineRebuild(rebuildCommand, Outcome, recovered);
         }
 
+        internal bool VerifyRecoveredInventoryMove(SqliteStateOwnerReceipt recovered)
+            => command != null && HasCommittedOutcome && SqliteStateStore.VerifyRecoveredInventoryMove(command, Outcome, recovered);
+
         internal bool VerifyRecoveredInventorySale(SqliteStateOwnerReceipt recovered)
         {
             if (saleCommand == null || !HasCommittedOutcome || recovered == null) return false;
