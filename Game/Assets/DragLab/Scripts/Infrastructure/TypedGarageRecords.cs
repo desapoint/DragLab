@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
 
@@ -63,6 +64,16 @@ namespace DragLab.Infrastructure
                 mileageKm = Unbits(read.Long(14)), bestQuarterSeconds = Unbits(read.Long(15)), bestSixtyFootSeconds = Unbits(read.Long(16)),
                 bestEighthSeconds = Unbits(read.Long(17)), bestTrapKmh = Unbits(read.Long(18)), bestReactionSeconds = Unbits(read.Long(19)), completedRuns = (int)completed };
         }
+
+        internal static bool MatchesCartCore(TypedStateRecord core, CheckoutCarCoreWitness car)
+            => core != null && car != null && core.ReadText("car_id") == car.CarId &&
+                core.ReadText("definition_id") == car.VehicleId && core.ReadText("chassis_id") == car.ChassisId &&
+                core.Fields().Single(field => field.Name == "garage_job_id").TextValue == car.GarageJobId &&
+                core.ReadInt64("installed_version") == car.InstalledVersion &&
+                core.ReadInt64("fuel_initialized") == (car.FuelInitialized ? 1 : 0) && car.Fuel != null &&
+                core.ReadInt64("fuel_litres_bits") == BitConverter.DoubleToInt64Bits(car.Fuel.Litres) &&
+                core.ReadInt64("fuel_cumulative_used_bits") == BitConverter.DoubleToInt64Bits(car.Fuel.CumulativeUsedLitres) &&
+                core.ReadInt64("fuel_flow_bits") == BitConverter.DoubleToInt64Bits(car.Fuel.FlowLitresPerSecond);
 
         internal static TypedStateRecord CaptureCarHistory(string carId, long noteOrder, string note)
         {

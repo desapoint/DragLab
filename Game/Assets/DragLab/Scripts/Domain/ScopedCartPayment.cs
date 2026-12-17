@@ -7,7 +7,7 @@ namespace DragLab.Domain.Mechanics
 {
     internal sealed class CheckoutCarCoreWitness
     {
-        internal readonly string CarId, VehicleId, ChassisId, GarageJobId;
+        internal readonly string CarId, VehicleId, ChassisId, GarageJobId, EngineId;
         internal readonly int InstalledVersion;
         internal readonly bool FuelInitialized;
         internal readonly CartApplyFuelSnapshot Fuel;
@@ -18,10 +18,20 @@ namespace DragLab.Domain.Mechanics
             VehicleId = car.vehicleId;
             ChassisId = car.chassisId;
             GarageJobId = car.garageJobId;
+            EngineId = car.engineAssemblyId;
             InstalledVersion = car.installed?.version ?? 0;
             FuelInitialized = car.fuelInitialized;
             Fuel = car.fuel == null ? null : new CartApplyFuelSnapshot(car.fuel);
         }
+
+        internal bool Matches(OwnedCar car)
+            => car != null && CarId == car.instanceId && VehicleId == car.vehicleId && ChassisId == car.chassisId &&
+                GarageJobId == car.garageJobId && EngineId == car.engineAssemblyId &&
+                InstalledVersion == (car.installed?.version ?? 0) && FuelInitialized == car.fuelInitialized &&
+                (Fuel == null ? car.fuel == null : car.fuel != null &&
+                    BitConverter.DoubleToInt64Bits(Fuel.Litres) == BitConverter.DoubleToInt64Bits(car.fuel.litres) &&
+                    BitConverter.DoubleToInt64Bits(Fuel.CumulativeUsedLitres) == BitConverter.DoubleToInt64Bits(car.fuel.cumulativeUsedLitres) &&
+                    BitConverter.DoubleToInt64Bits(Fuel.FlowLitresPerSecond) == BitConverter.DoubleToInt64Bits(car.fuel.flowLitresPerSecond));
     }
 
     internal readonly struct CartPayableSupplyEffect

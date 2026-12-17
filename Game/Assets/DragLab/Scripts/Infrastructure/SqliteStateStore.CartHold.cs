@@ -19,6 +19,7 @@ namespace DragLab.Infrastructure
                     string path = command.ExpectedBinding.CanonicalPath;
                     if (path != Primary(path) || migrations == null || !IsDatabase(path))
                         return HoldFailure(TypedCartHoldWriteStatus.Unknown, command.ExpectedOwner, "Selected cart hold database is unavailable.");
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     using var db = new SqliteNative(path, create: false);
                     db.Exec("BEGIN IMMEDIATE");
                     byte[] beforeAggregate = null;
@@ -29,7 +30,7 @@ namespace DragLab.Infrastructure
                     try
                     {
                         FailureInjection?.Invoke("cart-hold:after-begin");
-                        int schema = VerifySelectedCommandAuthority(db, path);
+                        int schema = VerifyCheckoutSchema(db, path);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -46,6 +47,7 @@ namespace DragLab.Infrastructure
                         }
                         verifiedOwner = true;
                         VerifyCheckoutBaselineFence(db, command.ExpectedBinding, command.ExpectedOwner, command.CarId);
+                        if (schema == SelectedSchema8Version) VerifyCartHoldGarage(db, command, requireReview: true);
                         var economy = ReadCheckoutEconomy(db);
                         VerifyCheckoutRow(db, economy, economy, true);
                         if (economy.ReadInt64("cash") != command.Cash || economy.ReadInt64("last_economy_utc_ticks") != command.LastEconomyTicks ||
@@ -74,6 +76,7 @@ namespace DragLab.Infrastructure
                         if (deltas.Count == 0)
                         {
                             VerifyCartHoldStockAvailability(db, command);
+                            if (generation < ResetFloor(path)) throw new HoldStaleException("Cart hold review was fenced by a newer reset.");
                             db.Exec("ROLLBACK");
                             return new TypedCartHoldWriteOutcome(TypedCartHoldWriteStatus.Committed,
                                 command.ExpectedOwner, command.ExpectedOwner, null, beforeDigest, beforeDigest, beforeHold, command.HoldRows);
@@ -145,12 +148,14 @@ namespace DragLab.Infrastructure
                     string path = command.ExpectedBinding.CanonicalPath;
                     if (path != Primary(path) || migrations == null || !IsDatabase(path))
                         return UnknownCartHoldCheck(prior, "Selected cart hold database is unavailable.");
+                    RequireStableSelectedAuthority(path, SelectedAuthorityFloor(path));
                     using var db = new SqliteNative(path, true, create: false);
                     db.Exec("BEGIN DEFERRED");
                     try
                     {
                         FailureInjection?.Invoke("cart-hold:reconcile");
-                        VerifySelectedPrimaryRows(db, VerifySelectedCommandAuthority(db, path));
+                        int schema = VerifyCheckoutSchema(db, path);
+                        VerifySelectedPrimaryRows(db, schema);
                         long generation = VerifyMigrationClock(db, "reset_generation", true);
                         long commit = VerifyMigrationClock(db, "commit_id", true);
                         long ledger = VerifyMigrationClock(db, "ledger_revision", true);
@@ -159,17 +164,25 @@ namespace DragLab.Infrastructure
                         var rows = ReadCartHoldRows(db);
                         foreach (var row in rows) VerifyCheckoutRow(db, row, row, true);
                         string digest = Meta(db, "records_digest");
-                        if (SameHoldOwner(current, prior.NextOwner) && prior.NextOwner != null &&
-                            current.CommitId != command.ExpectedOwner.CommitId && digest == prior.NextDigest &&
-                            HoldRowsEqual(rows, prior.NextHoldRows))
+                        if (SameHoldOwner(current, prior.NextOwner) &&
+                            current.CommitId != command.ExpectedOwner.CommitId &&
+                            HoldRowsEqual(rows, prior.NextHoldRows) &&
+                            CartHoldDigestMatches(db, path, schema, current, digest, prior.NextDigest))
+                        {
+                            if (schema == SelectedSchema8Version) VerifyCartHoldGarage(db, command, requireReview: false);
                             return FinishHoldReconcile(db, new TypedCartHoldWriteOutcome(TypedCartHoldWriteStatus.Committed,
-                                command.ExpectedOwner, current, null, prior.BeforeDigest, digest, prior.BeforeHoldRows, rows), path, generation);
+                                command.ExpectedOwner, current, null, prior.BeforeDigest, digest, prior.BeforeHoldRows, rows), path, generation, schema);
+                        }
                         if (SameHoldOwner(current, command.ExpectedOwner))
                         {
-                            if (digest == prior.BeforeDigest && HoldRowsEqual(rows, prior.BeforeHoldRows) || prior.NextOwner == null &&
+                            if (HoldRowsEqual(rows, prior.BeforeHoldRows) &&
+                                CartHoldDigestMatches(db, path, schema, current, digest, prior.BeforeDigest) || prior.NextOwner == null &&
                                 prior.BeforeDigest == null && OriginalCartHoldInputsMatch(db, command))
+                            {
+                                if (schema == SelectedSchema8Version) VerifyCartHoldGarage(db, command, requireReview: false);
                                 return FinishHoldReconcile(db, new TypedCartHoldWriteOutcome(TypedCartHoldWriteStatus.RolledBack,
-                                    command.ExpectedOwner, current, prior.Error, digest, digest, rows, command.HoldRows), path, generation);
+                                    command.ExpectedOwner, current, prior.Error, digest, digest, rows, command.HoldRows), path, generation, schema);
+                            }
                         }
                         db.Exec("COMMIT");
                         return new TypedCartHoldWriteOutcome(TypedCartHoldWriteStatus.Stale, command.ExpectedOwner,
@@ -185,6 +198,50 @@ namespace DragLab.Infrastructure
             => new TypedCartHoldWriteOutcome(TypedCartHoldWriteStatus.Unknown, prior.ExpectedOwner, prior.NextOwner,
                 error, prior.BeforeDigest, prior.NextDigest, prior.BeforeHoldRows, prior.NextHoldRows);
 
+        static void VerifyCartHoldGarage(SqliteNative db, TypedCartHoldWrite command, bool requireReview)
+        {
+            string selected = ReadScopedGarageSelection(db);
+            if (selected == null || command.SelectedCarId != null && selected != command.SelectedCarId ||
+                requireReview && command.ReviewedCar == null)
+                throw new HoldStaleException("The cart hold no longer matches the reviewed garage selection.");
+            var core = ReadScopedGarageCore(db, TypedGarageRecords.CarTable, command.CarId, "car");
+            if (command.ReviewedCar != null && !TypedGarageRecords.MatchesCartCore(core, command.ReviewedCar))
+                throw new HoldStaleException("The cart hold car identity or fuel changed after review.");
+            var link = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.CarLinkTable, command.CarId);
+            if (link == null) throw new HoldStaleException("The cart hold car no longer has its durable engine link.");
+            VerifyCheckoutRow(db, link, link, true);
+            string engine = link.Fields().Single(field => field.Name == "engine_assembly_id").TextValue;
+            if (command.ReviewedCar != null && (engine ?? "") != (command.ReviewedCar.EngineId ?? ""))
+                throw new HoldStaleException("The mounted engine changed after cart hold review.");
+            if (!string.IsNullOrEmpty(engine))
+                VerifyCheckoutMountedGarageEngine(db, command.CarId, core.ReadText("definition_id"), link);
+        }
+
+        static bool CartHoldDigestMatches(SqliteNative db, string path, int schema, SqliteStateOwnerReceipt current,
+            string digest, string expected)
+        {
+            if (digest == expected) return true;
+            if (schema != SelectedSchema8Version || string.IsNullOrEmpty(expected)) return false;
+            string archive = path + SelectedSchema7RollbackSuffix;
+            if (!IsDatabase(archive) || !IsSelfContainedBackup(archive) || current.Generation < ResetFloor(path))
+                return false;
+
+            // A handoff changes the aggregate. Match the authenticated original
+            // clock and digest, and prove that the migrated typed rows agree.
+            using var predecessor = new SqliteNative(archive, true, create: false);
+            predecessor.Exec("BEGIN DEFERRED");
+            var owner = HoldOwner(VerifyMigrationClock(predecessor, "reset_generation", true),
+                VerifyMigrationClock(predecessor, "commit_id", true), VerifyMigrationClock(predecessor, "ledger_revision", true),
+                VerifyMigrationClock(predecessor, "content_revision", true), Meta(predecessor, "physics_identity"));
+            if (!SameHoldOwner(owner, current) || Hex(ReadCheckoutAggregate(predecessor)) != expected) return false;
+            ValidateSelectedLogicalContract(predecessor);
+            VerifySelectedPrimaryRows(predecessor, SelectedSchema7Version);
+            const string integrity = "SELECT family,record_key,row_hash_hex FROM record_integrity WHERE family<>'legacy' ORDER BY family,record_key";
+            return RowsEqual(predecessor.Query(integrity), db.Query(integrity)
+                .Where(row => !Schema4CheckoutTables.IsVehiclePurchaseTable(row[0])).ToList()) &&
+                current.Generation >= ResetFloor(path);
+        }
+
         static bool OriginalCartHoldInputsMatch(SqliteNative db, TypedCartHoldWrite command)
         {
             VerifyCheckoutBaselineFence(db, command.ExpectedBinding, command.ExpectedOwner, command.CarId);
@@ -199,13 +256,16 @@ namespace DragLab.Infrastructure
         }
 
         static TypedCartHoldWriteOutcome FinishHoldReconcile(SqliteNative db, TypedCartHoldWriteOutcome outcome,
-            string path, long generation)
+            string path, long generation, int schema)
         {
             if (generation < ResetFloor(path)) throw new InvalidDataException("Cart hold reconciliation was fenced by reset.");
             db.Exec("COMMIT");
             if (outcome.Status == TypedCartHoldWriteStatus.Committed && outcome.NextOwner != null &&
                 outcome.NextOwner.CommitId != outcome.ExpectedOwner.CommitId)
+            {
                 InvalidateRowsAfterTypedCommit(path, outcome.NextOwner.CommitId);
+                ScheduleBackup(path, schema);
+            }
             return outcome;
         }
 
@@ -371,7 +431,7 @@ namespace DragLab.Infrastructure
             {
                 using var db = new SqliteNative(path, true, create: false);
                 db.Exec("BEGIN");
-                VerifySelectedCommandAuthority(db, path);
+                VerifyCheckoutSchema(db, path);
                 return SameHoldOwner(HoldOwner(VerifyMigrationClock(db, "reset_generation", true),
                     VerifyMigrationClock(db, "commit_id", true), VerifyMigrationClock(db, "ledger_revision", true),
                     VerifyMigrationClock(db, "content_revision", true), Meta(db, "physics_identity")), expected) &&

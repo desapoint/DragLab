@@ -57,14 +57,7 @@ namespace DragLab.Infrastructure
             foreach (var car in payment.CarCores)
             {
                 var core = baseline.Find(TypedGarageRecords.CarTable, car.CarId);
-                if (core == null || core.ReadText("definition_id") != car.VehicleId ||
-                    core.ReadText("chassis_id") != car.ChassisId ||
-                    core.Fields().Single(field => field.Name == "garage_job_id").TextValue != car.GarageJobId ||
-                    core.ReadInt64("installed_version") != car.InstalledVersion ||
-                    core.ReadInt64("fuel_initialized") != (car.FuelInitialized ? 1 : 0) || car.Fuel == null ||
-                    core.ReadInt64("fuel_litres_bits") != BitConverter.DoubleToInt64Bits(car.Fuel.Litres) ||
-                    core.ReadInt64("fuel_cumulative_used_bits") != BitConverter.DoubleToInt64Bits(car.Fuel.CumulativeUsedLitres) ||
-                    core.ReadInt64("fuel_flow_bits") != BitConverter.DoubleToInt64Bits(car.Fuel.FlowLitresPerSecond))
+                if (!TypedGarageRecords.MatchesCartCore(core, car))
                     throw new InvalidDataException("Checkout car identity, garage assignment or fuel differs from the accepted review.");
             }
             foreach (var engine in payment.Changes.Engines.Where(engine => !engine.Deleted))

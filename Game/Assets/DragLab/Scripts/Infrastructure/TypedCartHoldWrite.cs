@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using DragLab.Domain.Mechanics;
 
 namespace DragLab.Infrastructure
 {
@@ -12,6 +13,8 @@ namespace DragLab.Infrastructure
         internal readonly TypedSaveSlotBinding ExpectedBinding;
         internal readonly SqliteStateOwnerReceipt ExpectedOwner;
         internal readonly string CarId;
+        internal readonly string SelectedCarId;
+        internal readonly CheckoutCarCoreWitness ReviewedCar;
         internal readonly int Cash, CompletedRuns, MarketGeneration;
         internal readonly long LastEconomyTicks;
         internal IReadOnlyList<TypedStateRecord> HoldRows { get; }
@@ -23,7 +26,8 @@ namespace DragLab.Infrastructure
         internal TypedCartHoldWrite(TypedSaveSlotBinding binding, SqliteStateOwnerReceipt expected,
             string carId, int cash, long lastEconomyTicks, int completedRuns, int marketGeneration,
             IEnumerable<TypedStateRecord> holdRows, IEnumerable<TypedStateRecord> stockDependencies,
-            IReadOnlyDictionary<string, int> heldStockOrders, IEnumerable<string> releasedUsedIds, IEnumerable<string> availableUsedIds)
+            IReadOnlyDictionary<string, int> heldStockOrders, IEnumerable<string> releasedUsedIds, IEnumerable<string> availableUsedIds,
+            CheckoutCarCoreWitness reviewedCar = null, string selectedCarId = null)
         {
             ExpectedBinding = binding ?? throw new ArgumentNullException(nameof(binding));
             ExpectedOwner = expected ?? throw new ArgumentNullException(nameof(expected));
@@ -31,6 +35,10 @@ namespace DragLab.Infrastructure
             if (cash < 0 || lastEconomyTicks < 0 || completedRuns < 0 || marketGeneration < 0)
                 throw new ArgumentOutOfRangeException(nameof(cash));
             CarId = carId;
+            if (reviewedCar != null && (reviewedCar.CarId != carId || string.IsNullOrWhiteSpace(selectedCarId)))
+                throw new ArgumentException("Cart hold target and selected car must match the reviewed garage facts.", nameof(reviewedCar));
+            ReviewedCar = reviewedCar;
+            SelectedCarId = selectedCarId;
             Cash = cash;
             LastEconomyTicks = lastEconomyTicks;
             CompletedRuns = completedRuns;

@@ -15,6 +15,8 @@ namespace DragLab.Runtime
         sealed class MaintenanceReservationPublication
         {
             internal readonly string CarId;
+            internal readonly string SelectedCarId;
+            internal readonly CheckoutCarCoreWitness ReviewedCar;
             internal readonly MaintenanceReplacementActionProof Review;
             internal readonly CartReservationState Hold;
             internal readonly PartCartLine[] CartRows;
@@ -30,6 +32,9 @@ namespace DragLab.Runtime
                 MaintenanceReplacementActionProof review, ReplacementCartPlan quote)
             {
                 CarId = carId;
+                SelectedCarId = owner.selectedOwnedVehicleId;
+                ReviewedCar = new CheckoutCarCoreWitness(owner.cars.Find(car => car.instanceId == carId)
+                    ?? throw new InvalidOperationException("The reviewed replacement car is unavailable."));
                 Review = review;
                 var prepared = CartReservations.PrepareCapture(owner, carId, quote.lines);
                 Hold = prepared.Changed ? prepared.State : owner.inventory.cart;
@@ -81,6 +86,7 @@ namespace DragLab.Runtime
             {
                 var owner = game.profile;
                 if (game.screen != "Garage" || owner.lastEconomyUtcTicks != EconomyTick ||
+                    owner.selectedOwnedVehicleId != SelectedCarId || !ReviewedCar.Matches(owner.cars.Find(car => car.instanceId == CarId)) ||
                     !SameRecord(Epoch, TypedMarketRecords.CaptureEpoch(owner.inventory.market, owner.vehicleStock)) ||
                     !Review.MatchesCurrentOwner(owner, CarId, game.NativeReplacementCartSnapshot(CarId)) ||
                     !AvailableUsedIds.SequenceEqual(owner.inventory.dealer.Select(row => row.Id), StringComparer.Ordinal) ||
@@ -141,7 +147,8 @@ namespace DragLab.Runtime
                 var prepared = new MaintenanceReservationPublication(owner, carId, review, quote);
                 var command = new TypedCartHoldWrite(binding, expected, carId, owner.cash, prepared.EconomyTick,
                     owner.vehicleStock.completedRuns, owner.inventory.market.generation, TypedCartHoldRecords.Capture(prepared.Hold),
-                    prepared.StockFacts, prepared.HeldStockOrders, prepared.ReleasedDealer.Select(row => row.Id), prepared.AvailableUsedIds);
+                    prepared.StockFacts, prepared.HeldStockOrders, prepared.ReleasedDealer.Select(row => row.Id), prepared.AvailableUsedIds,
+                    prepared.ReviewedCar, prepared.SelectedCarId);
                 if (cart.Capacity < prepared.CartRows.Length) cart.Capacity = prepared.CartRows.Length;
                 maintenancePublication = prepared;
                 ProfileStore.CaptureSelectedContext(out _, out _, out maintenanceReloadEpoch);

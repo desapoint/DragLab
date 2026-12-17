@@ -599,7 +599,9 @@ namespace DragLab.Infrastructure
 
         static void VerifySelectedPrimaryRows(SqliteNative db, int? expectedVersion = null)
         {
-            int version = VerifySelectedAuthorityIdentity(db, allowSchema7: expectedVersion == SelectedSchema7Version);
+            bool schema8 = expectedVersion == SelectedSchema8Version;
+            int version = VerifySelectedAuthorityIdentity(db, allowSchema7: expectedVersion == SelectedSchema7Version,
+                allowSchema8: schema8);
             if (expectedVersion.HasValue && version != expectedVersion.Value)
                 throw new InvalidDataException("Selected save version changed while verifying its rows.");
             if (db.Scalar("PRAGMA quick_check") != "ok" || db.Query("PRAGMA foreign_key_check").Count != 0)
@@ -611,13 +613,19 @@ namespace DragLab.Infrastructure
             var history = TypedCheckoutReceiptStorage.ReadCanonicalHistory(db, generation, commit, revision);
             var residual = Rows(db);
             if (version >= SelectedSchema5Version) Schema4ColdProjection.VerifyNoRebuilds(residual.Values);
-            var checkoutRows = Schema4CheckoutTables.Read(db);
+            var checkoutRows = ReadSelectedCheckoutRows(db, schema8);
             if (version >= SelectedSchema6Version)
             {
                 Schema4ColdProjection.VerifyNoCarPaint(residual.Values);
                 TypedCarPaintProjection.VerifyOwners(db, checkoutRows);
             }
-            if (version == SelectedSchema7Version) Schema4ColdProjection.VerifyNoSavedSetups(residual.Values);
+            if (version >= SelectedSchema7Version) Schema4ColdProjection.VerifyNoSavedSetups(residual.Values);
+            if (schema8)
+            {
+                if (populated) ValidateSelectedLogicalContract(db);
+                VerifySchema8ColdRows(residual.Values, checkoutRows);
+                VerifySchema8RelationalProjections(db);
+            }
             VerifySchema4LegacyIntegrity(db, residual, checkoutRows, commit, generation, revision, history);
         }
 
