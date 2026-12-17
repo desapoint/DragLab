@@ -279,7 +279,7 @@ namespace DragLab.Infrastructure
                         Request=quote.Request,
                         ReadSet=quote.ReadSet,BeforeFluids=new FluidRefillFluidValues(car.fluids),Policy=quote.Policy,CashBefore=profile.cash,
                         Receipts=receipts,OriginalReceipts=new List<EconomyReceipt>(profile.economyReceipts),AddedReceiptIndex=receipts.Count-1 };
-                    var created=TypedFluidRefillCommand.Create(quote.Binding,plan,quote.OwnerReceipt.PhysicsIdentity,tick);
+                    var created=TypedFluidRefillCommand.Create(quote.Binding,plan,quote.OwnerReceipt.PhysicsIdentity,tick,car);
                     command=created; return created;
                 },acceptedTicks,out lease,out beginError);
                 if(!began)
@@ -398,7 +398,8 @@ namespace DragLab.Infrastructure
                 !TypedFluidRefillIntent.BitsEqual(result.CoolantAfter,p.BeforeFluids.CoolantLitres+result.CoolantAdded))return false;
             var current=FluidRefillPlanner.Capture(profile,p.Policy,command.Request,command.Intent.AcceptedTick);
             return p.ReadSet.Equals(current.ReadSet)&&ReferenceEquals(p.Car,profile.cars.Find(c=>c.instanceId==result.CarId))&&
-                p.BeforeFluids.Equals(current.ReadSet.Fluids);
+                p.BeforeFluids.Equals(current.ReadSet.Fluids)&&
+                (command.Intent.Review==null||command.Intent.Review.Target.Matches(p.Car));
         }
 
         void RetainReloadContext(PlayerProfile profile)
@@ -460,7 +461,8 @@ namespace DragLab.Infrastructure
                         loadedReceipt.CommitId<completion.CommittedStorageCommit||loadedReceipt.LedgerRevision<completion.CommittedLedgerRevision||
                         loaded.storageCommit!=loadedReceipt.CommitId||loaded.revision!=loadedReceipt.LedgerRevision||
                         (loadedReceipt.CommitId==completion.CommittedStorageCommit&&!HasOperationReceipt(loaded,completion.OperationId))||
-                        (HasOperationReceipt(loaded,completion.OperationId)&&!MatchesOperationReceipt(loaded,completion))))
+                        (HasOperationReceipt(loaded,completion.OperationId)&&!MatchesOperationReceipt(loaded,completion))||
+                        !SqliteStateStore.VerifyRecoveredFluidRefill(command?.Intent,loadedReceipt)))
                     { recoveryError="The explicit load did not contain a current owner at or after the committed refill.";return false; }
                     recovered=loaded; needsOwnerReload=false; patch=null; error=null;
                     if(recoveringCompletion){lastSucceeded=true;recoveringCompletion=false;}
@@ -475,7 +477,8 @@ namespace DragLab.Infrastructure
                 receipt.CommitId<completion.CommittedStorageCommit||receipt.LedgerRevision<completion.CommittedLedgerRevision||
                 recovered.storageCommit!=receipt.CommitId||recovered.revision!=receipt.LedgerRevision||
                 (receipt.CommitId==completion.CommittedStorageCommit&&!HasOperationReceipt(recovered,completion.OperationId))||
-                (HasOperationReceipt(recovered,completion.OperationId)&&!MatchesOperationReceipt(recovered,completion)))
+                (HasOperationReceipt(recovered,completion.OperationId)&&!MatchesOperationReceipt(recovered,completion))||
+                !SqliteStateStore.VerifyRecoveredFluidRefill(coordinator.PendingIntent,receipt))
             { ProfileStore.AbandonControlledRecoveryLoad(lease);recovered=null;recoveryError="Validated recovery did not return the current refill commit.";return false; }
             var profile=recovered;
             if(!ProfileStore.TryCompleteControlledRecovery(lease,profile,receipt,coordinator.PendingIntent.ExpectedBinding.ResetGeneration,

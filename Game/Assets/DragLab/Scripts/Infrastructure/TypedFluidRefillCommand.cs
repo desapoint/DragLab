@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using DragLab.Domain;
 using DragLab.Domain.Mechanics;
 
 namespace DragLab.Infrastructure
@@ -63,12 +64,14 @@ namespace DragLab.Infrastructure
         internal readonly string PhysicsIdentity;
         internal readonly long AcceptedTick;
         internal readonly string IntentHex;
+        internal readonly TypedFluidRefillReview Review;
+        internal readonly string ReviewedIntentHex, ReviewedIntentHash;
 
         internal byte[] IntentBytes => (byte[])intentBytes.Clone();
         internal byte[] IntentSha256 => (byte[])intentSha256.Clone();
 
         TypedFluidRefillIntent(TypedSaveSlotBinding expectedBinding, FluidRefillRequest request,
-            string physicsIdentity, long acceptedTick, byte[] canonicalIntent)
+            string physicsIdentity, long acceptedTick, byte[] canonicalIntent, TypedFluidRefillReview review)
         {
             ExpectedBinding = expectedBinding;
             Request = request;
@@ -77,10 +80,17 @@ namespace DragLab.Infrastructure
             intentBytes = canonicalIntent;
             intentSha256 = Hash(canonicalIntent);
             IntentHex = ToHex(canonicalIntent);
+            Review = review;
+            if (review != null)
+            {
+                var reviewed = review.BindIntent(intentSha256);
+                ReviewedIntentHex = ToHex(reviewed);
+                ReviewedIntentHash = ToHex(Hash(reviewed));
+            }
         }
 
         internal static TypedFluidRefillIntent Create(TypedSaveSlotBinding expectedBinding,
-            FluidRefillRequest request, string physicsIdentity, long acceptedTick)
+            FluidRefillRequest request, string physicsIdentity, long acceptedTick, TypedFluidRefillReview review = null)
         {
             if (expectedBinding == null) throw new ArgumentNullException(nameof(expectedBinding));
             if (request == null) throw new ArgumentNullException(nameof(request));
@@ -99,7 +109,7 @@ namespace DragLab.Infrastructure
 
             var bytes = EncodeIntent(request, physicsIdentity, acceptedTick);
             if (bytes.Length > 2048) throw new ArgumentException("Canonical intent exceeds the 2048-byte limit.", nameof(request));
-            return new TypedFluidRefillIntent(expectedBinding, request, physicsIdentity, acceptedTick, bytes);
+            return new TypedFluidRefillIntent(expectedBinding, request, physicsIdentity, acceptedTick, bytes, review);
         }
 
         internal bool MatchesActualBinding(TypedSaveSlotBinding actualBinding) => ExpectedBinding.Matches(actualBinding);
@@ -173,6 +183,38 @@ namespace DragLab.Infrastructure
         internal static bool BitsEqual(double a, double b) => BitConverter.DoubleToInt64Bits(a) == BitConverter.DoubleToInt64Bits(b);
     }
 
+    internal sealed class TypedFluidRefillReview
+    {
+        readonly TypedGarageWriteWitness owner;
+        readonly TypedStateRecord beforeFluid;
+        internal CheckoutCarCoreWitness Target => owner.Car;
+        internal readonly TypedStateRecord AfterFluid, Result;
+
+        internal TypedFluidRefillReview(OwnedCar car, FluidRefillResult plan)
+        {
+            var read = plan.ReadSet;
+            owner = new TypedGarageWriteWitness(null, car, read.Cash, read.LastEconomyUtcTicks);
+            if (Target.CarId != read.CarId || Target.VehicleId != read.VehicleId ||
+                Target.EngineId != read.EngineAssemblyId || Target.GarageJobId != read.GarageJobId)
+                throw new ArgumentException("The reviewed fluid-service car differs from the planned target.", nameof(car));
+            beforeFluid = TypedFluidStateRecord.FromFluidState("car", read.CarId, plan.BeforeFluids.ToDetachedState()).AsStateRecord();
+            AfterFluid = TypedFluidStateRecord.FromFluidState("car", read.CarId, plan.AfterFluids.ToDetachedState()).AsStateRecord();
+            Result = TypedFluidRefillCommand.CaptureResult(plan);
+        }
+
+        internal byte[] BindIntent(byte[] original)
+        {
+            var effects = new TypedStateRecord("fluid_refill_effects", "v2", new[]
+            {
+                TypedStateField.Blob("original_intent", original),
+                TypedStateField.Blob("before_fluid", beforeFluid.HashBytes()),
+                TypedStateField.Blob("after_fluid", AfterFluid.HashBytes()),
+                TypedStateField.Blob("result", Result.HashBytes())
+            });
+            return owner.BindIntent("fluid_refill_review", effects.HashBytes());
+        }
+    }
+
     /// <summary>Detached successful plan joined to the independently recoverable intent.</summary>
     internal sealed class TypedFluidRefillCommand
     {
@@ -192,24 +234,42 @@ namespace DragLab.Infrastructure
         { Intent = intent; Plan = plan; }
 
         internal static TypedFluidRefillCommand Create(TypedSaveSlotBinding expectedBinding,
-            FluidRefillResult successfulPlan, string physicsIdentity, long acceptedTick)
+            FluidRefillResult successfulPlan, string physicsIdentity, long acceptedTick, OwnedCar reviewedCar = null)
         {
             if (successfulPlan == null) throw new ArgumentNullException(nameof(successfulPlan));
             if (!successfulPlan.Committable) throw new ArgumentException("Only a successful fluid plan can become a storage command.", nameof(successfulPlan));
             if (successfulPlan.Request == null || successfulPlan.ReadSet == null || successfulPlan.Receipt == null ||
                 successfulPlan.BeforeFluids == null || successfulPlan.AfterFluids == null)
                 throw new ArgumentException("Fluid plan is incomplete.", nameof(successfulPlan));
-            var intent = TypedFluidRefillIntent.Create(expectedBinding, successfulPlan.Request, physicsIdentity, acceptedTick);
             if (acceptedTick != successfulPlan.PlanningNowTicks || acceptedTick != successfulPlan.Receipt.UtcTicks)
                 throw new ArgumentException("Accepted confirmation time must equal the successful plan and receipt time.", nameof(acceptedTick));
-            if (!string.Equals(successfulPlan.ReadSet.CarId, intent.Request.CarId, StringComparison.Ordinal))
+            if (!string.Equals(successfulPlan.ReadSet.CarId, successfulPlan.Request.CarId, StringComparison.Ordinal))
                 throw new ArgumentException("Plan target does not match its immutable request.", nameof(successfulPlan));
             if (successfulPlan.ReadSet.EconomyReceiptCount < 0 || successfulPlan.ReadSet.EconomyReceiptCount > 256 ||
                 (successfulPlan.ReadSet.EconomyReceiptCount == 0 && successfulPlan.ReadSet.OldestEconomyReceiptId != null) ||
                 (successfulPlan.ReadSet.EconomyReceiptCount > 0 && string.IsNullOrEmpty(successfulPlan.ReadSet.OldestEconomyReceiptId)))
                 throw new ArgumentException("Business receipt window observations are invalid.", nameof(successfulPlan));
             ValidatePlan(successfulPlan);
+            var review = reviewedCar == null ? null : new TypedFluidRefillReview(reviewedCar, successfulPlan);
+            var intent = TypedFluidRefillIntent.Create(expectedBinding, successfulPlan.Request, physicsIdentity, acceptedTick, review);
             return new TypedFluidRefillCommand(intent, successfulPlan);
+        }
+
+        internal static TypedStateRecord CaptureResult(FluidRefillResult plan)
+        {
+            var identity = plan.Request.Identity;
+            var fields = new[]
+            {
+                TypedStateField.Text("save_slot", identity.SaveSlot), TypedStateField.Int64("reset_generation", identity.ResetGeneration),
+                TypedStateField.Text("operation_id", identity.OperationId), TypedStateField.Text("car_id", plan.Request.CarId),
+                TypedStateField.Int64("cost", plan.Cost), TypedStateField.Int64("cash_after", plan.CashAfter),
+                TypedStateField.Int64("oil_added_bits", BitConverter.DoubleToInt64Bits(plan.OilAdded)),
+                TypedStateField.Int64("coolant_added_bits", BitConverter.DoubleToInt64Bits(plan.CoolantAdded)),
+                TypedStateField.Int64("oil_after_bits", BitConverter.DoubleToInt64Bits(plan.AfterFluids.OilLitres)),
+                TypedStateField.Int64("coolant_after_bits", BitConverter.DoubleToInt64Bits(plan.AfterFluids.CoolantLitres)),
+                TypedStateField.Text("domain_receipt_id", plan.Receipt.Id)
+            };
+            return new TypedStateRecord("fluid_refill_results", TypedStateEncoding.CompositeKey(fields[0], fields[1], fields[2]), fields);
         }
 
         internal bool MatchesActualBinding(TypedSaveSlotBinding actualBinding) => Intent.MatchesActualBinding(actualBinding);

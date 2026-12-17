@@ -168,18 +168,24 @@ namespace DragLab.Infrastructure
                     engine.Fields().Single(field => field.Name == "custom_name").TextValue != witness.EngineName))
                     throw new InvalidDataException("The detached engine identity changed after review.");
             }
-            if (carId == null) return;
+            if (carId != null) VerifyScopedCarWrite(db, carId, witness?.Car);
+        }
+
+        static void VerifyScopedCarWrite(SqliteNative db, string carId, CheckoutCarCoreWitness witness, bool requireMountedEngine = false)
+        {
             var car = ReadScopedGarageCore(db, TypedGarageRecords.CarTable, carId, "car");
-            if (witness != null && !TypedGarageRecords.MatchesCartCore(car, witness.Car))
+            if (witness != null && !TypedGarageRecords.MatchesCartCore(car, witness))
                 throw new InvalidDataException("The selected car identity or fuel changed after review.");
             var link = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.CarLinkTable, carId);
             if (link == null) throw new InvalidDataException("The selected car has no durable engine link.");
             VerifyCheckoutRow(db, link, link, true);
             string mounted = link.Fields().Single(field => field.Name == "engine_assembly_id").TextValue;
-            if (witness != null && (mounted ?? "") != (witness.Car.EngineId ?? ""))
+            if (witness != null && (mounted ?? "") != (witness.EngineId ?? ""))
                 throw new InvalidDataException("The selected car engine changed after review.");
             if (!string.IsNullOrEmpty(mounted))
                 VerifyCheckoutMountedGarageEngine(db, carId, car.ReadText("definition_id"), link);
+            else if (requireMountedEngine)
+                throw new InvalidDataException("The reviewed fluid service requires an attached engine.");
         }
 
         static void VerifyScopedMountedEngineModel(SqliteNative db, string engineId, string vehicleModel)

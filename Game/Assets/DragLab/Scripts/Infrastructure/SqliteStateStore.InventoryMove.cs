@@ -444,7 +444,8 @@ namespace DragLab.Infrastructure
         }
 
         static void VerifyScopedPredecessorReceipt(SqliteNative db, string path, TypedStateRecord expected,
-            SqliteStateOwnerReceipt next, SqliteStateOwnerReceipt current, string digest, string reported, bool advanced)
+            SqliteStateOwnerReceipt next, SqliteStateOwnerReceipt current, string digest, string reported, bool advanced,
+            Action<SqliteNative> verifyEffect = null)
         {
             string archive = path + SelectedSchema7RollbackSuffix;
             if (!IsDatabase(archive) || !IsSelfContainedBackup(archive))
@@ -460,6 +461,7 @@ namespace DragLab.Infrastructure
                 archived.LedgerRevision > current.LedgerRevision)
                 throw new InvalidDataException("The command receipt is outside its authenticated predecessor's owner versions.");
             VerifyCheckoutRow(predecessor, expected, ReadScopedOperationReceipt(predecessor, expected), true);
+            verifyEffect?.Invoke(predecessor);
             if (advanced) return;
 
             VerifySelectedPrimaryRows(db, SelectedSchema8Version);

@@ -42,7 +42,7 @@ namespace DragLab.Infrastructure
                         bool receiptChecked = false;
                         try
                         {
-                        int schema = VerifyAuxiliarySchema(db, actualBinding.CanonicalPath);
+                        int schema = VerifyAuxiliarySchema(db, actualBinding.CanonicalPath, allowSchema8: true);
                         FailureInjection?.Invoke("fluid-refill:after-begin");
                         long generation = ReadNonnegativeMeta(db, "reset_generation");
                         long commit = ReadNonnegativeMeta(db, "commit_id");
@@ -51,22 +51,24 @@ namespace DragLab.Infrastructure
                             throw new RefillRejectedException("Save generation is below the durable reset floor.");
                         if (generation != actualBinding.ResetGeneration)
                             throw new RefillRejectedException("Selected save generation changed.");
-                        var prior = ReadReceipt(db, command.Intent);
+                        var prior = ReadReceipt(db, command.Intent, schema);
                         var storedResult = ReadOptionalRefillResult(db, command.Intent);
-                        if (prior == null && storedResult != null)
+                        if (prior == null && (storedResult != null ||
+                            schema == SelectedSchema8Version && HasRefillBusinessReceipt(db, command.Intent)))
                         {
                             db.Exec("ROLLBACK");
                             return new TypedFluidRefillOutcome(TypedFluidRefillStatus.OutcomeUnknown, null,
-                                "An effect result exists without its operation receipt.");
+                                "A refill effect or payment exists without its operation receipt.");
                         }
                         if (prior != null)
                         {
-                            var replay = ReplayOutcome(db, command.Intent, prior, storedResult);
+                            var replay = ReplayOutcome(db, command.Intent, prior, storedResult, schema);
                             if (replay.Status == TypedFluidRefillStatus.OutcomeUnknown)
                             {
                                 db.Exec("ROLLBACK");
                                 return replay;
                             }
+                            VerifyRefillResetFence(actualBinding.CanonicalPath, generation);
                             db.Exec("COMMIT");
                             committed = true;
                             if (replay.Status == TypedFluidRefillStatus.Replayed)
@@ -103,7 +105,7 @@ namespace DragLab.Infrastructure
                             if (ReadNonnegativeMeta(db, "content_revision") != command.Request.Versions.ExpectedContentVersion ||
                                 RefillScalar(db, "metadata-excluded:physics_identity", "SELECT value FROM state_meta WHERE name='physics_identity'") != command.PhysicsIdentity)
                                 throw new RefillRejectedException("Content or physics identity changed.");
-                            var affected = VerifyReadSetRows(db, command);
+                            var affected = VerifyReadSetRows(db, command, schema);
 
                             byte[] aggregate = FromHex(RefillScalar(db, "metadata-excluded:records_digest", "SELECT value FROM state_meta WHERE name='records_digest'"));
                             if (RefillScalar(db, "metadata-excluded:digest_algorithm", "SELECT value FROM state_meta WHERE name='digest_algorithm'") != "xor-sha256-records-v2")
@@ -143,8 +145,8 @@ namespace DragLab.Infrastructure
                                 BitConverter.DoubleToInt64Bits(delta.CoolantAdded), Array.Empty<string>(), Array.Empty<string>());
                             var businessRecord = businessReceipt.AsStateRecord();
                             ObserveHashInput(businessRecord);
-                            var opReceipt = OperationReceipt(command, nextRevision, nextCommit);
-                            var refillResult = RefillResultRow(command);
+                            var opReceipt = OperationReceipt(command, nextRevision, nextCommit, schema);
+                            var refillResult = command.Intent.Review?.Result ?? TypedFluidRefillCommand.CaptureResult(command.Plan);
                             ObserveHashInput(opReceipt); ObserveHashInput(refillResult);
                             InsertAffected(db, businessRecord);
                             InsertAffected(db, opReceipt);
@@ -159,6 +161,7 @@ namespace DragLab.Infrastructure
                             SetFluidMeta(db, "commit_id", nextCommit.ToString(CultureInfo.InvariantCulture));
                             SetFluidMeta(db, "ledger_revision", nextRevision.ToString(CultureInfo.InvariantCulture));
                             FailureInjection?.Invoke("fluid-refill:before-commit");
+                            VerifyRefillResetFence(actualBinding.CanonicalPath, generation);
                             commitStarted = true;
                             db.Exec("COMMIT");
                             committed = true;
@@ -228,16 +231,19 @@ namespace DragLab.Infrastructure
                         bool finished = false;
                         try
                         {
-                            VerifyAuxiliarySchema(db, actualBinding.CanonicalPath);
+                            int schema = VerifyAuxiliarySchema(db, actualBinding.CanonicalPath, allowSchema8: true);
                             long generation = ReadNonnegativeMeta(db, "reset_generation");
                             long commit = ReadNonnegativeMeta(db, "commit_id");
                             ResolveResetIntent(actualBinding.CanonicalPath, generation, commit);
                             if (generation < ResetFloor(actualBinding.CanonicalPath) || generation != actualBinding.ResetGeneration)
                                 throw new RefillRejectedException("Save generation changed before receipt reconciliation.");
-                            var prior = ReadReceipt(db, command);
+                            var prior = ReadReceipt(db, command, schema);
                             var storedResult = ReadOptionalRefillResult(db, command);
                             if (prior == null && storedResult == null)
                             {
+                                if (schema == SelectedSchema8Version)
+                                    VerifySchema8RefillAbsence(db, command);
+                                VerifyRefillResetFence(actualBinding.CanonicalPath, generation);
                                 db.Exec("COMMIT"); finished = true;
                                 return new TypedFluidRefillOutcome(TypedFluidRefillStatus.NotCommitted, null, null);
                             }
@@ -246,7 +252,8 @@ namespace DragLab.Infrastructure
                                 db.Exec("ROLLBACK"); finished = true;
                                 return new TypedFluidRefillOutcome(TypedFluidRefillStatus.OutcomeUnknown, null, "Operation receipt and refill result are inconsistent.");
                             }
-                            var outcome = ReplayOutcome(db, command, prior, storedResult);
+                            var outcome = ReplayOutcome(db, command, prior, storedResult, schema);
+                            VerifyRefillResetFence(actualBinding.CanonicalPath, generation);
                             db.Exec("COMMIT"); finished = true;
                             if (outcome.Status == TypedFluidRefillStatus.Replayed)
                             {
@@ -271,6 +278,12 @@ namespace DragLab.Infrastructure
         sealed class RefillRejectedException : Exception { internal RefillRejectedException(string message) : base(message) { } }
         static TypedFluidRefillOutcome Rejected(string error) => new TypedFluidRefillOutcome(TypedFluidRefillStatus.Rejected, null, error);
 
+        static void VerifyRefillResetFence(string path, long generation)
+        {
+            if (generation < ResetFloor(path))
+                throw new RefillRejectedException("A newer reset fenced the fluid refill.");
+        }
+
         static bool BindingMatches(TypedFluidRefillIntent command, TypedSaveSlotBinding binding, out string error)
         {
             if (binding == null || !command.MatchesActualBinding(binding)) { error = "Selected save binding changed."; return false; }
@@ -292,14 +305,23 @@ namespace DragLab.Infrastructure
             return result;
         }
         sealed class AffectedRows { internal TypedStateRecord Economy, Fluid; }
-        static AffectedRows VerifyReadSetRows(SqliteNative db, TypedFluidRefillCommand command)
+        static AffectedRows VerifyReadSetRows(SqliteNative db, TypedFluidRefillCommand command, int schema)
         {
             var read = command.ReadSet;
-            var owners = RefillQuery(db, "selected-owners", "SELECT id,kind,definition_id FROM owners WHERE id IN (?,?) ORDER BY id",
-                command.Request.CarId, read.EngineAssemblyId);
-            if (owners.Count != 2 || owners.Any(row => row[0] == command.Request.CarId && (row[1] != "car" || row[2] != read.VehicleId)) ||
-                owners.Any(row => row[0] == read.EngineAssemblyId && (row[1] != "engine" || row[2] != read.VehicleId)))
-                throw new RefillRejectedException("Vehicle or attached engine identity changed.");
+            if (schema == SelectedSchema8Version)
+            {
+                if (command.Intent.Review == null)
+                    throw new RefillRejectedException("Fluid refill lacks reviewed vehicle facts. Review the quote again.");
+                VerifyScopedCarWrite(db, command.Request.CarId, command.Intent.Review.Target, requireMountedEngine: true);
+            }
+            else
+            {
+                var owners = RefillQuery(db, "selected-owners", "SELECT id,kind,definition_id FROM owners WHERE id IN (?,?) ORDER BY id",
+                    command.Request.CarId, read.EngineAssemblyId);
+                if (owners.Count != 2 || owners.Any(row => row[0] == command.Request.CarId && (row[1] != "car" || row[2] != read.VehicleId)) ||
+                    owners.Any(row => row[0] == read.EngineAssemblyId && (row[1] != "engine" || row[2] != read.VehicleId)))
+                    throw new RefillRejectedException("Vehicle or attached engine identity changed.");
+            }
             var economy = ReadExact(db, "profile_economy", "1");
             var fluid = ReadExact(db, "fluid_states", "car", command.Request.CarId);
             VerifyIntegrity(db, economy); VerifyIntegrity(db, fluid);
@@ -373,14 +395,16 @@ namespace DragLab.Infrastructure
             FailureInjection?.Invoke("fluid-refill:after-meta:" + name);
         }
 
-        static TypedStateRecord OperationReceipt(TypedFluidRefillCommand command, long revision, long commit)
+        static TypedStateRecord OperationReceipt(TypedFluidRefillCommand command, long revision, long commit, int schema)
         {
             var identity = command.Request.Identity;
+            bool reviewed = schema == SelectedSchema8Version;
             var fields = new[] {
                 TypedStateField.Text("save_slot", identity.SaveSlot), TypedStateField.Int64("reset_generation", identity.ResetGeneration),
                 TypedStateField.Text("operation_id", identity.OperationId), TypedStateField.Text("command_kind", "FluidTopUp"),
-                TypedStateField.Int64("intent_version", 1), TypedStateField.Text("intent_hex", command.IntentHex),
-                TypedStateField.Text("intent_sha256_hex", Hex(command.IntentSha256)),
+                TypedStateField.Int64("intent_version", reviewed ? 2 : 1),
+                TypedStateField.Text("intent_hex", reviewed ? command.Intent.ReviewedIntentHex : command.IntentHex),
+                TypedStateField.Text("intent_sha256_hex", reviewed ? command.Intent.ReviewedIntentHash : Hex(command.IntentSha256)),
                 TypedStateField.Int64("ledger_revision_before", command.Request.Versions.ExpectedLedgerRevision),
                 TypedStateField.Int64("ledger_revision_after", revision),
                 TypedStateField.Int64("storage_commit_before", command.Request.Versions.ExpectedStorageCommit),
@@ -392,22 +416,6 @@ namespace DragLab.Infrastructure
             };
             return new TypedStateRecord("operation_receipts", TypedStateEncoding.CompositeKey(fields[0], fields[1], fields[2]), fields);
         }
-        static TypedStateRecord RefillResultRow(TypedFluidRefillCommand command)
-        {
-            var identity = command.Request.Identity; var plan = command.Plan;
-            var fields = new[] {
-                TypedStateField.Text("save_slot", identity.SaveSlot), TypedStateField.Int64("reset_generation", identity.ResetGeneration),
-                TypedStateField.Text("operation_id", identity.OperationId), TypedStateField.Text("car_id", command.Request.CarId),
-                TypedStateField.Int64("cost", plan.Cost), TypedStateField.Int64("cash_after", plan.CashAfter),
-                TypedStateField.Int64("oil_added_bits", BitConverter.DoubleToInt64Bits(plan.OilAdded)),
-                TypedStateField.Int64("coolant_added_bits", BitConverter.DoubleToInt64Bits(plan.CoolantAdded)),
-                TypedStateField.Int64("oil_after_bits", BitConverter.DoubleToInt64Bits(plan.AfterFluids.OilLitres)),
-                TypedStateField.Int64("coolant_after_bits", BitConverter.DoubleToInt64Bits(plan.AfterFluids.CoolantLitres)),
-                TypedStateField.Text("domain_receipt_id", plan.Receipt.Id)
-            };
-            return new TypedStateRecord("fluid_refill_results", TypedStateEncoding.CompositeKey(fields[0], fields[1], fields[2]), fields);
-        }
-
         static void EvictOldestReceipt(SqliteNative db, byte[] aggregate, string id)
         {
             var receipt = ReadExact(db, "economy_receipts", id);
@@ -438,32 +446,45 @@ namespace DragLab.Infrastructure
             FailureInjection?.Invoke("fluid-refill:after-integrity-delete:" + row.TableName);
         }
 
-        sealed class ReceiptRecord { internal string IntentHex; internal long RevisionAfter, CommitAfter; internal string DomainReceiptId; }
-        static ReceiptRecord ReadReceipt(SqliteNative db, TypedFluidRefillIntent command)
+        sealed class ReceiptRecord
+        {
+            internal TypedStateRecord Row;
+            internal bool Predecessor;
+            internal long RevisionAfter, CommitAfter;
+            internal string DomainReceiptId;
+        }
+
+        static ReceiptRecord ReadReceipt(SqliteNative db, TypedFluidRefillIntent command, int schema)
         {
             var identity = command.Request.Identity;
             var rows = RefillQuery(db, "exact-operation-receipt", "SELECT save_slot,reset_generation,operation_id,command_kind,intent_version,intent_hex,intent_sha256_hex,ledger_revision_before,ledger_revision_after,storage_commit_before,storage_commit_after,content_revision,physics_identity,committed_utc_ticks,domain_receipt_id FROM operation_receipts WHERE save_slot=? AND reset_generation=? AND operation_id=?",
                 identity.SaveSlot, identity.ResetGeneration, identity.OperationId);
             if (rows.Count == 0) return null;
+            if (rows.Count != 1) throw new InvalidDataException("The refill operation identity is ambiguous.");
             var receipt = CreateCommandRecord("operation_receipts", rows[0]); VerifyIntegrity(db, receipt);
-            string intent = receipt.ReadText("intent_hex");
-            if (receipt.ReadText("command_kind") != "FluidTopUp" || receipt.ReadInt64("intent_version") != 1 ||
-                intent != command.IntentHex || receipt.ReadText("intent_sha256_hex") != Hex(command.IntentSha256) ||
+            long version = receipt.ReadInt64("intent_version");
+            bool reviewed = schema == SelectedSchema8Version && version == 2;
+            if (receipt.ReadText("command_kind") != "FluidTopUp" || (version != 1 && !reviewed) ||
+                (reviewed && command.Review == null) ||
+                receipt.ReadText("intent_hex") != (reviewed ? command.ReviewedIntentHex : command.IntentHex) ||
+                receipt.ReadText("intent_sha256_hex") != (reviewed ? command.ReviewedIntentHash : Hex(command.IntentSha256)) ||
                 receipt.ReadInt64("ledger_revision_before") != command.Request.Versions.ExpectedLedgerRevision ||
                 receipt.ReadInt64("storage_commit_before") != command.Request.Versions.ExpectedStorageCommit ||
                 receipt.ReadInt64("content_revision") != command.Request.Versions.ExpectedContentVersion ||
                 receipt.ReadText("physics_identity") != command.PhysicsIdentity ||
                 receipt.ReadInt64("committed_utc_ticks") != command.AcceptedTick)
                 throw new IntentMismatchException("Operation identity was already used for different intent.");
-            if (receipt.ReadInt64("ledger_revision_after") != checked(receipt.ReadInt64("ledger_revision_before") + 1) ||
+            if (receipt.ReadText("domain_receipt_id") != identity.OperationId ||
+                receipt.ReadInt64("ledger_revision_after") != checked(receipt.ReadInt64("ledger_revision_before") + 1) ||
                 receipt.ReadInt64("storage_commit_after") != checked(receipt.ReadInt64("storage_commit_before") + 1))
                 throw new InvalidDataException("Committed operation versions are inconsistent.");
-            return new ReceiptRecord { IntentHex = intent, RevisionAfter = receipt.ReadInt64("ledger_revision_after"),
+            return new ReceiptRecord { Row = receipt, Predecessor = schema == SelectedSchema8Version && version == 1,
+                RevisionAfter = receipt.ReadInt64("ledger_revision_after"),
                 CommitAfter = receipt.ReadInt64("storage_commit_after"), DomainReceiptId = receipt.ReadText("domain_receipt_id") };
         }
         sealed class IntentMismatchException : Exception { internal IntentMismatchException(string message) : base(message) { } }
         static TypedFluidRefillOutcome ReplayOutcome(SqliteNative db, TypedFluidRefillIntent command, ReceiptRecord receipt,
-            TypedStateRecord stored = null)
+            TypedStateRecord stored, int schema)
         {
             try
             {
@@ -473,11 +494,82 @@ namespace DragLab.Infrastructure
                 if (result.ReadText("domain_receipt_id") != receipt.DomainReceiptId ||
                     result.ReadText("car_id") != command.Request.CarId) throw new InvalidDataException("Durable operation result does not match its recorded intent.");
                 var optional = ReadOptionalBusinessReceipt(db, receipt.DomainReceiptId);
-                long currentCommit=ReadNonnegativeMeta(db,"commit_id");
+                long currentCommit = schema == SelectedSchema8Version
+                    ? VerifySchema8RefillReplay(db, command, receipt, result, optional)
+                    : ReadNonnegativeMeta(db, "commit_id");
                 return new TypedFluidRefillOutcome(TypedFluidRefillStatus.Replayed, NewStoredResult(command, receipt.RevisionAfter, receipt.CommitAfter, result, optional), null, currentCommit);
             }
             catch (IntentMismatchException error) { return new TypedFluidRefillOutcome(TypedFluidRefillStatus.IntentMismatch, null, error.Message); }
             catch (Exception error) { return new TypedFluidRefillOutcome(TypedFluidRefillStatus.OutcomeUnknown, null, error.Message); }
+        }
+
+        static long VerifySchema8RefillReplay(SqliteNative db, TypedFluidRefillIntent command, ReceiptRecord receipt,
+            TypedStateRecord result, SqliteEconomyReceipt businessReceipt)
+        {
+            var expected = new SqliteStateOwnerReceipt(receipt.CommitAfter, command.ExpectedBinding.ResetGeneration,
+                receipt.RevisionAfter, command.Request.Versions.ExpectedContentVersion, command.PhysicsIdentity);
+            var current = ReadScopedWriteOwner(db);
+            bool advanced = current.CommitId > expected.CommitId;
+            if (current.Generation != expected.Generation || current.ContentRevision != expected.ContentRevision ||
+                current.PhysicsIdentity != expected.PhysicsIdentity || current.CommitId < expected.CommitId ||
+                current.LedgerRevision < expected.LedgerRevision || (!advanced && current.LedgerRevision != expected.LedgerRevision))
+                throw new InvalidDataException("The refill receipt is outside the selected owner versions.");
+
+            if (receipt.Predecessor)
+                VerifyScopedPredecessorReceipt(db, command.ExpectedBinding.CanonicalPath, receipt.Row,
+                    expected, current, Hex(ReadCheckoutAggregate(db)), reported: null, advanced: advanced,
+                    verifyEffect: archive => VerifyCheckoutRow(archive, result, ReadOptionalRefillResult(archive, command), true));
+            else
+                VerifyCheckoutRow(db, command.Review.Result, result, true);
+            if (advanced) return current.CommitId;
+
+            if (command.Review != null)
+                VerifyScopedCarWrite(db, command.Request.CarId, command.Review.Target, requireMountedEngine: true);
+            var economy = ReadExact(db, "profile_economy", "1");
+            var fluid = ReadExact(db, "fluid_states", "car", command.Request.CarId);
+            VerifyIntegrity(db, economy);
+            VerifyIntegrity(db, fluid);
+            var savedEconomy = SqliteEconomyState.FromStateRecord(economy);
+            var savedFluids = TypedFluidStateRecord.FromStateRecord(fluid);
+            if (businessReceipt == null || savedEconomy.Cash != result.ReadInt64("cash_after") ||
+                savedEconomy.Revision != expected.LedgerRevision || savedEconomy.LastEconomyUtcTicks != command.AcceptedTick ||
+                savedFluids.OilLitresBits != result.ReadInt64("oil_after_bits") ||
+                savedFluids.CoolantLitresBits != result.ReadInt64("coolant_after_bits"))
+                throw new InvalidDataException("The refill effect does not match the current saved fluids and payment.");
+            if (!receipt.Predecessor)
+                VerifyCheckoutRow(db, command.Review.AfterFluid, fluid, true);
+            return current.CommitId;
+        }
+
+        internal static bool VerifyRecoveredFluidRefill(TypedFluidRefillIntent command, SqliteStateOwnerReceipt recovered)
+        {
+            if (command == null || recovered == null) return false;
+            string path = command.ExpectedBinding.CanonicalPath;
+            try
+            {
+                lock (gate)
+                {
+                    if (path != Primary(path)) return false;
+                    using var db = OpenPreparedAuxiliaryPrimary(path, readOnly: true);
+                    db.Exec("BEGIN DEFERRED");
+                    try
+                    {
+                        int schema = VerifyAuxiliarySchema(db, path, allowSchema8: true);
+                        // Predecessor loads retain their existing recovery protocol.
+                        if (schema != SelectedSchema8Version) return true;
+                        VerifyRefillResetFence(path, recovered.Generation);
+                        if (!SameScopedWriteOwner(ReadScopedWriteOwner(db), recovered)) return false;
+                        var receipt = ReadReceipt(db, command, schema);
+                        if (receipt == null || ReplayOutcome(db, command, receipt, null, schema).Status != TypedFluidRefillStatus.Replayed)
+                            return false;
+                        VerifyRefillResetFence(path, recovered.Generation);
+                        db.Exec("COMMIT");
+                        return true;
+                    }
+                    finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
+                }
+            }
+            catch { return false; }
         }
         static TypedStateRecord ReadOptionalRefillResult(SqliteNative db, TypedFluidRefillIntent command)
         {
@@ -497,6 +589,20 @@ namespace DragLab.Infrastructure
             SqliteEconomyReceipt.ReadItems(children, id, out var disposed, out var retained);
             return SqliteEconomyReceipt.FromStateRecord(record, disposed, retained);
         }
+
+        static bool HasRefillBusinessReceipt(SqliteNative db, TypedFluidRefillIntent command)
+            => RefillScalar(db, "business-receipt-existence", "SELECT 1 FROM economy_receipts WHERE id=?",
+                command.Request.Identity.OperationId) != null;
+
+        static void VerifySchema8RefillAbsence(SqliteNative db, TypedFluidRefillIntent command)
+        {
+            var versions = command.Request.Versions;
+            var expected = new SqliteStateOwnerReceipt(versions.ExpectedStorageCommit, command.ExpectedBinding.ResetGeneration,
+                versions.ExpectedLedgerRevision, versions.ExpectedContentVersion, command.PhysicsIdentity);
+            if (!SameScopedWriteOwner(ReadScopedWriteOwner(db), expected) || HasRefillBusinessReceipt(db, command))
+                throw new InvalidDataException("Missing refill receipts cannot prove rollback on the current save.");
+        }
+
         static TypedStateRecord[] ReadReceiptChildren(SqliteNative db, string id) => RefillQuery(db, "optional-business-receipt-items",
             "SELECT receipt_id,item_kind,item_order,item_id FROM economy_receipt_items WHERE receipt_id=? ORDER BY item_kind,item_order", id)
             .Select(row => CreateCommandRecord("economy_receipt_items", row)).ToArray();

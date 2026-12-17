@@ -17,7 +17,7 @@ namespace DragLab.Infrastructure
             return new SqliteNative(path, readOnly, create: false);
         }
 
-        static int VerifyAuxiliarySchema(SqliteNative db, string path)
+        static int VerifyAuxiliarySchema(SqliteNative db, string path, bool allowSchema8 = false)
         {
             if (!db.IsInTransaction) throw new InvalidOperationException("Save identity requires a pinned SQLite transaction.");
             string version = db.Scalar("PRAGMA user_version");
@@ -27,6 +27,8 @@ namespace DragLab.Infrastructure
                 RequireStableSelectedAuthority(path, SchemaVersion);
                 return SchemaVersion;
             }
+            if (allowSchema8 && version == SelectedSchema8Version.ToString(CultureInfo.InvariantCulture))
+                return VerifyCheckoutSchema(db, path);
             if (IsSelectedAuthorityVersion(version) ||
                 version == SelectedSchema7Version.ToString(CultureInfo.InvariantCulture))
                 return VerifySelectedCommandAuthority(db, path);
