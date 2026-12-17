@@ -2,7 +2,7 @@
 
 These instructions apply to this repository and all its subdirectories.
 
-Use the root [`.rgignore`](.rgignore) for repository searches and for collecting test inputs and source inventories. If a test writes generated inputs or output, open them by the exact run path or manifest. See **Tracked files and local artifacts** for the required checks.
+Use the root [`.rgignore`](.rgignore) for repository searches and for collecting test inputs and source inventories. Start from the original checkout, including when a test runs against a copy or an existing player build. If a test writes generated inputs or output, open them by the exact run path or manifest. See **Tracked files and local artifacts** for the required checks.
 
 ## Scope and behavior
 
@@ -34,6 +34,7 @@ Use the root [`.rgignore`](.rgignore) for repository searches and for collecting
 - Include the root `.rgignore` rule in delegated discovery and test tasks. If the rules file is missing from a copy or fixture, generate the source inventory in the original checkout and pass it in. The shared discovery helper requires the rules file before starting a scan.
 - Treat ripgrep diagnostics as an incomplete inventory even when the process returns success. Fix the failing ignore rule or inaccessible path and rerun discovery before using its output for tests or checkpoints. Test runners that discover source must use the shared helper or enforce the same behavior.
 - Run `python -B tools/check_repository_discovery.py` in the original checkout before invoking Unity directly, including custom `-executeMethod` runs. `Run-Validation.ps1` runs the full check. `Invoke-Unity.ps1`, `Test-RaceAudio.ps1`, and `Export-UnityAudioReference.ps1` verify the live inventory before noninteractive Editor launches. A missing `.rgignore`, a ripgrep diagnostic, or a hidden tracked path blocks validation before output creation. Correct the rule or runner and rerun the check in the same shell or agent environment.
+- Integration runners and checkpoint packaging must verify the live inventory before creating evidence directories or archives. Run the integration preflight even when reusing a built player. When changing a Windows launcher preflight, run `python -B tools/check_repository_discovery.py --with-launcher` to verify failure before output creation.
 - Keep `.rgignore` authoritative for test discovery even where `.gitignore` already hides output. When a test writes into a mixed report directory, exclude its raw traces, snapshots and progress files by their output paths and verify that the review receipts beside them remain searchable.
 - Audio and other multi-stage tests must pass the exact capture manifest or run path to replay and packaging. Their generated manifests and sample buffers belong outside repository discovery, even when a later test consumes them. Under `reports/`, `inputs/` directories hold generated copies. Keep checked-in fixtures and verification receipts in searchable paths.
 - When excluding an artifact already covered by `.gitignore`, add a representative path to the discovery test with `.gitignore` absent. Include raw text reports and source-like files inside generated directories to catch rules that rely on Git or only match binary extensions.

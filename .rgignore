@@ -74,6 +74,8 @@ __pycache__/
 !/reports/shop-responsive-20261019/after-timings.txt
 # Manifests, status files, Unity logs and CSVs for each validation run.
 /reports/**/validation-batches/
+# Result sidecars from custom Editor validation batches in mixed report folders.
+/reports/**/*.results.tsv
 # Compatibility for CSVs left by the old runner layout.
 /reports/validation-*-20*.csv
 /reports/unity-suite-results.csv

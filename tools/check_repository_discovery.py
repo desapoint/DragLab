@@ -157,6 +157,8 @@ GENERATED_DIRS = (
     "reports/save-refactor/S10C/move-package-20261216-030000-000",
     "reports/save-refactor/S10C/schema8-member-20261217-010000-000",
     "reports/save-refactor/S10C/member-package-20261217-010000-000",
+    "reports/save-refactor/S10C/schema8-refill-20261217-020000-000",
+    "reports/save-refactor/S10C/refill-package-20261217-020000-000",
     "reports/v8-backfire-matrix-20261020/copied-run",
     "reports/bison-backfire-versions-20261020/copied-run",
     "reports/intake-levels-20261020/minus15db/copied-run",
@@ -188,6 +190,7 @@ GENERATED_FILES = (
     "Game/local-ide-settings.csproj.user",
     "Game/local-ide-settings.suo",
     "reports/unity-suite-results.csv",
+    "reports/service-fluids/manual-batch.tsv.results.tsv",
     "reports/audio-pressure-batch.txt",
     "reports/race-timing-audit/failed-diagnostic.txt",
     "reports/part-statistics-fixes-20261021/remaining-regression-verification.txt",
@@ -385,12 +388,12 @@ def check_tracked_paths(root):
     return len(tracked)
 
 
-def check_unity_launcher_preflights(root):
+def check_launcher_preflights(root):
     powershell = shutil.which("powershell.exe") if sys.platform == "win32" else None
     if not powershell:
-        raise SystemExit("The Unity launcher check requires Windows PowerShell.")
+        raise SystemExit("The launcher check requires Windows PowerShell.")
 
-    # Run the actual launchers from outside the fixture's repository root.
+    # Exercise the actual scripts from outside the fixture's repository root.
     tool_dir = root / "tools"
     tool_dir.mkdir(parents=True)
     launchers = (
@@ -398,6 +401,8 @@ def check_unity_launcher_preflights(root):
         ("Run-Validation.ps1",),
         ("Test-RaceAudio.ps1",),
         ("Export-UnityAudioReference.ps1",),
+        ("Test-SliceThreeIntegration.ps1", "-NativeOnly", "-SkipBuild"),
+        ("Save-PhaseCheckpoint.ps1", "-Phase", "3h"),
     )
     for name in ("check_repository_discovery.py", "repository_discovery.py",
                  *(launcher[0] for launcher in launchers)):
@@ -427,7 +432,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preflight", action="store_true", help="Only verify the live tracked inventory.")
-    mode.add_argument("--with-launcher", action="store_true", help="Also exercise the Windows Unity launchers.")
+    mode.add_argument("--with-launcher", action="store_true", help="Also exercise Windows validation and checkpoint scripts.")
     options = parser.parse_args()
     tracked_count = check_tracked_paths(ROOT)
     if options.preflight:
@@ -439,7 +444,7 @@ def main():
     with TemporaryDirectory(prefix="draglab-discovery-") as temp:
         fixture = Path(temp)
         if options.with_launcher:
-            check_unity_launcher_preflights(fixture / "launcher-checkout")
+            check_launcher_preflights(fixture / "launcher-checkout")
             fixture = fixture / "discovery-rules-fixture"
             fixture.mkdir()
         with patch("repository_discovery.subprocess.run") as scan:
@@ -581,7 +586,7 @@ def main():
     print(f"PASS: {tracked_count} tracked paths visible, "
           f"{len(GENERATED_DIRS)} generated directories pruned, {len(GENERATED_FILES)} generated files excluded")
     if options.with_launcher:
-        print("PASS: Windows launchers rejected missing, malformed and tracked-source-hiding rules before output")
+        print("PASS: Windows validation and checkpoint scripts rejected invalid repository discovery before output")
 
 
 if __name__ == "__main__":

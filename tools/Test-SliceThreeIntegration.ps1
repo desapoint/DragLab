@@ -9,6 +9,8 @@ $ErrorActionPreference = 'Stop'
 if ($RunName -notmatch '^[A-Za-z0-9_-]+$') { throw 'Use letters, digits, hyphens and underscores for RunName.' }
 if ($DomainOnly -and $NativeOnly) { throw 'Choose DomainOnly or NativeOnly, not both.' }
 $taskRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+& python -B (Join-Path $PSScriptRoot 'check_repository_discovery.py') --preflight
+if ($LASTEXITCODE -ne 0) { throw 'Repository discovery failed. Fix the discovery rules before creating integration evidence.' }
 $taskReportRoot = Join-Path $taskRoot 'reports/phases/3h'
 $taskEvidence = Join-Path $taskReportRoot ('full-validation/' + $RunName)
 if (Test-Path -LiteralPath $taskEvidence) { throw 'Use a fresh RunName; existing evidence is immutable.' }

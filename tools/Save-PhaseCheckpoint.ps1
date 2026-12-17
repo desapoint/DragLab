@@ -5,8 +5,9 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Phase -notmatch '^(2[a-l]|3[a-h])$') { throw 'Expected phase 2a through 2l or 3a through 3h.' }
 $taskRoot = Split-Path $PSScriptRoot -Parent
+& python -B (Join-Path $PSScriptRoot 'check_repository_discovery.py') --preflight
+if ($LASTEXITCODE -ne 0) { throw 'Repository discovery failed. Fix the discovery rules before packaging checkpoint source.' }
 $taskDestination = Join-Path $taskRoot "reports/phases/$Phase"
-New-Item -ItemType Directory -Path $taskDestination -Force | Out-Null
 $taskBuild = Join-Path $taskRoot 'Game/Builds/Windows'
 $taskSuffix = if($Revision){'-'+$Revision}else{''}
 $taskZip = Join-Path $taskDestination "Windows-checkpoint$taskSuffix.zip"
@@ -20,6 +21,7 @@ if($LASTEXITCODE -ne 0){throw 'Cannot inventory checkpoint source.'}
 $taskFiles = ConvertFrom-Json -InputObject $taskInventory
 if(!$taskFiles.Count){throw 'Checkpoint source inventory is empty.'}
 
+New-Item -ItemType Directory -Path $taskDestination -Force | Out-Null
 Compress-Archive -LiteralPath $taskBuild -DestinationPath $taskZip -CompressionLevel Fastest
 $taskSourceArchive=[IO.Compression.ZipFile]::Open($taskSourceZip,[IO.Compression.ZipArchiveMode]::Create)
 try {
