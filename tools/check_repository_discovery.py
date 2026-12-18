@@ -160,6 +160,8 @@ GENERATED_DIRS = (
     "reports/save-refactor/S10C/schema8-refill-20261217-020000-000",
     "reports/save-refactor/S10C/refill-package-20261217-020000-000",
     "reports/save-refactor/S07AUX/diagnostic-schema8-refill-20261217/v3",
+    "reports/save-refactor/S10C/schema8-fuel-20261217-030000-000",
+    "reports/save-refactor/S10C/fuel-package-20261217-030000-000",
     "reports/v8-backfire-matrix-20261020/copied-run",
     "reports/bison-backfire-versions-20261020/copied-run",
     "reports/intake-levels-20261020/minus15db/copied-run",

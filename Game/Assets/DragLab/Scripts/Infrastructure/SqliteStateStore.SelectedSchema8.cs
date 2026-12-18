@@ -171,10 +171,11 @@ namespace DragLab.Infrastructure
             if (carId != null) VerifyScopedCarWrite(db, carId, witness?.Car);
         }
 
-        static void VerifyScopedCarWrite(SqliteNative db, string carId, CheckoutCarCoreWitness witness, bool requireMountedEngine = false)
+        static TypedStateRecord VerifyScopedCarWrite(SqliteNative db, string carId, CheckoutCarCoreWitness witness,
+            bool requireMountedEngine = false, CartApplyFuelSnapshot expectedFuel = null)
         {
             var car = ReadScopedGarageCore(db, TypedGarageRecords.CarTable, carId, "car");
-            if (witness != null && !TypedGarageRecords.MatchesCartCore(car, witness))
+            if (witness != null && !TypedGarageRecords.MatchesCartCore(car, witness, expectedFuel))
                 throw new InvalidDataException("The selected car identity or fuel changed after review.");
             var link = Schema4CheckoutTables.ReadScopedTextKey(db, TypedOwnerPlacementRecords.CarLinkTable, carId);
             if (link == null) throw new InvalidDataException("The selected car has no durable engine link.");
@@ -186,6 +187,7 @@ namespace DragLab.Infrastructure
                 VerifyCheckoutMountedGarageEngine(db, carId, car.ReadText("definition_id"), link);
             else if (requireMountedEngine)
                 throw new InvalidDataException("The reviewed fluid service requires an attached engine.");
+            return car;
         }
 
         static void VerifyScopedMountedEngineModel(SqliteNative db, string engineId, string vehicleModel)

@@ -65,15 +65,37 @@ namespace DragLab.Infrastructure
                 bestEighthSeconds = Unbits(read.Long(17)), bestTrapKmh = Unbits(read.Long(18)), bestReactionSeconds = Unbits(read.Long(19)), completedRuns = (int)completed };
         }
 
-        internal static bool MatchesCartCore(TypedStateRecord core, CheckoutCarCoreWitness car)
-            => core != null && car != null && core.ReadText("car_id") == car.CarId &&
+        internal static bool MatchesCartCore(TypedStateRecord core, CheckoutCarCoreWitness car,
+            CartApplyFuelSnapshot expectedFuel = null)
+        {
+            if (core == null || car == null) return false;
+            expectedFuel ??= car.Fuel;
+            return core.ReadText("car_id") == car.CarId &&
                 core.ReadText("definition_id") == car.VehicleId && core.ReadText("chassis_id") == car.ChassisId &&
                 core.Fields().Single(field => field.Name == "garage_job_id").TextValue == car.GarageJobId &&
                 core.ReadInt64("installed_version") == car.InstalledVersion &&
-                core.ReadInt64("fuel_initialized") == (car.FuelInitialized ? 1 : 0) && car.Fuel != null &&
-                core.ReadInt64("fuel_litres_bits") == BitConverter.DoubleToInt64Bits(car.Fuel.Litres) &&
-                core.ReadInt64("fuel_cumulative_used_bits") == BitConverter.DoubleToInt64Bits(car.Fuel.CumulativeUsedLitres) &&
-                core.ReadInt64("fuel_flow_bits") == BitConverter.DoubleToInt64Bits(car.Fuel.FlowLitresPerSecond);
+                core.ReadInt64("fuel_initialized") == (car.FuelInitialized ? 1 : 0) && expectedFuel != null &&
+                core.ReadInt64("fuel_litres_bits") == BitConverter.DoubleToInt64Bits(expectedFuel.Litres) &&
+                core.ReadInt64("fuel_cumulative_used_bits") == BitConverter.DoubleToInt64Bits(expectedFuel.CumulativeUsedLitres) &&
+                core.ReadInt64("fuel_flow_bits") == BitConverter.DoubleToInt64Bits(expectedFuel.FlowLitresPerSecond);
+        }
+
+        internal static TypedStateRecord WithFuel(TypedStateRecord core, CartApplyFuelSnapshot fuel)
+        {
+            if (core == null || core.TableName != CarTable || fuel == null)
+                throw new ArgumentException("An owned car core and exact fuel values are required.");
+            var fields = core.Fields();
+            for (int i = 0; i < fields.Length; i++)
+            {
+                switch (fields[i].Name)
+                {
+                    case "fuel_litres_bits": fields[i] = Bits(fields[i].Name, fuel.Litres); break;
+                    case "fuel_cumulative_used_bits": fields[i] = Bits(fields[i].Name, fuel.CumulativeUsedLitres); break;
+                    case "fuel_flow_bits": fields[i] = Bits(fields[i].Name, fuel.FlowLitresPerSecond); break;
+                }
+            }
+            return new TypedStateRecord(CarTable, core.RecordKey, fields);
+        }
 
         internal static TypedStateRecord CaptureCarHistory(string carId, long noteOrder, string note)
         {

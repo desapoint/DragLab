@@ -87,6 +87,11 @@ namespace DragLab.Domain.Mechanics
             => checked(shopPrice + Money(oilCapacity * policy.oilPerLitre));
         static double Quantity(double requested, double free)
         { if (!MechanicsSchema.Finite(requested) || requested < 0) throw new InvalidOperationException("Quantity must be finite and nonnegative."); return Math.Min(requested, Math.Max(0, free)); }
+        internal static (double Litres, int Cost) FuelAmounts(double requested, double capacity, double current, double pricePerLitre)
+        {
+            double litres = Quantity(requested, capacity - current);
+            return (litres, Money(litres * pricePerLitre));
+        }
         public static int DealerPrice(MechanicalCatalog catalog, OperatingPolicy costs, ValuationPolicy values, VehicleOffer offer)
         {
             using var definitions = CartApplyCatalogReaders.Live(catalog);
@@ -141,7 +146,7 @@ namespace DragLab.Domain.Mechanics
             var car = Car(p, request.carId);
             var build = ReferenceEquals(car,preparedCar) && preparedBuild!=null ? preparedBuild : MechanicsOwnership.Resolve(p,car,cat);
             if (request.kind == PaymentKind.Part) { var d = cat.Find(request.targetId); if (d == null || !cat.Fits(cat.Spec(car.vehicleId), d) || d.price < 0 || p.reputation<d.reputationRequired) throw new InvalidOperationException("Incompatible/unavailable part purchase; check reputation requirement."); a.cost = request.preserveTireFitments&&request.install&&d.category==PartCategory.Tires?TireFitments.ReplacementCost(p,car,d.id):PartsMarket.Quote(p,d,InventoryUnits.Count(p,car,d)).cost; a.description="Part replacement · stock / express delivery included in total";return a; }
-            if (request.kind == PaymentKind.Fuel) { a.fuel = Quantity(request.litres, cat.Spec(car.vehicleId).fuel.capacityLitres - car.fuel.litres); a.cost = Money(a.fuel * policy.fuelPerLitre); return a; }
+            if (request.kind == PaymentKind.Fuel) { (a.fuel, a.cost) = FuelAmounts(request.litres, cat.Spec(car.vehicleId).fuel.capacityLitres, car.fuel.litres, policy.fuelPerLitre); return a; }
             if (request.kind == PaymentKind.Fluids || request.kind == PaymentKind.OilChange || request.kind == PaymentKind.CoolantFlush) {
                 if (string.IsNullOrEmpty(car.engineAssemblyId)) throw new InvalidOperationException("No attached engine to service.");
                 if (request.kind == PaymentKind.Fluids) { a.oil = Quantity(request.litres, build.spec.fluids.oilCapacityLitres - car.fluids.oilLitres); a.coolant = Quantity(request.coolantLitres, build.spec.fluids.coolantCapacityLitres - car.fluids.coolantLitres); a.cost = Money(a.oil * policy.oilPerLitre + a.coolant * policy.coolantPerLitre); }
