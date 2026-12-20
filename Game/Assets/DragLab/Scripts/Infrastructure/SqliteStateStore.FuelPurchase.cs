@@ -50,10 +50,16 @@ namespace DragLab.Infrastructure
                             return FuelPurchaseOutcome(TypedCheckoutCommitStatus.Replayed, current.CommitId);
                         }
 
+                        VerifyCheckoutRow(db, expected, null, true, null);
                         var plan = command.Plan;
                         if (!SameScopedWriteOwner(current, command.ExpectedOwner) ||
                             db.Scalar("SELECT 1 FROM economy_receipts WHERE id=?", plan.Identity.OperationId) != null)
                             return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, "The save cannot prove that the fuel purchase rolled back.");
+                        VerifyFuelPaymentAbsent(db, command);
+                        var car = VerifyScopedCarWrite(db, plan.Car.CarId, plan.Car);
+                        VerifyCheckoutRow(db, command.BeforeEconomy, ReadCheckoutEconomy(db), true);
+                        long latestOrder = ReadFuelPurchaseReceiptOrder(db);
+                        VerifyCheckoutReceiptWindow(db, plan.ReceiptCount, plan.OldestReceiptId, latestOrder, plan.Identity.OperationId);
                         knownOriginal = true;
                         if (!write)
                         {
@@ -69,10 +75,6 @@ namespace DragLab.Infrastructure
                             !string.IsNullOrEmpty(plan.Car.GarageJobId))
                             throw new InvalidDataException("Close the race or service job before refuelling.");
 
-                        var car = VerifyScopedCarWrite(db, plan.Car.CarId, plan.Car);
-                        VerifyCheckoutRow(db, command.BeforeEconomy, ReadCheckoutEconomy(db), true);
-                        long latestOrder = ReadFuelPurchaseReceiptOrder(db);
-                        VerifyCheckoutReceiptWindow(db, plan.ReceiptCount, plan.OldestReceiptId, latestOrder, plan.Identity.OperationId);
                         var updatedCar = TypedGarageRecords.WithFuel(car, plan.AfterFuel);
                         var carDelta = new[] { new CheckoutRowDelta(car, updatedCar) };
                         byte[] aggregate = ReadCheckoutAggregate(db);
@@ -136,10 +138,44 @@ namespace DragLab.Infrastructure
             if (business != null && (!CheckoutRowsEqual(business.AsStateRecord(), command.EconomyReceipt(business.ReceiptOrder).AsStateRecord()) ||
                 business.DisposedIds().Length != 0 || business.RetainedIds().Length != 0))
                 throw new InvalidDataException("The fuel payment differs from the committed receipt.");
+            if (business == null)
+            {
+                VerifyFuelPaymentAbsent(db, command);
+                // The worker assigns receipt order, so use the committed ledger revision
+                // to prove the entire retained FIFO window postdates this payment.
+                if (!advanced || !FuelPaymentAgedOut(db, next.LedgerRevision, current.LedgerRevision))
+                    throw new InvalidDataException("The committed fuel payment is missing without evidence of eviction.");
+            }
             if (advanced) return;
-            if (business == null) throw new InvalidDataException("The committed fuel payment is missing.");
+            if (business.ReceiptOrder != ReadFuelPurchaseReceiptOrder(db))
+                throw new InvalidDataException("The fuel payment is not the latest receipt on the committed owner.");
             VerifyScopedCarWrite(db, plan.Car.CarId, plan.Car, expectedFuel: plan.AfterFuel);
             VerifyCheckoutRow(db, command.AfterEconomy, ReadCheckoutEconomy(db), true);
+        }
+
+        static void VerifyFuelPaymentAbsent(SqliteNative db, TypedFuelPurchaseWrite command)
+        {
+            VerifyCheckoutRow(db, command.EconomyReceipt(0).AsStateRecord(), null, true, null);
+            if (db.Scalar("SELECT 1 FROM economy_receipt_items WHERE receipt_id=? LIMIT 1", command.Plan.Identity.OperationId) != null)
+                throw new InvalidDataException("Orphaned items remain for the missing fuel payment.");
+        }
+
+        static bool FuelPaymentAgedOut(SqliteNative db, long paidRevision, long currentRevision)
+        {
+            var window = db.Query(@"SELECT r.id,r.receipt_order,r.operation,r.target,r.revision,r.utc_ticks,
+                r.cash_before,r.cash_after,r.fuel_added_bits,r.oil_added_bits,r.coolant_added_bits,i.row_hash_hex
+                FROM economy_receipts r LEFT JOIN record_integrity i
+                ON i.family='economy_receipts' AND i.record_key=r.id ORDER BY r.receipt_order LIMIT 257");
+            if (window.Count != PaidEconomy.ReceiptLimit) return false;
+            var values = new string[11];
+            foreach (var row in window)
+            {
+                Array.Copy(row, values, values.Length);
+                var payment = CreateTypedRecord(SqliteEconomyReceipt.Table, values);
+                long revision = payment.ReadInt64("revision");
+                if (revision <= paidRevision || revision > currentRevision || payment.HashHex() != row[11]) return false;
+            }
+            return true;
         }
     }
 }

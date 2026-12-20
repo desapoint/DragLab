@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c scoped fuel storage verified on schema 8.** The isolated writer passed 16 fuel checks and 20 refill regressions, followed by a Windows development build from identical inputs. A surviving operation can prove a prior payment after genuine receipt eviction. A missing or damaged payment history blocks unsafe retries. The ordinary slot remains on schema 7. [Fuel evidence](save-refactor/EXECUTION.md#s10c-schema-8-fuel-purchases).
+
 **S10c manual oil and coolant top-ups verified on schema 8.** Unity passed 20 focused checks and 664 earlier-schema refill checks, then built Windows from the same source. A top-up updates the inspected car and its payment together while retaining the selected car, exact fuel and fluid history. Recovery checks cover lost acknowledgement, a newer reset and a surviving payment without an operation receipt. The remaining fluid-service paths are next. [Refill evidence](save-refactor/EXECUTION.md#s10c-schema-8-manual-oil-and-coolant-top-ups).
 
 **S10c individual member installation verified on schema 8.** Unity passed 32 member-installation checks and all 29 inventory-move regression checks. The suite verified mounted tire swaps, owned piston reuse and stocked or express piston purchases. Payment, stock and the member exchange roll back together. The next compatibility checkpoint is fluids. [Member installation evidence](save-refactor/EXECUTION.md#s10c-schema-8-individual-member-installation-compatibility).
