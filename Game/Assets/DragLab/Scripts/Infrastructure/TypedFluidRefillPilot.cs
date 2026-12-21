@@ -79,13 +79,14 @@ namespace DragLab.Infrastructure
             readonly PlayerProfile profile; readonly long epoch, revision, commit;
             readonly TypedSaveSlotBinding binding; readonly string car, policyId;
             readonly long oil, coolant, oilPrice, coolantPrice, quoteSeconds, policyVersion;
+            readonly bool flush;
             internal QuoteKey(PlayerProfile p,long e,long r,long c,TypedSaveSlotBinding b,string id,
-                double o,double w,OperatingPolicy policy)
-            { profile=p;epoch=e;revision=r;commit=c;binding=b;car=id;oil=Bits(o);coolant=Bits(w);
+                double o,double w,OperatingPolicy policy,bool coolantFlush)
+            { profile=p;epoch=e;revision=r;commit=c;binding=b;car=id;oil=Bits(o);coolant=Bits(w);flush=coolantFlush;
               oilPrice=Bits(policy.oilPerLitre);coolantPrice=Bits(policy.coolantPerLitre);quoteSeconds=policy.quoteSeconds;policyId=policy.id;policyVersion=policy.version; }
             public bool Equals(QuoteKey x)=>ReferenceEquals(profile,x.profile)&&epoch==x.epoch&&revision==x.revision&&commit==x.commit&&
                 binding.Equals(x.binding)&&car==x.car&&oil==x.oil&&coolant==x.coolant&&oilPrice==x.oilPrice&&coolantPrice==x.coolantPrice&&
-                quoteSeconds==x.quoteSeconds&&policyVersion==x.policyVersion&&policyId==x.policyId;
+                quoteSeconds==x.quoteSeconds&&policyVersion==x.policyVersion&&policyId==x.policyId&&flush==x.flush;
             public override bool Equals(object obj)=>obj is QuoteKey x&&Equals(x);
             public override int GetHashCode(){unchecked{return ((((((RuntimeHelpers.GetHashCode(profile)*397^(int)epoch)*397^binding.GetHashCode())*397^(car??"").GetHashCode())*397^oil.GetHashCode())*397^coolant.GetHashCode())*397^oilPrice.GetHashCode()^coolantPrice.GetHashCode()^quoteSeconds.GetHashCode())*397^policyVersion.GetHashCode()^((policyId??"").GetHashCode());}}
             static long Bits(double value)=>BitConverter.DoubleToInt64Bits(value);
@@ -112,7 +113,7 @@ namespace DragLab.Infrastructure
         internal string Error { get { CheckOwner(); return error; } }
 
         internal bool TryQuote(PlayerProfile profile,string carId,double oil,double coolant,long nowTicks,
-            out TypedFluidRefillQuote quote,out string quoteError)
+            out TypedFluidRefillQuote quote,out string quoteError,bool coolantFlush=false)
         {
             CheckOwner(); quote=null; quoteError=null;
             try
@@ -122,7 +123,7 @@ namespace DragLab.Infrastructure
                 if(!ProfileStore.TryGetCommandOwner(profile,out var binding,out var receipt))
                 { RetainReloadContext(profile); throw new InvalidOperationException("The selected profile has no current typed owner proof."); }
                 var policy=currentPolicy(); if(policy==null)throw new InvalidOperationException("Fluid policy is unavailable."); policy.Validate();
-                var key=new QuoteKey(profile,ProfileStore.OwnerEpoch,profile.revision,profile.storageCommit,binding,carId,oil,coolant,policy);
+                var key=new QuoteKey(profile,ProfileStore.OwnerEpoch,profile.revision,profile.storageCommit,binding,carId,oil,coolant,policy,coolantFlush);
                 bool staleCachedTerms=false;
                 foreach(var item in quotes) if(item.Key.Equals(key)&&nowTicks>=item.Value.Request.IssuedUtcTicks&&nowTicks<item.Value.Request.ExpiresUtcTicks)
                 {
@@ -135,7 +136,7 @@ namespace DragLab.Infrastructure
                 long expiry=checked(nowTicks+TimeSpan.FromSeconds(policy.quoteSeconds).Ticks);
                 var identity=new StateCommandIdentity(binding.SaveSlot,binding.ResetGeneration,MechanicsOwnership.NewId("fluid"));
                 var versions=new StateCommandVersionFence(profile.revision,profile.storageCommit,MechanicalCatalog.Version);
-                var request=new FluidRefillRequest(identity,versions,carId,oil,coolant,nowTicks,expiry);
+                var request=new FluidRefillRequest(identity,versions,carId,oil,coolant,nowTicks,expiry,coolantFlush);
                 var input=FluidRefillPlanner.Capture(profile,policy,request,nowTicks);
                 var plan=FluidRefillPlanner.Plan(input);
                 if(!plan.Committable)throw new InvalidOperationException(plan.Error);
@@ -167,6 +168,7 @@ namespace DragLab.Infrastructure
                 profile.runCheckpoints==null||profile.economyReceipts==null||
                 profile.economyReceipts.Count!=expected.EconomyReceiptCount||
                 (profile.economyReceipts.Count==0?null:profile.economyReceipts[0]?.id)!=expected.OldestEconomyReceiptId||
+                (quote.Request.CoolantFlush&&policy.coolantFlushLabour!=expected.CoolantFlushLabour)||
                 !Same(policy.oilPerLitre,expected.OilPerLitre)||!Same(policy.coolantPerLitre,expected.CoolantPerLitre)) return false;
             bool unsettled=false,operationRecorded=false;
             foreach(var row in profile.runCheckpoints){if(row==null)return false;if(!row.settled)unsettled=true;}
@@ -190,16 +192,17 @@ namespace DragLab.Infrastructure
                 !Same(car.fluids.coolantLeakLps,fluids.CoolantLeakLps)||!Same(car.fluids.coolantVentLps,fluids.CoolantVentLps)) return false;
             if(!ReferenceEquals(profile.catalog,quote.Catalog)||profile.parts==null||car.installed?.slots==null)return false;
             return CapacityPartStillCurrent(profile,car,PartCategory.OilPan,quote.OilPanPartId,quote.OilPanPartCapacity)&&
-                CapacityPartStillCurrent(profile,car,PartCategory.Cooling,quote.CoolingPartId,quote.CoolingPartCapacity);
+                CapacityPartStillCurrent(profile,car,PartCategory.Cooling,quote.CoolingPartId,quote.CoolingPartCapacity,expected.CoolingDefinitionId,expected.CoolingSlot);
         }
 
-        static bool CapacityPartStillCurrent(PlayerProfile profile,OwnedCar car,PartCategory category,string expectedId,double expectedCapacity)
+        static bool CapacityPartStillCurrent(PlayerProfile profile,OwnedCar car,PartCategory category,string expectedId,double expectedCapacity,string expectedDefinition=null,string expectedSlot=null)
         {
-            string slotName=category.ToString();string currentId=null;bool found=false;
+            string currentId=null;bool found=false;
             foreach(var slot in car.installed.slots)
             {
                 if(slot==null)return false;
-                if(slot.slot!=slotName)continue;
+                if(!FluidRefillPlanner.MatchesSlot(slot.slot,category))continue;
+                if(expectedSlot!=null&&expectedSlot!=slot.slot)return false;
                 if(found)return false;
                 found=true;currentId=slot.partInstanceId;
             }
@@ -207,7 +210,7 @@ namespace DragLab.Infrastructure
             if(currentId==null)return true;
             var part=profile.parts.Find(row=>row!=null&&row.instanceId==currentId);
             var definition=part==null?null:profile.catalog.Find(part.definitionId);
-            return definition!=null&&definition.category==category&&Same(definition.fluidCapacityLitres,expectedCapacity);
+            return definition!=null&&definition.category==category&&(expectedDefinition==null||part.definitionId==expectedDefinition)&&Same(definition.fluidCapacityLitres,expectedCapacity);
         }
 
         static void CapacityPartFacts(PlayerProfile profile,string carId,PartCategory category,out string partId,out double capacity)
@@ -217,7 +220,7 @@ namespace DragLab.Infrastructure
             if(car?.installed?.slots==null||profile.parts==null||profile.catalog==null)
                 throw new InvalidOperationException("Refill capacity owner is unavailable.");
             SlotBinding found=null;
-            foreach(var slot in car.installed.slots)if(slot!=null&&slot.slot==category.ToString())
+            foreach(var slot in car.installed.slots)if(slot!=null&&FluidRefillPlanner.MatchesSlot(slot.slot,category))
             { if(found!=null)throw new InvalidOperationException("Duplicate capacity part binding.");found=slot; }
             if(found==null)return;
             var part=profile.parts.Find(row=>row!=null&&row.instanceId==found.partInstanceId);
@@ -342,7 +345,7 @@ namespace DragLab.Infrastructure
                 List<EconomyReceipt> publishReceipts;
                 if(result.BusinessReceipt!=null)
                 {
-                    if(result.BusinessReceipt.Id!=result.OperationId||result.BusinessReceipt.Operation!=PaymentKind.Fluids.ToString()||
+                    if(result.BusinessReceipt.Id!=result.OperationId||result.BusinessReceipt.Operation!=patch.Request.Payment.ToString()||
                         result.BusinessReceipt.Target!=result.CarId||result.BusinessReceipt.CashBefore!=patch.CashBefore||
                         result.BusinessReceipt.CashAfter!=result.CashAfter||
                         (long)result.BusinessReceipt.CashBefore-result.BusinessReceipt.CashAfter!=result.Cost||
@@ -393,9 +396,10 @@ namespace DragLab.Infrastructure
                 result.Cost<0||(long)result.CashAfter+result.Cost!=p.CashBefore||
                 result.CommittedLedgerRevision!=p.BeforeRevision+1||result.CommittedStorageCommit!=p.BeforeCommit+1||
                 result.OilAdded<0||result.CoolantAdded<0||result.OilAdded>command.Request.RequestedOilLitres||
-                result.CoolantAdded>command.Request.RequestedCoolantLitres||
-                !TypedFluidRefillIntent.BitsEqual(result.OilAfter,p.BeforeFluids.OilLitres+result.OilAdded)||
-                !TypedFluidRefillIntent.BitsEqual(result.CoolantAfter,p.BeforeFluids.CoolantLitres+result.CoolantAdded))return false;
+                result.Payment!=p.Request.Payment||
+                (p.Request.CoolantFlush ? !Same(result.CoolantAdded,p.ReadSet.CoolantCapacityLitres) : result.CoolantAdded>p.Request.RequestedCoolantLitres)||
+                !Same(result.OilAfter,p.Request.OilAfter(p.BeforeFluids.OilLitres,result.OilAdded))||
+                !Same(result.CoolantAfter,p.Request.CoolantAfter(p.BeforeFluids.CoolantLitres,result.CoolantAdded)))return false;
             var current=FluidRefillPlanner.Capture(profile,p.Policy,command.Request,command.Intent.AcceptedTick);
             return p.ReadSet.Equals(current.ReadSet)&&ReferenceEquals(p.Car,profile.cars.Find(c=>c.instanceId==result.CarId))&&
                 p.BeforeFluids.Equals(current.ReadSet.Fluids)&&
@@ -430,7 +434,7 @@ namespace DragLab.Infrastructure
         {
             if(source==null)throw new ArgumentNullException(nameof(source));
             return new OperatingPolicy { id=source.id,version=source.version,quoteSeconds=source.quoteSeconds,
-                oilPerLitre=source.oilPerLitre,coolantPerLitre=source.coolantPerLitre };
+                oilPerLitre=source.oilPerLitre,coolantPerLitre=source.coolantPerLitre,coolantFlushLabour=source.coolantFlushLabour };
         }
 
         internal bool TryReconcile(out string reconcileError)
@@ -495,7 +499,7 @@ namespace DragLab.Infrastructure
         {
             if(!HasOperationReceipt(profile,result.OperationId))return false;
             foreach(var item in profile.economyReceipts)if(item!=null&&item.id==result.OperationId)
-                return item.operation==PaymentKind.Fluids.ToString()&&item.target==result.CarId&&item.cashAfter==result.CashAfter&&
+                return item.operation==result.Payment.ToString()&&item.target==result.CarId&&item.cashAfter==result.CashAfter&&
                     item.revision==result.CommittedLedgerRevision&&item.utcTicks==result.BusinessReceiptUtcTicks&&
                     (long)item.cashBefore-item.cashAfter==result.Cost&&
                     BitConverter.DoubleToInt64Bits(item.oilAdded)==BitConverter.DoubleToInt64Bits(result.OilAdded)&&

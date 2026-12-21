@@ -55,7 +55,7 @@ namespace DragLab.Infrastructure
                         if (!SameScopedWriteOwner(current, command.ExpectedOwner) ||
                             db.Scalar("SELECT 1 FROM economy_receipts WHERE id=?", plan.Identity.OperationId) != null)
                             return CheckoutWriteFailure(TypedCheckoutCommitStatus.OutcomeUnknown, "The save cannot prove that the fuel purchase rolled back.");
-                        VerifyFuelPaymentAbsent(db, command);
+                        VerifyServicePaymentAbsent(db, plan.Identity.OperationId);
                         var car = VerifyScopedCarWrite(db, plan.Car.CarId, plan.Car);
                         VerifyCheckoutRow(db, command.BeforeEconomy, ReadCheckoutEconomy(db), true);
                         long latestOrder = ReadFuelPurchaseReceiptOrder(db);
@@ -140,10 +140,10 @@ namespace DragLab.Infrastructure
                 throw new InvalidDataException("The fuel payment differs from the committed receipt.");
             if (business == null)
             {
-                VerifyFuelPaymentAbsent(db, command);
+                VerifyServicePaymentAbsent(db, plan.Identity.OperationId);
                 // The worker assigns receipt order, so use the committed ledger revision
                 // to prove the entire retained FIFO window postdates this payment.
-                if (!advanced || !FuelPaymentAgedOut(db, next.LedgerRevision, current.LedgerRevision))
+                if (!advanced || !ServicePaymentAgedOut(db, next.LedgerRevision, current.LedgerRevision))
                     throw new InvalidDataException("The committed fuel payment is missing without evidence of eviction.");
             }
             if (advanced) return;
@@ -153,14 +153,14 @@ namespace DragLab.Infrastructure
             VerifyCheckoutRow(db, command.AfterEconomy, ReadCheckoutEconomy(db), true);
         }
 
-        static void VerifyFuelPaymentAbsent(SqliteNative db, TypedFuelPurchaseWrite command)
+        static void VerifyServicePaymentAbsent(SqliteNative db, string operationId)
         {
-            VerifyCheckoutRow(db, command.EconomyReceipt(0).AsStateRecord(), null, true, null);
-            if (db.Scalar("SELECT 1 FROM economy_receipt_items WHERE receipt_id=? LIMIT 1", command.Plan.Identity.OperationId) != null)
-                throw new InvalidDataException("Orphaned items remain for the missing fuel payment.");
+            if (db.Scalar("SELECT 1 FROM record_integrity WHERE family='economy_receipts' AND record_key=?", operationId) != null ||
+                db.Scalar("SELECT 1 FROM economy_receipt_items WHERE receipt_id=? LIMIT 1", operationId) != null)
+                throw new InvalidDataException("An integrity row or orphaned items remain for a missing service payment.");
         }
 
-        static bool FuelPaymentAgedOut(SqliteNative db, long paidRevision, long currentRevision)
+        static bool ServicePaymentAgedOut(SqliteNative db, long paidRevision, long currentRevision)
         {
             var window = db.Query(@"SELECT r.id,r.receipt_order,r.operation,r.target,r.revision,r.utc_ticks,
                 r.cash_before,r.cash_after,r.fuel_added_bits,r.oil_added_bits,r.coolant_added_bits,i.row_hash_hex

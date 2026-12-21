@@ -92,6 +92,12 @@ namespace DragLab.Domain.Mechanics
             double litres = Quantity(requested, capacity - current);
             return (litres, Money(litres * pricePerLitre));
         }
+        internal static int CoolantFlushCost(double capacity, double rate, int labour)
+        {
+            if (!MechanicsSchema.Finite(capacity) || capacity <= 0 || labour < 0)
+                throw new InvalidOperationException("Invalid coolant capacity or flush labour.");
+            return checked(Money(capacity * rate) + labour);
+        }
         public static int DealerPrice(MechanicalCatalog catalog, OperatingPolicy costs, ValuationPolicy values, VehicleOffer offer)
         {
             using var definitions = CartApplyCatalogReaders.Live(catalog);
@@ -151,7 +157,7 @@ namespace DragLab.Domain.Mechanics
                 if (string.IsNullOrEmpty(car.engineAssemblyId)) throw new InvalidOperationException("No attached engine to service.");
                 if (request.kind == PaymentKind.Fluids) { a.oil = Quantity(request.litres, build.spec.fluids.oilCapacityLitres - car.fluids.oilLitres); a.coolant = Quantity(request.coolantLitres, build.spec.fluids.coolantCapacityLitres - car.fluids.coolantLitres); a.cost = Money(a.oil * policy.oilPerLitre + a.coolant * policy.coolantPerLitre); }
                 if (request.kind == PaymentKind.OilChange) { a.oil = build.spec.fluids.oilCapacityLitres; a.cost = checked(Money(a.oil * policy.oilPerLitre) + policy.oilChangeLabour + PartsMarket.Quote(p,ServiceOperations.OilFilter(p,car),1).cost); }
-                if (request.kind == PaymentKind.CoolantFlush) { a.coolant = build.spec.fluids.coolantCapacityLitres; a.cost = checked(Money(a.coolant * policy.coolantPerLitre) + policy.coolantFlushLabour); }
+                if (request.kind == PaymentKind.CoolantFlush) { a.coolant = build.spec.fluids.coolantCapacityLitres; a.cost = CoolantFlushCost(a.coolant, policy.coolantPerLitre, policy.coolantFlushLabour); }
                 return a;
             }
             if (request.kind == PaymentKind.Rebuild) { a.cost = RebuildCost(EngineRebuilds.Quote(p, car, now,policy).paidPrice,build.spec.fluids.oilCapacityLitres,policy); return a; }

@@ -43,6 +43,8 @@ namespace DragLab.Infrastructure
                         try
                         {
                         int schema = VerifyAuxiliarySchema(db, actualBinding.CanonicalPath, allowSchema8: true);
+                        if (command.Request.CoolantFlush && schema != SelectedSchema8Version)
+                            throw new RefillRejectedException("Coolant flush requires schema 8.");
                         FailureInjection?.Invoke("fluid-refill:after-begin");
                         long generation = ReadNonnegativeMeta(db, "reset_generation");
                         long commit = ReadNonnegativeMeta(db, "commit_id");
@@ -78,6 +80,7 @@ namespace DragLab.Infrastructure
                             }
                             return replay;
                         }
+                        if (schema == SelectedSchema8Version) VerifyMissingServiceRows(db, command.Intent);
                         // Only absence of both durable records proves this is new work.
                         receiptChecked = true;
                             if (cachedPath == actualBinding.CanonicalPath && cachedCommit >= 0 && cachedCommit != commit)
@@ -232,6 +235,8 @@ namespace DragLab.Infrastructure
                         try
                         {
                             int schema = VerifyAuxiliarySchema(db, actualBinding.CanonicalPath, allowSchema8: true);
+                            if (command.Request.CoolantFlush && schema != SelectedSchema8Version)
+                                throw new InvalidDataException("A predecessor cannot prove a coolant flush outcome.");
                             long generation = ReadNonnegativeMeta(db, "reset_generation");
                             long commit = ReadNonnegativeMeta(db, "commit_id");
                             ResolveResetIntent(actualBinding.CanonicalPath, generation, commit);
@@ -312,7 +317,7 @@ namespace DragLab.Infrastructure
             {
                 if (command.Intent.Review == null)
                     throw new RefillRejectedException("Fluid refill lacks reviewed vehicle facts. Review the quote again.");
-                VerifyScopedCarWrite(db, command.Request.CarId, command.Intent.Review.Target, requireMountedEngine: true);
+                VerifyServiceTarget(db, command.Intent);
             }
             else
             {
@@ -401,7 +406,7 @@ namespace DragLab.Infrastructure
             bool reviewed = schema == SelectedSchema8Version;
             var fields = new[] {
                 TypedStateField.Text("save_slot", identity.SaveSlot), TypedStateField.Int64("reset_generation", identity.ResetGeneration),
-                TypedStateField.Text("operation_id", identity.OperationId), TypedStateField.Text("command_kind", "FluidTopUp"),
+                TypedStateField.Text("operation_id", identity.OperationId), TypedStateField.Text("command_kind", command.Request.CommandKind),
                 TypedStateField.Int64("intent_version", reviewed ? 2 : 1),
                 TypedStateField.Text("intent_hex", reviewed ? command.Intent.ReviewedIntentHex : command.IntentHex),
                 TypedStateField.Text("intent_sha256_hex", reviewed ? command.Intent.ReviewedIntentHash : Hex(command.IntentSha256)),
@@ -464,7 +469,8 @@ namespace DragLab.Infrastructure
             var receipt = CreateCommandRecord("operation_receipts", rows[0]); VerifyIntegrity(db, receipt);
             long version = receipt.ReadInt64("intent_version");
             bool reviewed = schema == SelectedSchema8Version && version == 2;
-            if (receipt.ReadText("command_kind") != "FluidTopUp" || (version != 1 && !reviewed) ||
+            if (receipt.ReadText("command_kind") != command.Request.CommandKind || (version != 1 && !reviewed) ||
+                (command.Request.CoolantFlush && !reviewed) ||
                 (reviewed && command.Review == null) ||
                 receipt.ReadText("intent_hex") != (reviewed ? command.ReviewedIntentHex : command.IntentHex) ||
                 receipt.ReadText("intent_sha256_hex") != (reviewed ? command.ReviewedIntentHash : Hex(command.IntentSha256)) ||
@@ -521,10 +527,19 @@ namespace DragLab.Infrastructure
                     verifyEffect: archive => VerifyCheckoutRow(archive, result, ReadOptionalRefillResult(archive, command), true));
             else
                 VerifyCheckoutRow(db, command.Review.Result, result, true);
-            if (advanced) return current.CommitId;
+            if (advanced)
+            {
+                if (businessReceipt == null)
+                {
+                    VerifyServicePaymentAbsent(db, command.Request.Identity.OperationId);
+                    if (!ServicePaymentAgedOut(db, expected.LedgerRevision, current.LedgerRevision))
+                        throw new InvalidDataException("The service payment is missing without evidence of eviction.");
+                }
+                return current.CommitId;
+            }
 
             if (command.Review != null)
-                VerifyScopedCarWrite(db, command.Request.CarId, command.Review.Target, requireMountedEngine: true);
+                VerifyServiceTarget(db, command);
             var economy = ReadExact(db, "profile_economy", "1");
             var fluid = ReadExact(db, "fluid_states", "car", command.Request.CarId);
             VerifyIntegrity(db, economy);
@@ -556,7 +571,7 @@ namespace DragLab.Infrastructure
                     {
                         int schema = VerifyAuxiliarySchema(db, path, allowSchema8: true);
                         // Predecessor loads retain their existing recovery protocol.
-                        if (schema != SelectedSchema8Version) return true;
+                        if (schema != SelectedSchema8Version) return !command.Request.CoolantFlush;
                         VerifyRefillResetFence(path, recovered.Generation);
                         if (!SameScopedWriteOwner(ReadScopedWriteOwner(db), recovered)) return false;
                         var receipt = ReadReceipt(db, command, schema);
@@ -596,11 +611,68 @@ namespace DragLab.Infrastructure
 
         static void VerifySchema8RefillAbsence(SqliteNative db, TypedFluidRefillIntent command)
         {
+            VerifyMissingServiceRows(db, command);
             var versions = command.Request.Versions;
             var expected = new SqliteStateOwnerReceipt(versions.ExpectedStorageCommit, command.ExpectedBinding.ResetGeneration,
                 versions.ExpectedLedgerRevision, versions.ExpectedContentVersion, command.PhysicsIdentity);
             if (!SameScopedWriteOwner(ReadScopedWriteOwner(db), expected) || HasRefillBusinessReceipt(db, command))
                 throw new InvalidDataException("Missing refill receipts cannot prove rollback on the current save.");
+            if (command.Review != null)
+            {
+                VerifyServiceTarget(db, command);
+                VerifyCheckoutRow(db, command.Review.BeforeEconomy, ReadCheckoutEconomy(db), true);
+                VerifyCheckoutRow(db, command.Review.BeforeFluid, ReadExact(db, "fluid_states", "car", command.Request.CarId), true);
+            }
+        }
+
+        static void VerifyServiceTarget(SqliteNative db, TypedFluidRefillIntent command)
+        {
+            string car = command.Request.CarId;
+            var review = command.Review;
+            VerifyScopedCarWrite(db, car, review.Target, requireMountedEngine: true);
+            if (!command.Request.CoolantFlush) return;
+
+            // The flattened binding is on the car, while the installed hardware belongs to its engine.
+            string slot = review.CoolingSlot ?? nameof(PartCategory.Cooling);
+            // Check aliases on this chassis only, then authenticate the exact reviewed rows.
+            foreach (var row in db.Query(@"SELECT slot FROM owner_slot_bindings WHERE owner_id=?
+                UNION ALL SELECT slot FROM installed_slots WHERE owner_id=?", car, car))
+                if (row[0] != slot && FluidRefillPlanner.MatchesSlot(row[0], PartCategory.Cooling))
+                    throw new InvalidDataException("The saved cooling slot differs from the reviewed binding.");
+            var binding = Schema4CheckoutTables.ReadScopedGroup(db, TypedOwnerPlacementRecords.BindingTable,
+                ("owner_id", car), ("slot", slot)).SingleOrDefault();
+            var installed = Schema4CheckoutTables.ReadScopedGroup(db, "installed_slots",
+                ("owner_id", car), ("slot", slot)).SingleOrDefault();
+            if (binding == null)
+            {
+                string key = TypedStateEncoding.CompositeKey(TypedStateField.Text("owner_id", car), TypedStateField.Text("slot", slot));
+                if (review.CoolingPartId != null || installed != null ||
+                    db.Scalar("SELECT 1 FROM record_integrity WHERE family=? AND record_key=?", TypedOwnerPlacementRecords.BindingTable, key) != null)
+                    throw new InvalidDataException("The reviewed cooling binding is missing.");
+                return;
+            }
+            VerifyCheckoutRow(db, binding, binding, true);
+            VerifyCheckoutRow(db, InstalledSlotFromBinding(binding), installed, false);
+            if (binding.ReadText("part_id") != review.CoolingPartId)
+                throw new InvalidDataException("The cooling part changed after review.");
+            var part = Schema4CheckoutTables.ReadScopedTextKey(db, TypedPartRecord.HardwareTable, review.CoolingPartId);
+            if (part == null || part.ReadText("definition_id") != review.CoolingDefinitionId ||
+                part.ReadText("slot") != slot || part.ReadText("owner_id") != review.Target.EngineId ||
+                part.ReadInt64("location") != (long)PartLocation.Assembly)
+                throw new InvalidDataException("The fitted cooling hardware differs from the flush quote.");
+            VerifyCheckoutRow(db, part, part, true);
+        }
+
+        static void VerifyMissingServiceRows(SqliteNative db, TypedFluidRefillIntent command)
+        {
+            VerifyServicePaymentAbsent(db, command.Request.Identity.OperationId);
+            var identity = command.Request.Identity;
+            string key = TypedStateEncoding.CompositeKey(TypedStateField.Text("save_slot", identity.SaveSlot),
+                TypedStateField.Int64("reset_generation", identity.ResetGeneration), TypedStateField.Text("operation_id", identity.OperationId));
+            if (db.Scalar(@"SELECT 1 FROM record_integrity
+                WHERE family IN ('operation_receipts','fluid_refill_results') AND record_key=? LIMIT 1",
+                key) != null)
+                throw new InvalidDataException("A service operation or result hash survived its missing receipt.");
         }
 
         static TypedStateRecord[] ReadReceiptChildren(SqliteNative db, string id) => RefillQuery(db, "optional-business-receipt-items",

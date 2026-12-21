@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c coolant flush storage and worker publication verified on schema 8.** A flush replaces the full coolant volume, charges labour once and preserves the inspected car's other fluid history. Unity passed 1,126 checks and built Windows from matching source inputs. The ordinary slot still uses schema 7. Oil service is next. [Flush evidence](save-refactor/EXECUTION.md#s10c-schema-8-coolant-flushes).
+
 **S10c scoped fuel storage verified on schema 8.** The isolated writer passed 16 fuel checks and 20 refill regressions, followed by a Windows development build from identical inputs. A surviving operation can prove a prior payment after genuine receipt eviction. A missing or damaged payment history blocks unsafe retries. The ordinary slot remains on schema 7. [Fuel evidence](save-refactor/EXECUTION.md#s10c-schema-8-fuel-purchases).
 
 **S10c manual oil and coolant top-ups verified on schema 8.** Unity passed 20 focused checks and 664 earlier-schema refill checks, then built Windows from the same source. A top-up updates the inspected car and its payment together while retaining the selected car, exact fuel and fluid history. Recovery checks cover lost acknowledgement, a newer reset and a surviving payment without an operation receipt. The remaining fluid-service paths are next. [Refill evidence](save-refactor/EXECUTION.md#s10c-schema-8-manual-oil-and-coolant-top-ups).

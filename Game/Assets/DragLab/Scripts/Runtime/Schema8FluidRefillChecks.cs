@@ -45,8 +45,10 @@ namespace DragLab.Runtime
             try
             {
                 SqliteStateStore.PrepareSelectedSchema8();
+                VerifyNumericCooling(root, Check);
                 VerifyCurrent(root, Check);
                 VerifyHandoff(root, Check);
+                VerifyFlush(root, Check);
                 log.AppendLine("RESULT|PASS|assertions=" + count);
             }
             catch (Exception error)
@@ -68,13 +70,19 @@ namespace DragLab.Runtime
             internal readonly string Path, CarId, SelectedId;
             internal readonly MechanicalCatalog Catalog;
 
-            internal Fixture(string path)
+            internal Fixture(string path, bool numericCooling = false)
             {
                 Path = path;
                 CartPreviewCharacterizationFixtures.CreateNormalized(out var profile, out SelectedId, 20261217u);
                 Catalog = profile.catalog;
                 var target = CartPreviewCharacterizationFixtures.AddSecondOwnedCar(profile);
                 CarId = target.instanceId;
+                if (numericCooling)
+                {
+                    var binding = target.installed.slots.Single(s => s.slot == nameof(PartCategory.Cooling));
+                    var part = profile.parts.Single(item => item.instanceId == binding.partInstanceId);
+                    binding.slot = part.slot = ((int)PartCategory.Cooling).ToString(CultureInfo.InvariantCulture);
+                }
                 var fluids = target.fluids;
                 fluids.oilLitres = .5;
                 fluids.coolantLitres = 1;
@@ -103,7 +111,8 @@ namespace DragLab.Runtime
 
             internal OwnedCar Target(SqliteStateLoadResult state) => state.LoadedProfile.cars.Single(car => car.instanceId == CarId);
 
-            internal TypedFluidRefillCommand Prepare(SqliteStateLoadResult loaded, string id, bool review = true, string path = null)
+            internal TypedFluidRefillCommand Prepare(SqliteStateLoadResult loaded, string id, bool review = true,
+                string path = null, bool flush = false)
             {
                 var profile = loaded.LoadedProfile;
                 long accepted = Math.Max(CartPreviewCharacterizationFixtures.FixedNowTicks, profile.lastEconomyUtcTicks) + 100;
@@ -111,10 +120,159 @@ namespace DragLab.Runtime
                 var binding = new TypedSaveSlotBinding(path ?? Path, Slot, loaded.Generation);
                 var request = new FluidRefillRequest(new StateCommandIdentity(Slot, loaded.Generation, id),
                     new StateCommandVersionFence(profile.revision, loaded.Commit, MechanicalCatalog.Version),
-                    CarId, .375, .25, issued, issued + TimeSpan.FromSeconds(Policy.quoteSeconds).Ticks);
+                    CarId, flush ? 0 : .375, flush ? 0 : .25, issued,
+                    issued + TimeSpan.FromSeconds(Policy.quoteSeconds).Ticks, coolantFlush: flush);
                 var plan = FluidRefillPlanner.Plan(FluidRefillPlanner.Capture(profile, Policy, request, accepted));
                 return TypedFluidRefillCommand.Create(binding, plan, loaded.OwnerReceipt.PhysicsIdentity, accepted,
                     review ? Target(loaded) : null);
+            }
+        }
+
+        static void VerifyNumericCooling(string root, Action<bool, string> check)
+        {
+            var fixture = new Fixture(Path.Combine(root, "numeric-cooling.sqlite3"), numericCooling: true);
+            fixture.Migrate();
+            var before = fixture.Load();
+            var command = fixture.Prepare(before, "flush-numeric", flush: true);
+            var result = Commit(command);
+            check(result.Status == TypedFluidRefillStatus.Committed &&
+                command.ReadSet.CoolingSlot == ((int)PartCategory.Cooling).ToString(CultureInfo.InvariantCulture) &&
+                !string.IsNullOrEmpty(command.ReadSet.CoolingPartId),
+                "A numeric cooling slot survives migration and supplies the durable flush capacity / " + result.Error);
+            var after = fixture.Load();
+            check(fixture.Target(after).fluids.coolantLitres == command.Plan.CoolantAdded &&
+                after.LoadedProfile.cash == before.LoadedProfile.cash - command.Plan.Cost &&
+                Reconcile(command).Status == TypedFluidRefillStatus.Replayed,
+                "Numeric-slot flush reopens with one charge and its original receipt");
+        }
+
+        static void VerifyFlush(string root, Action<bool, string> check)
+        {
+            var f = new Fixture(Path.Combine(root, "flush.sqlite3"));
+            var old = f.Load(predecessor: true);
+            var unsupported = f.Prepare(old, "older-flush", flush: true);
+            check(Commit(unsupported).Status == TypedFluidRefillStatus.Rejected &&
+                Reconcile(unsupported).Status == TypedFluidRefillStatus.OutcomeUnknown &&
+                !SqliteStateStore.VerifyRecoveredFluidRefill(unsupported.Intent, old.OwnerReceipt),
+                "A predecessor cannot write, reconcile or certify a schema-8 flush");
+            f.Migrate();
+            var before = f.Load();
+            const string id = "coolant-flush";
+            var command = f.Prepare(before, id, flush: true);
+            var topUp = f.Prepare(before, id);
+            var profile = before.LoadedProfile;
+            var service = new PaymentRequest { kind = PaymentKind.CoolantFlush, carId = f.CarId };
+            var preview = PaidEconomy.Preview(profile, f.Catalog, Policy, ValuationPolicy.Defaults(), service, command.AcceptedTick);
+            double capacity = MechanicsOwnership.Resolve(profile, f.Target(before), f.Catalog).spec.fluids.coolantCapacityLitres;
+            check(preview.coolant == capacity && command.Plan.CoolantAdded == capacity && preview.cost == command.Plan.Cost &&
+                preview.cost == (int)Math.Ceiling(capacity * Policy.coolantPerLitre - 1e-9) + Policy.coolantFlushLabour &&
+                command.Plan.AfterFluids.CoolantLitres == capacity && command.Plan.OilAdded == 0,
+                "Flush bills a full replacement volume and labour independently of free space");
+            var changed = TypedFluidRefillPilot.CopyPolicy(Policy);
+            changed.coolantFlushLabour++;
+            var refreshed = FluidRefillPlanner.Capture(profile, changed, command.Request, command.AcceptedTick);
+            check(!refreshed.ReadSet.Equals(command.ReadSet) && FluidRefillPlanner.Plan(refreshed).Cost == preview.cost + 1,
+                "Labour participates in stale quote detection");
+            var insufficient = f.Load();
+            insufficient.LoadedProfile.cash = preview.cost - 1;
+            var refused = FluidRefillPlanner.Plan(FluidRefillPlanner.Capture(insufficient.LoadedProfile, Policy,
+                command.Request, command.AcceptedTick));
+            check(!refused.Committable && refused.BeforeFluids.Equals(refused.AfterFluids) && refused.Receipt == null,
+                "An unaffordable flush has no fluid or payment effect");
+            string digest = Digest(f.Path);
+            var changedOwner = f.Load();
+            changedOwner.LoadedProfile.cash--;
+            var staleCash = f.Prepare(changedOwner, "changed-balance", flush: true);
+            check(Reconcile(staleCash).Status == TypedFluidRefillStatus.OutcomeUnknown && Digest(f.Path) == digest,
+                "Matching clocks without the reviewed balance cannot prove rollback");
+            var changedCooling = f.Load();
+            var radiator = changedCooling.LoadedProfile.parts.Single(part => part.instanceId == command.ReadSet.CoolingPartId);
+            var mounted = f.Target(changedCooling).installed.slots.Single(slot => slot.partInstanceId == radiator.instanceId);
+            string slotName = mounted.slot;
+            mounted.slot = radiator.slot = ((int)PartCategory.Cooling).ToString(CultureInfo.InvariantCulture);
+            var alias = f.Prepare(changedCooling, "slot-alias", flush: true);
+            check(alias.ReadSet.CoolingPartId == radiator.instanceId && alias.ReadSet.CoolingSlot == mounted.slot &&
+                alias.ReadSet.CoolingDefinitionId == radiator.definitionId && alias.Plan.Cost == command.Plan.Cost &&
+                Commit(alias).Status == TypedFluidRefillStatus.Rejected && Digest(f.Path) == digest,
+                "A numeric slot captures the radiator and cannot silently substitute a differently labelled durable binding");
+            mounted.slot = radiator.slot = slotName;
+            mounted.partInstanceId = radiator.instanceId = "different-radiator";
+            var staleCooling = f.Prepare(changedCooling, "changed-radiator", flush: true);
+            check(Commit(staleCooling).Status == TypedFluidRefillStatus.Rejected &&
+                Reconcile(staleCooling).Status == TypedFluidRefillStatus.OutcomeUnknown && Digest(f.Path) == digest,
+                "An identically rated cooling part cannot replace the durable fitted identity during a quote");
+            check(Inject(command, "before-commit").Status == TypedFluidRefillStatus.Rejected &&
+                Reconcile(command).Status == TypedFluidRefillStatus.NotCommitted && Digest(f.Path) == digest,
+                "Flush and labour payment roll back together before commit");
+            var lost = Inject(command, "after-commit-before-cache");
+            check(lost.Status == TypedFluidRefillStatus.Replayed && lost.Result?.Payment == PaymentKind.CoolantFlush &&
+                lost.Result.BusinessReceipt?.Operation == PaymentKind.CoolantFlush.ToString(),
+                "Lost acknowledgement recovers the specific coolant service and payment / " + lost.Error);
+            var after = f.Load();
+            var actual = after.LoadedProfile;
+            ServiceOperations.FlushCoolant(profile, f.CarId);
+            check(SameFluids(f.Target(before), f.Target(after)) && SameFluids(profile.SelectedCar, actual.SelectedCar) &&
+                actual.selectedOwnedVehicleId == f.SelectedId && actual.cash == profile.cash - preview.cost &&
+                actual.economyReceipts.Count(r => r.id == id && r.coolantAdded == capacity) == 1,
+                "Reopen matches the actual service and preserves unrelated oil, leak history and selection");
+            check(Commit(topUp).Status == TypedFluidRefillStatus.IntentMismatch &&
+                Commit(command).Status == TypedFluidRefillStatus.Replayed && f.Load().Commit == after.Commit,
+                "A top-up cannot replay a flush identity or charge it twice");
+            var full = f.Prepare(after, "flush-full", flush: true);
+            check(full.Plan.Cost == preview.cost && full.Plan.CoolantAdded == capacity &&
+                full.Plan.AfterFluids.Equals(full.Plan.BeforeFluids) && Commit(full).Status == TypedFluidRefillStatus.Committed,
+                "An already full system can be drained and replaced at the same price");
+            var final = f.Load();
+            check(final.LoadedProfile.cash == profile.cash - 2 * preview.cost &&
+                SameFluids(f.Target(after), f.Target(final)) && Reconcile(command).Status == TypedFluidRefillStatus.Replayed &&
+                SqliteStateStore.VerifyRecoveredFluidRefill(command.Intent, final.OwnerReceipt),
+                "The original flush remains provable after a second full-volume service");
+            VerifyFlushPublication(f, final, check);
+        }
+
+        static void VerifyFlushPublication(Fixture f, SqliteStateLoadResult loaded, Action<bool, string> check)
+        {
+            string priorPath = ProfileStore.VerificationPath, priorSlot = ProfileStore.SelectedSlot;
+            try
+            {
+                ProfileStore.VerificationPath = f.Path;
+                ProfileStore.UseSlot(Slot);
+                var live = loaded.LoadedProfile;
+                int cash = live.cash;
+                long now = Math.Max(DateTime.UtcNow.Ticks, live.lastEconomyUtcTicks + 10);
+                var policy = TypedFluidRefillPilot.CopyPolicy(Policy);
+                var pilot = new TypedFluidRefillPilot(() => live, () => policy);
+                check(ProfileStore.RegisterValidatedOwner(live, Slot, f.Path, ProfileStore.OwnerEpoch, loaded.OwnerReceipt),
+                    "The pilot binds the authenticated schema-8 owner");
+                check(pilot.TryQuote(live, f.CarId, 0, 0, now, out var quote, out var error, coolantFlush: true) &&
+                    !pilot.TryQuote(live, f.CarId, 0, 0, now, out _, out _),
+                    "The quote cache separates a full flush from a zero-litre top-up / " + error);
+                policy.coolantFlushLabour++;
+                check(pilot.TryQuote(live, f.CarId, 0, 0, now, out var fresh, out error, coolantFlush: true) &&
+                    fresh.Cost == quote.Cost + 1 && !pilot.TryBegin(quote, now, out _),
+                    "Labour invalidates both cached and previously displayed terms / " + error);
+                check(pilot.TryBegin(fresh, now, out error) && !pilot.TryBegin(fresh, now, out _) &&
+                    live.cash == cash && live.storageCommit == loaded.Commit,
+                    "The worker receives one flush while the owner remains unchanged / " + error);
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                while (pilot.HasPending && !pilot.CanRetry && !pilot.NeedsRecovery && timer.Elapsed.TotalSeconds < 30)
+                {
+                    pilot.Poll();
+                    System.Threading.Thread.Sleep(2);
+                }
+                check(pilot.LastSucceeded && !pilot.HasPending && live.cash == cash - fresh.Cost &&
+                    live.storageCommit == loaded.Commit + 1 && live.economyReceipts.Last().operation == "CoolantFlush" &&
+                    ProfileStore.TryGetCommandOwner(live, out _, out var proof) && proof.CommitId == live.storageCommit,
+                    "The owner publishes the durable flush and next lease proof once / " + pilot.Error);
+                var durable = f.Load();
+                check(durable.Commit == live.storageCommit && durable.LoadedProfile.cash == live.cash &&
+                    SameFluids(f.Target(loaded), f.Target(durable)) && durable.LoadedProfile.selectedOwnedVehicleId == f.SelectedId,
+                    "The published inspected car and payment match a fresh SQLite reopen");
+            }
+            finally
+            {
+                ProfileStore.UseSlot(priorSlot);
+                ProfileStore.VerificationPath = priorPath;
             }
         }
 

@@ -2901,3 +2901,20 @@ Independent SQLite inspection confirmed that the primary and backup agree at com
 The 20 schema-8 refill regression checks also passed in `reports/save-refactor/S10C/schema8-refill-20261218-110725-660/verification.txt` (SHA-256 `16931D6C201DAFB150D2A45D57A0F9319A136F161961B5144E93DD55E7236B2A`). The batch `reports/save-refactor/S10C/fuel-package-20261218-110725-660` took 86.702 seconds for fuel, 104.658 seconds for refills and 56.058 seconds for the Windows development build. Both manifests cover 2,452 original-checkout inputs with SHA-256 `AEA1059E6488B134329D2E0378119FB2F62A8AFFB13B6054655777DF6BAA50EE`. Windows executable SHA-256 is `437691663C5FB21231524F4886E60A10B1841F13E42FBBC93EE39FBD827930CD` and managed assembly SHA-256 is `FBED6CD06801CA7526D7AEA988983B452B5A212A74491C514CFCFAFC9F14D7B7`.
 
 The ordinary selected slot still uses schema 7. Native fuel activation, oil changes and coolant flushes remain open. This evidence covers the isolated fuel writer and the Windows build. It does not establish interactive or packaged save acceptance.
+
+### S10c schema-8 coolant flushes
+
+The typed fluid planner, ordered worker and owner publication support a full coolant replacement. Capacity and labour determine the payment even when the system is full. A distinct operation binds the price, capacity, inspected car and exact cooling hardware. Named and numeric slot labels resolve to the same category while retaining the original binding. A predecessor cannot certify a flush. Recovery checks the reviewed state before reporting rollback and requires evidence of payment eviction before accepting an absent payment on a later save.
+
+The final batch `reports/save-refactor/S10C/flush-package-20261220-145042-218` passed all 1,126 assertions and built the Windows development player. The original checkout supplied 2,452 authored files. The before and after SHA-256 manifests both hash to `8555455F85DD9607ED9BD3BDD86270A45B9B01E30A7B1E180F34DCFB04864179`. The Windows executable SHA-256 is `437691663C5FB21231524F4886E60A10B1841F13E42FBBC93EE39FBD827930CD` and the managed assembly SHA-256 is `81467EC988F153B435D0D94BDD7E685C7D5EB643D032382265CA1E940CFC8FE5`.
+
+| Verification under `reports/save-refactor/` | Passed |
+| --- | ---: |
+| `S10C/schema8-refill-20261220-145042-218/verification.txt` | 41 |
+| `S10C/schema8-fuel-20261220-145042-218/verification.txt` | 16 |
+| `S07AUX/diagnostic-schema8-refill-20261220-145042-218/v3/typed-refill-checks.txt` | 664 |
+| `S07LEASE/diagnostic-flush-20261220-145042-218-regressions/` covering coordinator, selected owner, reserved builds and pilot | 149 + 84 + 87 + 85 |
+
+Read-only SQLite checks compared the primaries and backups with the schema-7 archives, including integrity digests and foreign keys. The inspected system went from 1 L to 7.5 L. The first two flushes charged $50 each and the worker charged $51 after a $1 labour increase. Oil, loss and leak history, selection, physical parts and mounts were preserved. The numeric-slot fixture retained the original radiator and charged $50 once.
+
+The isolated pilot exercised a real worker, stale quote rejection, duplicate submission, owner publication and reopening. Native menu activation and an interactive player run remain separate. Normal saves still use schema 7. Oil changes require a filter purchase and inventory exchange in the same transaction.

@@ -55,7 +55,6 @@ namespace DragLab.Infrastructure
     internal sealed class TypedFluidRefillIntent
     {
         const string IntentDomain = "fluid-refill-intent/v1";
-        const string CommandKind = "FluidTopUp";
         readonly byte[] intentBytes;
         readonly byte[] intentSha256;
 
@@ -122,7 +121,7 @@ namespace DragLab.Infrastructure
                 WriteStringField(stream, "save_slot", request.Identity.SaveSlot);
                 WriteIntField(stream, "reset_generation", request.Identity.ResetGeneration);
                 WriteStringField(stream, "operation_id", request.Identity.OperationId);
-                WriteStringField(stream, "command_kind", CommandKind);
+                WriteStringField(stream, "command_kind", request.CommandKind);
                 WriteIntField(stream, "expected_ledger_revision", request.Versions.ExpectedLedgerRevision);
                 WriteIntField(stream, "expected_storage_commit", request.Versions.ExpectedStorageCommit);
                 WriteIntField(stream, "content_revision", request.Versions.ExpectedContentVersion);
@@ -186,7 +185,9 @@ namespace DragLab.Infrastructure
     internal sealed class TypedFluidRefillReview
     {
         readonly TypedGarageWriteWitness owner;
-        readonly TypedStateRecord beforeFluid;
+        internal readonly TypedStateRecord BeforeFluid, BeforeEconomy;
+        internal readonly string CoolingPartId, CoolingDefinitionId, CoolingSlot;
+        readonly TypedStateRecord flushTerms;
         internal CheckoutCarCoreWitness Target => owner.Car;
         internal readonly TypedStateRecord AfterFluid, Result;
 
@@ -197,9 +198,23 @@ namespace DragLab.Infrastructure
             if (Target.CarId != read.CarId || Target.VehicleId != read.VehicleId ||
                 Target.EngineId != read.EngineAssemblyId || Target.GarageJobId != read.GarageJobId)
                 throw new ArgumentException("The reviewed fluid-service car differs from the planned target.", nameof(car));
-            beforeFluid = TypedFluidStateRecord.FromFluidState("car", read.CarId, plan.BeforeFluids.ToDetachedState()).AsStateRecord();
+            BeforeFluid = TypedFluidStateRecord.FromFluidState("car", read.CarId, plan.BeforeFluids.ToDetachedState()).AsStateRecord();
+            BeforeEconomy = new SqliteEconomyState(read.Cash, plan.Request.Versions.ExpectedLedgerRevision, read.LastEconomyUtcTicks).AsStateRecord();
+            CoolingPartId = read.CoolingPartId;
+            CoolingDefinitionId = read.CoolingDefinitionId;
+            CoolingSlot = read.CoolingSlot;
             AfterFluid = TypedFluidStateRecord.FromFluidState("car", read.CarId, plan.AfterFluids.ToDetachedState()).AsStateRecord();
             Result = TypedFluidRefillCommand.CaptureResult(plan);
+            if (plan.Request.CoolantFlush)
+                flushTerms = new TypedStateRecord("coolant_flush_terms", "1", new[]
+                {
+                    TypedStateField.Int64("capacity_bits", BitConverter.DoubleToInt64Bits(read.CoolantCapacityLitres)),
+                    TypedStateField.Int64("rate_bits", BitConverter.DoubleToInt64Bits(read.CoolantPerLitre)),
+                    TypedStateField.Int64("labour", read.CoolantFlushLabour),
+                    SqlitePhysicalPartRow.TextField("cooling_id", CoolingPartId),
+                    SqlitePhysicalPartRow.TextField("cooling_slot", CoolingSlot),
+                    SqlitePhysicalPartRow.TextField("cooling_definition", CoolingDefinitionId)
+                });
         }
 
         internal byte[] BindIntent(byte[] original)
@@ -207,11 +222,16 @@ namespace DragLab.Infrastructure
             var effects = new TypedStateRecord("fluid_refill_effects", "v2", new[]
             {
                 TypedStateField.Blob("original_intent", original),
-                TypedStateField.Blob("before_fluid", beforeFluid.HashBytes()),
+                TypedStateField.Blob("before_fluid", BeforeFluid.HashBytes()),
                 TypedStateField.Blob("after_fluid", AfterFluid.HashBytes()),
                 TypedStateField.Blob("result", Result.HashBytes())
             });
-            return owner.BindIntent("fluid_refill_review", effects.HashBytes());
+            byte[] reviewed = owner.BindIntent("fluid_refill_review", effects.HashBytes());
+            if (flushTerms == null) return reviewed;
+            return new TypedStateRecord("coolant_flush_review", "1", new[]
+            {
+                TypedStateField.Blob("effects", reviewed), TypedStateField.Blob("terms", flushTerms.HashBytes())
+            }).HashBytes();
         }
     }
 
@@ -289,8 +309,8 @@ namespace DragLab.Infrastructure
                 plan.CashBefore < 0 || plan.CashAfter < 0 || plan.LastEconomyUtcTicksAfter != plan.PlanningNowTicks)
                 throw new ArgumentException("Successful plan has invalid quantities or economy deltas.", nameof(plan));
             if (!plan.BeforeFluids.Equals(plan.ReadSet.Fluids) ||
-                !BitsEqual(plan.AfterFluids.OilLitres, plan.BeforeFluids.OilLitres + plan.OilAdded) ||
-                !BitsEqual(plan.AfterFluids.CoolantLitres, plan.BeforeFluids.CoolantLitres + plan.CoolantAdded))
+                !BitsEqual(plan.AfterFluids.OilLitres, plan.Request.OilAfter(plan.BeforeFluids.OilLitres, plan.OilAdded)) ||
+                !BitsEqual(plan.AfterFluids.CoolantLitres, plan.Request.CoolantAfter(plan.BeforeFluids.CoolantLitres, plan.CoolantAdded)))
                 throw new ArgumentException("Successful plan fluid deltas are inconsistent.", nameof(plan));
 
             // Re-run the pure planner over its detached inputs. This validates rounded
@@ -343,6 +363,7 @@ namespace DragLab.Infrastructure
         internal readonly string SaveSlot;
         internal readonly long ResetGeneration;
         internal readonly string CarId, BusinessReceiptId;
+        internal readonly PaymentKind Payment;
         internal readonly int Cost, CashAfter;
         internal readonly long CommittedLedgerRevision, CommittedStorageCommit;
         internal readonly long AcceptedTick, BusinessReceiptUtcTicks;
@@ -367,10 +388,11 @@ namespace DragLab.Infrastructure
                 !string.Equals(businessReceiptId, request.Identity.OperationId, StringComparison.Ordinal) ||
                 cost < 0 || cashAfter < 0 || (long)cost + cashAfter > int.MaxValue ||
                 !MechanicsSchema.Finite(oilAdded) || oilAdded < 0 || !MechanicsSchema.Finite(coolantAdded) || coolantAdded < 0 ||
-                oilAdded > request.RequestedOilLitres || coolantAdded > request.RequestedCoolantLitres ||
+                oilAdded > request.RequestedOilLitres ||
+                (request.CoolantFlush ? coolantAdded <= 0 || !BitsEqual(coolantAdded, coolantAfter) : coolantAdded > request.RequestedCoolantLitres) ||
                 !MechanicsSchema.Finite(oilAfter) || oilAfter < 0 || !MechanicsSchema.Finite(coolantAfter) || coolantAfter < 0 ||
                 oilAfter < oilAdded || coolantAfter < coolantAdded ||
-                (optionalBusinessReceipt != null && !MatchesReceiptFacts(optionalBusinessReceipt, businessReceiptId,
+                (optionalBusinessReceipt != null && !MatchesReceiptFacts(optionalBusinessReceipt, request.Payment, businessReceiptId,
                     carId, committedLedgerRevision, intent.AcceptedTick, cost, cashAfter, oilAdded, coolantAdded)))
                 throw new ArgumentException("Stored result does not match its command identity, versions, or valid durable facts.");
             if (validateAgainstPlan && (cost != plan.Cost || cashAfter != plan.CashAfter ||
@@ -379,6 +401,7 @@ namespace DragLab.Infrastructure
                 !string.Equals(businessReceiptId, plan.Receipt.Id, StringComparison.Ordinal) ||
                 (optionalBusinessReceipt != null && !MatchesReceipt(plan.Receipt, optionalBusinessReceipt))))
                 throw new ArgumentException("Fresh committed result does not match the deterministic plan.");
+            Payment = request.Payment;
             OperationId = request.Identity.OperationId;
             SaveSlot = request.Identity.SaveSlot;
             ResetGeneration = request.Identity.ResetGeneration;
@@ -422,11 +445,11 @@ namespace DragLab.Infrastructure
                 BitConverter.DoubleToInt64Bits(expected.CoolantAdded) == actual.CoolantAddedBits;
         }
 
-        static bool MatchesReceiptFacts(SqliteEconomyReceipt receipt, string receiptId, string carId,
+        static bool MatchesReceiptFacts(SqliteEconomyReceipt receipt, PaymentKind payment, string receiptId, string carId,
             long revision, long utcTicks, int cost, int cashAfter, double oilAdded, double coolantAdded)
         {
             return receipt != null && string.Equals(receipt.Id, receiptId, StringComparison.Ordinal) &&
-                string.Equals(receipt.Operation, PaymentKind.Fluids.ToString(), StringComparison.Ordinal) &&
+                string.Equals(receipt.Operation, payment.ToString(), StringComparison.Ordinal) &&
                 string.Equals(receipt.Target, carId, StringComparison.Ordinal) && receipt.Revision == revision &&
                 receipt.UtcTicks == utcTicks && receipt.CashAfter == cashAfter &&
                 (long)receipt.CashBefore - receipt.CashAfter == cost && receipt.FuelAddedBits == BitConverter.DoubleToInt64Bits(0) &&

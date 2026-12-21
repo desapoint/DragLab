@@ -293,7 +293,9 @@ namespace DragLab.Infrastructure
                     result.BusinessReceiptId != request.Identity.OperationId ||
                     result.Cost < 0 || result.CashAfter < 0 ||
                     result.OilAdded < 0 || result.OilAdded > request.RequestedOilLitres ||
-                    result.CoolantAdded < 0 || result.CoolantAdded > request.RequestedCoolantLitres ||
+                    result.Payment != request.Payment || result.CoolantAdded < 0 ||
+                    (request.CoolantFlush ? !TypedFluidRefillIntent.BitsEqual(result.CoolantAdded, target.Command.ReadSet.CoolantCapacityLitres)
+                        : result.CoolantAdded > request.RequestedCoolantLitres) ||
                     result.CommittedLedgerRevision != checked(request.Versions.ExpectedLedgerRevision + 1) ||
                     result.CommittedStorageCommit != checked(request.Versions.ExpectedStorageCommit + 1))
                     return Unknown("Fluid durable result did not match the retained identity, target, or expected versions.");

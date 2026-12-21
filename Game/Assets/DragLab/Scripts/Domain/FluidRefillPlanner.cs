@@ -12,11 +12,19 @@ namespace DragLab.Domain.Mechanics
         internal readonly string CarId;
         internal readonly double RequestedOilLitres, RequestedCoolantLitres;
         internal readonly long IssuedUtcTicks, ExpiresUtcTicks;
+        internal readonly bool CoolantFlush;
+        internal PaymentKind Payment => CoolantFlush ? PaymentKind.CoolantFlush : PaymentKind.Fluids;
+        internal string CommandKind => CoolantFlush ? "CoolantFlush" : "FluidTopUp";
+        internal double OilAfter(double current, double delivered) => CoolantFlush ? current : current + delivered;
+        internal double CoolantAfter(double current, double delivered) => CoolantFlush ? delivered : current + delivered;
 
         internal FluidRefillRequest(StateCommandIdentity identity, StateCommandVersionFence versions,
             string carId, double requestedOilLitres, double requestedCoolantLitres,
-            long issuedUtcTicks, long expiresUtcTicks)
+            long issuedUtcTicks, long expiresUtcTicks, bool coolantFlush = false)
         {
+            if (coolantFlush && (requestedOilLitres != 0 || requestedCoolantLitres != 0))
+                throw new ArgumentException("A coolant flush replaces the full volume and takes no top-up quantities.");
+            CoolantFlush = coolantFlush;
             Identity = identity ?? throw new ArgumentNullException(nameof(identity));
             Versions = versions ?? throw new ArgumentNullException(nameof(versions));
             CarId = carId; RequestedOilLitres = requestedOilLitres; RequestedCoolantLitres = requestedCoolantLitres;
@@ -25,7 +33,7 @@ namespace DragLab.Domain.Mechanics
 
         public bool Equals(FluidRefillRequest other)
         {
-            return !ReferenceEquals(other, null) && Identity.Equals(other.Identity) && Versions.Equals(other.Versions) &&
+            return !ReferenceEquals(other, null) && CoolantFlush == other.CoolantFlush && Identity.Equals(other.Identity) && Versions.Equals(other.Versions) &&
                 string.Equals(CarId, other.CarId, StringComparison.Ordinal) && Same(RequestedOilLitres, other.RequestedOilLitres) &&
                 Same(RequestedCoolantLitres, other.RequestedCoolantLitres) && IssuedUtcTicks == other.IssuedUtcTicks && ExpiresUtcTicks == other.ExpiresUtcTicks;
         }
@@ -35,6 +43,7 @@ namespace DragLab.Domain.Mechanics
             unchecked
             {
                 int hash = Identity.GetHashCode(); hash = hash * 397 ^ Versions.GetHashCode();
+                hash = hash * 397 ^ CoolantFlush.GetHashCode();
                 hash = hash * 397 ^ (CarId == null ? 0 : StringComparer.Ordinal.GetHashCode(CarId));
                 hash = hash * 397 ^ HashBits(RequestedOilLitres); hash = hash * 397 ^ HashBits(RequestedCoolantLitres);
                 hash = hash * 397 ^ IssuedUtcTicks.GetHashCode(); return hash * 397 ^ ExpiresUtcTicks.GetHashCode();
@@ -125,7 +134,8 @@ namespace DragLab.Domain.Mechanics
     {
         internal readonly string CarId, VehicleId, EngineAssemblyId, GarageJobId, OldestEconomyReceiptId;
         internal readonly bool HasRebuild, RebuildActive, HasUnsettledRun, OperationAlreadyRecorded;
-        internal readonly int Cash, EconomyReceiptCount;
+        internal readonly int Cash, EconomyReceiptCount, CoolantFlushLabour;
+        internal readonly string CoolingPartId, CoolingDefinitionId, CoolingSlot;
         internal readonly long LastEconomyUtcTicks;
         internal readonly double OilCapacityLitres, CoolantCapacityLitres, OilPerLitre, CoolantPerLitre;
         internal readonly FluidRefillFluidValues Fluids;
@@ -134,8 +144,13 @@ namespace DragLab.Domain.Mechanics
             bool hasRebuild, bool rebuildActive, int cash, long lastEconomyUtcTicks,
             double oilCapacityLitres, double coolantCapacityLitres, double oilPerLitre, double coolantPerLitre,
             FluidRefillFluidValues fluids, bool hasUnsettledRun, bool operationAlreadyRecorded,
-            int economyReceiptCount, string oldestEconomyReceiptId)
+            int economyReceiptCount, string oldestEconomyReceiptId, int coolantFlushLabour = 0,
+            string coolingPartId = null, string coolingDefinitionId = null, string coolingSlot = null)
         {
+            CoolingPartId = coolingPartId;
+            CoolingDefinitionId = coolingDefinitionId;
+            CoolingSlot = coolingSlot;
+            CoolantFlushLabour = coolantFlushLabour;
             CarId = carId; VehicleId = vehicleId; EngineAssemblyId = engineAssemblyId; GarageJobId = garageJobId;
             HasRebuild = hasRebuild; RebuildActive = rebuildActive; Cash = cash; LastEconomyUtcTicks = lastEconomyUtcTicks;
             OilCapacityLitres = oilCapacityLitres; CoolantCapacityLitres = coolantCapacityLitres;
@@ -149,7 +164,9 @@ namespace DragLab.Domain.Mechanics
             return !ReferenceEquals(other, null) && string.Equals(CarId, other.CarId, StringComparison.Ordinal) &&
                 string.Equals(VehicleId, other.VehicleId, StringComparison.Ordinal) && string.Equals(EngineAssemblyId, other.EngineAssemblyId, StringComparison.Ordinal) &&
                 string.Equals(GarageJobId, other.GarageJobId, StringComparison.Ordinal) && HasRebuild == other.HasRebuild && RebuildActive == other.RebuildActive &&
-                Cash == other.Cash && LastEconomyUtcTicks == other.LastEconomyUtcTicks && EconomyReceiptCount == other.EconomyReceiptCount &&
+                Cash == other.Cash && CoolantFlushLabour == other.CoolantFlushLabour &&
+                CoolingPartId == other.CoolingPartId && CoolingDefinitionId == other.CoolingDefinitionId && CoolingSlot == other.CoolingSlot &&
+                LastEconomyUtcTicks == other.LastEconomyUtcTicks && EconomyReceiptCount == other.EconomyReceiptCount &&
                 string.Equals(OldestEconomyReceiptId, other.OldestEconomyReceiptId, StringComparison.Ordinal) && Same(OilCapacityLitres, other.OilCapacityLitres) &&
                 Same(CoolantCapacityLitres, other.CoolantCapacityLitres) && Same(OilPerLitre, other.OilPerLitre) && Same(CoolantPerLitre, other.CoolantPerLitre) &&
                 Fluids.Equals(other.Fluids) && HasUnsettledRun == other.HasUnsettledRun && OperationAlreadyRecorded == other.OperationAlreadyRecorded;
@@ -160,6 +177,10 @@ namespace DragLab.Domain.Mechanics
             unchecked
             {
                 int hash = StringComparer.Ordinal.GetHashCode(CarId ?? "");
+                hash = hash * 397 ^ CoolantFlushLabour;
+                hash = hash * 397 ^ StringComparer.Ordinal.GetHashCode(CoolingPartId ?? "");
+                hash = hash * 397 ^ StringComparer.Ordinal.GetHashCode(CoolingDefinitionId ?? "");
+                hash = hash * 397 ^ StringComparer.Ordinal.GetHashCode(CoolingSlot ?? "");
                 hash = hash * 397 ^ StringComparer.Ordinal.GetHashCode(VehicleId ?? ""); hash = hash * 397 ^ StringComparer.Ordinal.GetHashCode(EngineAssemblyId ?? "");
                 hash = hash * 397 ^ StringComparer.Ordinal.GetHashCode(GarageJobId ?? ""); hash = hash * 397 ^ Cash; hash = hash * 397 ^ LastEconomyUtcTicks.GetHashCode();
                 hash = hash * 397 ^ EconomyReceiptCount; hash = hash * 397 ^ StringComparer.Ordinal.GetHashCode(OldestEconomyReceiptId ?? "");
@@ -222,12 +243,13 @@ namespace DragLab.Domain.Mechanics
             LastEconomyUtcTicksAfter = committable ? input.CapturedNowTicks : input.ReadSet.LastEconomyUtcTicks;
             BeforeFluids = input.ReadSet.Fluids;
             AfterFluids = committable
-                ? new FluidRefillFluidValues(BeforeFluids, BeforeFluids.OilLitres + oilAdded, BeforeFluids.CoolantLitres + coolantAdded)
+                ? new FluidRefillFluidValues(BeforeFluids, Request.OilAfter(BeforeFluids.OilLitres, oilAdded),
+                    Request.CoolantAfter(BeforeFluids.CoolantLitres, coolantAdded))
                 : BeforeFluids;
             RequestedOilLitres = input.Request.RequestedOilLitres; RequestedCoolantLitres = input.Request.RequestedCoolantLitres;
             OilAdded = oilAdded; CoolantAdded = coolantAdded; Cost = cost; CashBefore = input.ReadSet.Cash;
             Committable = committable; Error = error; CashAfter = committable ? checked(CashBefore - cost) : CashBefore;
-            Receipt = committable ? new FluidRefillReceiptDelta(input.Request.Identity.OperationId, PaymentKind.Fluids.ToString(),
+            Receipt = committable ? new FluidRefillReceiptDelta(input.Request.Identity.OperationId, Request.Payment.ToString(),
                 input.Request.CarId, checked(input.Request.Versions.ExpectedLedgerRevision + 1), input.CapturedNowTicks,
                 CashBefore, CashAfter, oilAdded, coolantAdded) : null;
         }
@@ -237,6 +259,10 @@ namespace DragLab.Domain.Mechanics
     // and may be run without a profile reference. No caller is switched in this slice.
     internal static class FluidRefillPlanner
     {
+        // Use the same category interpretation as InstalledPartLookup, including numeric slot names.
+        internal static bool MatchesSlot(string name, PartCategory category)
+            => (AssemblyOperations.TryGetNamedSlot(name, out var parsed) || Enum.TryParse(name, out parsed)) && parsed == category;
+
         internal static FluidRefillInput Capture(PlayerProfile profile, OperatingPolicy policy,
             FluidRefillRequest request, long nowTicks)
         {
@@ -276,18 +302,39 @@ namespace DragLab.Domain.Mechanics
             // No build-error list check is added: legacy fluid payment only requires a
             // current build and attached, available engine.
             var fluids = new FluidRefillFluidValues(car.fluids);
+            PartInstance cooling = null;
+            if (request.CoolantFlush)
+            {
+                var slot = car.installed.slots.SingleOrDefault(s => MatchesSlot(s.slot, PartCategory.Cooling));
+                if (slot != null)
+                {
+                    cooling = profile.parts.Find(p => p.instanceId == slot.partInstanceId);
+                    if (cooling == null || cooling.slot != slot.slot || cooling.location != PartLocation.Assembly ||
+                        cooling.ownerId != car.engineAssemblyId || profile.catalog.Find(cooling.definitionId)?.category != PartCategory.Cooling)
+                        throw new InvalidOperationException("The fitted cooling system is unavailable.");
+                }
+            }
             var readSet = new FluidRefillReadSet(car.instanceId, car.vehicleId, car.engineAssemblyId, car.garageJobId,
                 car.engineRebuild != null, car.engineRebuild != null && car.engineRebuild.active,
                 profile.cash, profile.lastEconomyUtcTicks, build.spec.fluids.oilCapacityLitres,
                 build.spec.fluids.coolantCapacityLitres, policy.oilPerLitre, policy.coolantPerLitre,
                 fluids, false, false, profile.economyReceipts.Count,
-                profile.economyReceipts.Count == 0 ? null : profile.economyReceipts[0].id);
+                profile.economyReceipts.Count == 0 ? null : profile.economyReceipts[0].id,
+                request.CoolantFlush ? policy.coolantFlushLabour : 0, cooling?.instanceId, cooling?.definitionId, cooling?.slot);
             return new FluidRefillInput(request, readSet, nowTicks);
         }
 
         internal static FluidRefillResult Plan(FluidRefillInput input)
         {
             if (input == null) throw new ArgumentNullException(nameof(input));
+            if (input.Request.CoolantFlush)
+            {
+                var read = input.ReadSet;
+                int price = PaidEconomy.CoolantFlushCost(read.CoolantCapacityLitres, read.CoolantPerLitre, read.CoolantFlushLabour);
+                bool affordable = read.Cash >= price;
+                return new FluidRefillResult(input, 0, read.CoolantCapacityLitres, price, affordable,
+                    affordable ? null : "Insufficient cash or changed price; nothing changed.");
+            }
             double oil = Quantity(input.Request.RequestedOilLitres, input.ReadSet.OilCapacityLitres - input.ReadSet.Fluids.OilLitres);
             double coolant = Quantity(input.Request.RequestedCoolantLitres, input.ReadSet.CoolantCapacityLitres - input.ReadSet.Fluids.CoolantLitres);
             int cost = Money(oil * input.ReadSet.OilPerLitre + coolant * input.ReadSet.CoolantPerLitre);
