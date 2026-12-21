@@ -16,7 +16,7 @@ namespace DragLab.Infrastructure
     {
         [Serializable] sealed class Data { public int version=1; public long baseRevision; public RunCheckpoint checkpoint; }
         [Serializable] sealed class Envelope { public string payload, sha256; }
-        sealed class Request { public string path; public Data data; public string json; public long storageCommit; }
+        sealed class Request { public string path; public Data data; public string json; public long storageCommit; public CheckoutCarCoreWitness car; }
         static readonly object gate=new object();
         static Request pending;
         static Task worker;
@@ -24,23 +24,14 @@ namespace DragLab.Infrastructure
         static string lastPath, lastRun;
         static long lastTick=-1;
         static RunCheckpoint lastSnapshot;
-        static bool prepared;
         public static string Error { get { lock(gate)return failure; } }
         public static bool Busy { get { lock(gate)return worker!=null&&!worker.IsCompleted; } }
         public static string JournalPath(string profilePath)=>profilePath+".run";
-        public static void Prepare()
-        {
-            if(prepared)return;
-            // Pay thread-pool/serializer/hash initialization at the full-save entry boundary.
-            Task.Run(()=>Hash(JsonUtility.ToJson(new Data()))).GetAwaiter().GetResult();
-            prepared=true;
-        }
-
         public static bool TryQueue(string profilePath, PlayerProfile profile, RunCheckpoint checkpoint, out string error)
         {
             try {
                 var receipt=profile.runCheckpoints.Find(r=>r.runId==checkpoint.runId);
-                if(receipt==null||receipt.settled||checkpoint.settled)throw new InvalidOperationException("Journal requires an entered, open run.");
+                if(receipt==null||receipt.settled||checkpoint.settled||!checkpoint.hasFuel)throw new InvalidOperationException("Journal requires an entered, open run.");
                 MechanicsTransactions.ValidateCheckpoint(profile,checkpoint);
                 // Protect against callers subsequently changing a captured snapshot.
                 var copy=new RunCheckpoint { runId=checkpoint.runId, ownedVehicleId=checkpoint.ownedVehicleId, version=checkpoint.version,
@@ -52,7 +43,10 @@ namespace DragLab.Infrastructure
                     if(lastPath==profilePath&&lastRun==copy.runId)ValidateProgress(lastSnapshot,copy);
                     if(lastPath!=null&&lastPath!=profilePath&&worker!=null&&!worker.IsCompleted)throw new InvalidOperationException("Another profile journal is still writing.");
                     var data=new Data {baseRevision=profile.revision,checkpoint=copy};
-                    pending=new Request {path=profilePath,data=data,json=JsonUtility.ToJson(data),storageCommit=profile.storageCommit};
+                    bool database = ProfileStore.DatabasePath(profilePath);
+                    pending=new Request {path=profilePath,data=data,json=database ? null : JsonUtility.ToJson(data),
+                        storageCommit=profile.storageCommit, car=database ? new CheckoutCarCoreWitness(
+                            profile.cars.Single(c => c.instanceId == copy.ownedVehicleId)) : null};
                     lastPath=profilePath;lastRun=copy.runId;lastTick=copy.tick;lastSnapshot=copy;
                     if(worker==null||worker.IsCompleted)worker=Task.Run((Action)WriteLoop);
                 }
@@ -68,7 +62,7 @@ namespace DragLab.Infrastructure
                 try {
                     if(ProfileStore.DatabasePath(request.path))
                     {
-                        SqliteStateStore.WriteCheckpoint(request.path, request.data.checkpoint.runId, request.json,
+                        SqliteStateStore.WriteRaceCheckpoint(request.path, request.data.checkpoint, request.car,
                             request.storageCommit, request.data.baseRevision);
                         lock(gate)failure=null;
                         continue;
@@ -94,19 +88,36 @@ namespace DragLab.Infrastructure
         }
         static string Hash(string text)
         {using(var hash=SHA256.Create())return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(text)));}
-        static void ValidateProgress(RunCheckpoint old,RunCheckpoint next)
+        internal static void ValidateProgress(RunCheckpoint old,RunCheckpoint next)
         {
             var a=old.fuel;var b=next.fuel;var x=old.fluids;var y=next.fluids;
-            if(next.ownedVehicleId!=old.ownedVehicleId||b.litres>a.litres+1e-9||RunPersistence.HistoryLess(b.cumulativeUsedLitres,a.cumulativeUsedLitres)
+            if(next.components.Count!=old.components.Count||next.ownedVehicleId!=old.ownedVehicleId||b.litres>a.litres+1e-9||RunPersistence.HistoryLess(b.cumulativeUsedLitres,a.cumulativeUsedLitres)
                 ||y.oilLitres>x.oilLitres+1e-9||y.coolantLitres>x.coolantLitres+1e-9||y.oilCondition>x.oilCondition+1e-9
                 ||RunPersistence.HistoryLess(y.oilConsumedLitres,x.oilConsumedLitres)||RunPersistence.HistoryLess(y.oilLeakedLitres,x.oilLeakedLitres)
                 ||RunPersistence.HistoryLess(y.coolantLostLitres,x.coolantLostLitres)||RunPersistence.HistoryLess(y.serviceElapsedSeconds,x.serviceElapsedSeconds))
                 throw new InvalidOperationException("Journal cannot rewind queued resources.");
             foreach(var part in next.components) {
                 var prior=old.components.Find(p=>p.instanceId==part.instanceId);
-                if(prior==null||!RunPersistence.ConditionAdvances(prior.condition,part.condition)||!EngineElements.CanAdvance(prior.condition,part.condition))
+                if(prior==null||prior.definitionId!=part.definitionId||prior.ownerId!=part.ownerId||prior.slot!=part.slot||!RunPersistence.ConditionAdvances(prior.condition,part.condition)||!EngineElements.CanAdvance(prior.condition,part.condition))
                     throw new InvalidOperationException("Journal cannot rewind queued component condition.");
             }
+        }
+
+        internal static RunCheckpoint DecodeDatabaseRow(string payload, string run, long commit, out long revision)
+        {
+            if (TypedRaceJournal.IsTyped(payload))
+                return TypedRaceJournal.Decode(payload, run, commit, out revision);
+
+            // The handoff copies a pending predecessor row verbatim. Read it through
+            // the same compatibility boundary for both recovery and the next tick.
+            var data = JsonUtility.FromJson<Data>(payload);
+            var snapshot = data?.checkpoint;
+            if (data == null || data.version != 1 || data.baseRevision < 0 || snapshot == null ||
+                snapshot.runId != run || snapshot.settled || !snapshot.hasFuel || snapshot.fuel == null ||
+                snapshot.fluids == null || snapshot.components == null || snapshot.tick < 0)
+                throw new InvalidDataException("Invalid predecessor race checkpoint.");
+            revision = data.baseRevision;
+            return snapshot;
         }
 
         // Called only after draining, and after full-ledger ownership normalization.
@@ -115,7 +126,30 @@ namespace DragLab.Infrastructure
         {
             warning=null;
             if(ProfileStore.DatabasePath(profilePath)){
-                try{foreach(string json in SqliteStateStore.Checkpoints(profilePath))if(ApplyRecovered(profile,JsonUtility.FromJson<Data>(json),loading))return true;}catch(Exception e){warning="Database checkpoint ignored: "+e.Message;}
+                try
+                {
+                    foreach (var row in SqliteStateStore.ReadJournalRows(profilePath))
+                    {
+                        var snapshot = DecodeDatabaseRow(row.Payload, row.Run, profile.storageCommit, out long revision);
+                        if (ApplyRecovered(profile, new Data { baseRevision = revision, checkpoint = snapshot }, loading))
+                            return true;
+                    }
+                }
+                catch(Exception error) when (loading)
+                {
+                    // Keep the verified ledger readable without admitting a writer
+                    // or settling the affected run from an older entry.
+                    warning = "Race checkpoint unreadable. Existing save preserved. " + error.Message;
+                    return false;
+                }
+                catch(Exception) when (profile.storageCommit == 0 && SqliteStateStore.CanInitialize(profilePath))
+                { return false; }
+                catch(Exception error)
+                {
+                    // A successful full commit clears pending rows. Never let a failed
+                    // journal read masquerade as an empty journal at that boundary.
+                    throw new InvalidDataException("Race checkpoint unreadable. Existing save preserved.", error);
+                }
             }else foreach(var path in new[]{JournalPath(profilePath),JournalPath(profilePath)+".bak"}) {
                 if(!File.Exists(path))continue;
                 try{var envelope=JsonUtility.FromJson<Envelope>(File.ReadAllText(path,Encoding.UTF8));if(envelope==null||envelope.payload==null||envelope.sha256!=Hash(envelope.payload))throw new InvalidDataException("Checkpoint checksum mismatch.");if(ApplyRecovered(profile,JsonUtility.FromJson<Data>(envelope.payload),loading))return true;}catch(Exception e){warning="Race checkpoint ignored: "+e.Message;}

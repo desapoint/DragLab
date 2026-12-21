@@ -181,7 +181,6 @@ namespace DragLab.Runtime
                 MechanicsTransactions.ApplyCheckpoint(candidate,initial);
             },false,out var entered,out var entryError);
             Check(saved,"race entry saves through the selected source: "+entryError);
-            RaceCheckpointStore.Prepare();
             var checkpoint=RunPersistence.Capture(runId,car.instanceId,1,sim);
             Check(ProfileStore.TryCheckpoint(entered,checkpoint,out var checkpointError),
                 "actual SQLite race checkpoint queues successfully: "+checkpointError);

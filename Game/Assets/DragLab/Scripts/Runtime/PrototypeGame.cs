@@ -220,7 +220,6 @@ namespace DragLab.Runtime
             var initial=RunPersistence.Capture(liveRunId,liveRunOwner,0,race.player);
             if(!MechanicsTransactions.TrySelected(profile,profile.catalog,profile.revision,p=>{CareerProgression.Enter(p,liveRunId,liveRunOwner,evt,practiceRun,rivalCapture?.Entry(race));MechanicsTransactions.ApplyCheckpoint(p,initial);},false,out entered,out entrySaveError)){notice=entrySaveError;race.CloseOpponentWorker();race=null;return;}
             profile=entered;settings=profile.driving;savedRunTick=0;saveDelay=0;
-            RaceCheckpointStore.Prepare();
             aiView.gameObject.SetActive(true);
             aiView.Build(opponent.spec, opponent.defaultPaint, 0);
             playerView.ApplySetup(race.player.spec, race.player.tune);

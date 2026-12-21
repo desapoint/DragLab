@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c race checkpoint storage verified on schemas 7 and 8.** New SQLite checkpoints encode only the racing car on the worker. Recovery keeps individual wear and resources, and an unreadable checkpoint leaves the garage visible without granting a writer or settling the run. The Windows build and 501 checks passed independent review. Race finish compatibility is next. [Race checkpoint evidence](save-refactor/EXECUTION.md#s10c-schema-8-race-checkpoints).
+
 **S10c oil service storage verified on schema 8.** Oil, the filter exchange, stock and payment now commit together on a disposable schema 8 save. A Windows build and 112 checks passed independent review. Ordinary saves remain on schema 7. Race checkpoint compatibility is next. [Oil service evidence](save-refactor/EXECUTION.md#s10c-schema-8-oil-changes).
 
 **S10c coolant flush storage and worker publication verified on schema 8.** A flush replaces the full coolant volume, charges labour once and preserves the inspected car's other fluid history. Unity passed 1,126 checks and built Windows from matching source inputs. The ordinary slot still uses schema 7. Oil service is next. [Flush evidence](save-refactor/EXECUTION.md#s10c-schema-8-coolant-flushes).

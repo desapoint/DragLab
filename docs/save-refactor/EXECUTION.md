@@ -2937,3 +2937,26 @@ The Windows development build succeeded. The 2,458-file original-root manifests 
 Read-only SQLite inspection found matching primary and backup digests, passing integrity checks and no foreign-key violations in the main and alternate fixtures. The two initial payments were $83 from stock and $85 with express delivery. The upgraded filter under a numeric slot label cost $138 including service, and filling an empty slot with a purchased default filter cost $83. The retained filters kept their original condition. Independent high review approved the corrected shelf lookup and exact tune preservation.
 
 The test directly exercised storage on disposable saves. Ordinary selected saves remain on schema 7. Player activation, live worker publication for this command and gameplay testing remain separate. Next, check race checkpoints and settlement on the new authority.
+
+## S10c schema 8 race checkpoints
+
+The selected schema 7 queue and the isolated schema 8 queue now hand the worker a detached snapshot of the racing car. The owner still checks fitted identities and monotonic resource history. The worker encodes the snapshot before entering the SQLite writer lock. The prior blocking serializer warm-up at race entry is gone. Race simulation, checkpoint cadence and payout logic are unchanged.
+
+The binary frame preserves exact fuel values, typed fluid state, part identities, condition, individual members, thermal time and the run, commit and revision. A checksum covers the frame. The existing column requires JSON-valid text, so its transport is a quoted Base64 string. The new writer does not serialize a profile or a JSON object. Existing object-form rows can pass through the same handoff and advance on the next tick. The previous durable snapshot is decoded under the writer lock to prevent rewinding worn parts or replenishing resources across a restart. The isolated schema 8 writer additionally checks the current car core, fuel witness, mounted engine and authenticated open run entry. A newer reset fences an in-flight write.
+
+An unreadable checkpoint keeps the validated garage visible with a warning, withholds command admission and blocks automatic interruption settlement and full-save retirement. The fixture restored the exact pending bytes to test recovery. The game does not synthesize missing wear. A successful recovery retires the journal in the same transaction that persists resources. The existing cold run entry and full-save bridge remain for settlement. The earlier fixture journal reader is still present. Further work on writer coordination and removal of the broad save paths remains in S12 and S13.
+
+Windows Editor batch `reports/save-refactor/S10C/race-package-20261221-135151-858` used the same 2,462 authored files before and after testing and building. SHA-256 of the input manifest is `2AB5F07DCDCF5BE9789852634A7462F4D7716125B9ECFAE174BF71C56BF16689`. Only this batch is counted. The earlier package spanned a correction to the load warning path.
+
+| Verification | Assertions |
+| --- | ---: |
+| `S10C/schema8-race-20261221-135151-858/verification.txt` | 42 |
+| `S10C/schema8-migration-20261221-135151-858/verification.txt` | 54 |
+| Selected owner | 84 |
+| Reserved build owner | 87 |
+| Refill coordinator | 149 |
+| Typed refill pilot | 85 |
+
+The last four receipts are in `reports/save-refactor/S07LEASE/diagnostic-race-20261221-135151-858-regressions`. The Windows executable SHA-256 is `437691663C5FB21231524F4886E60A10B1841F13E42FBBC93EE39FBD827930CD` and the managed assembly SHA-256 is `59CFCB8A229A281AC8FAB7808E5FB7C564A193F448F00092D388F5BA4220F631`. Read-only SQLite inspection confirmed matching primary and backup digests at commit 2 for each of the recovered schema 7 and 8 saves. All four databases passed integrity and foreign-key checks and had empty journals. The tests exercised rollback, acknowledgement loss, interrupted startup, exact tire slip and wear, and a delayed writer arriving after retirement.
+
+Independent high review approved the revised journal and owner admission behavior. Gameplay and device performance were not tested. The next gate is race finish compatibility on schema 8. Ordinary saves remain on schema 7.

@@ -46,9 +46,9 @@ namespace DragLab.Infrastructure
             // anything. The worker must use the same contract as the owner capture.
             bool schema4=SelectedUsesSchema4(path);
             string build=Application.version;
-            RaceCheckpointStore.Drain();string warning;
-            RaceCheckpointStore.Merge(path,candidate,false,out warning);
-            DrivingPreferences.Ensure(candidate);SqliteStateStore.Prepare();
+            RaceCheckpointStore.Drain();SqliteStateStore.Prepare();
+            RaceCheckpointStore.Merge(path,candidate,false,out _);
+            DrivingPreferences.Ensure(candidate);
             bool profileSave=(ValidatedSaveMeasurement!=null);
             var trace=profileSave?new SqliteStateStore.SaveTrace():null;
             long captureStart=profileSave?System.Diagnostics.Stopwatch.GetTimestamp():0;

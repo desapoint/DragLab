@@ -174,7 +174,7 @@ namespace DragLab.Infrastructure
                     if(!schema4&&path!=loadPath&&!writeBlocked)SqliteStateStore.RecoverBackup(loadPath,path);
                     Status=recoveredBackup||path!=loadPath?"Recovered previous save database.":"Save database loaded.";
                     bool merged=RaceCheckpointStore.Merge(loadPath,p,true,out string warning);if(merged){Status="Save database and latest checkpoint loaded.";MarkSelectedCheckpointDirty();}if(warning!=null){Status+=" "+warning;MarkSelectedCheckpointDirty();}
-                    bool recoveredRun=recoverInterrupted&&!writeBlocked&&RunPersistence.RecoverInterrupted(p);
+                    bool recoveredRun=recoverInterrupted&&!writeBlocked&&warning==null&&RunPersistence.RecoverInterrupted(p);
                     if(recoveredRun){BindReservedBuildOwner(p,loadSlot,loadPath,loadEpoch,p.storageCommit,loadedReservations);bool saved=TrySave(p);Status=saved?"Recovered interrupted run; wear/fuel retained without rewards.":"Interrupted resources retained in memory; "+Status;InvalidateOwnerProof();}
                     else if(!merged&&warning==null)RegisterValidatedOwner(p,loadSlot,loadPath,loadEpoch,state.OwnerReceipt);
                     if(!recoveredRun)BindReservedBuildOwner(p,loadSlot,loadPath,loadEpoch,p.storageCommit,loadedReservations);
@@ -230,7 +230,7 @@ namespace DragLab.Infrastructure
                     throw new InvalidDataException("Save writes blocked; existing database preserved.");
                 long start=System.Diagnostics.Stopwatch.GetTimestamp();if(!validated)MechanicsOwnership.Ensure(profile,profile.catalog??MechanicsTransactions.Catalog());
                 var preparedReservations=PrepareReservedBuildPublication(source,profile,saveSlot,savePath,saveEpoch);
-                string warning;RaceCheckpointStore.Merge(savePath,profile,false,out warning);DrivingPreferences.Ensure(profile);SqliteStateStore.Prepare();
+                SqliteStateStore.Prepare();RaceCheckpointStore.Merge(savePath,profile,false,out _);DrivingPreferences.Ensure(profile);
                 var snapshot=schema4?CaptureSelectedSave(profile,Application.version):SqliteStateStore.LegacyCaptureManaged(profile,Application.version,null);
                 try{SaveMeasurement?.Invoke("database capture + validation",Elapsed(start));}catch(Exception){}
                 start=System.Diagnostics.Stopwatch.GetTimestamp();Task.Run(()=>WriteSelected(savePath,snapshot,schema4)).GetAwaiter().GetResult();
