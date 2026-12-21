@@ -246,8 +246,10 @@ namespace DragLab.Infrastructure
         }
 
         static CheckoutRowDelta[] WithMemberPurchaseStock(SqliteNative db, TypedMemberInstallationWrite command, IReadOnlyList<CheckoutRowDelta> rows)
+            => WithSingleUnitStock(db, command.Purchase, rows);
+
+        static CheckoutRowDelta[] WithSingleUnitStock(SqliteNative db, TypedMemberPurchase purchase, IReadOnlyList<CheckoutRowDelta> rows)
         {
-            var purchase = command.Purchase;
             if (purchase == null) return rows.ToArray();
             if (purchase.IsPreview) throw new InvalidDataException("Preview member purchases cannot be committed.");
             var epoch = Schema4CheckoutTables.ReadScopedGroup(db, TypedMarketRecords.EpochTable, ("singleton", 1L)).Single();
@@ -346,8 +348,10 @@ namespace DragLab.Infrastructure
         }
 
         static void VerifyMemberPurchasePostState(SqliteNative db, TypedMemberInstallationWrite command)
+            => VerifySingleUnitStockAfter(db, command.Purchase);
+
+        static void VerifySingleUnitStockAfter(SqliteNative db, TypedMemberPurchase purchase)
         {
-            var purchase = command.Purchase;
             if (purchase == null) return;
             var epoch = Schema4CheckoutTables.ReadScopedGroup(db, TypedMarketRecords.EpochTable, ("singleton", 1L)).Single();
             VerifyCheckoutRow(db, epoch, epoch, true);

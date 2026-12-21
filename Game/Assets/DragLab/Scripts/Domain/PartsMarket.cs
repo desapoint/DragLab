@@ -535,18 +535,21 @@ namespace DragLab.Domain.Mechanics
             // intentionally resolves to the last direct row. Without a direct alias,
             // Find uses the first shelf containing any ProductKey-equivalent alias.
             internal string[] SourceCandidateDefinitionIds(PartDefinition definition, string[] selectedAliases)
+                => SourceCandidateDefinitionIds(owner.catalog, definition, selectedAliases);
+
+            internal static string[] SourceCandidateDefinitionIds(MechanicalCatalog catalog, PartDefinition definition, string[] selectedAliases)
             {
                 if(selectedAliases?.Contains(definition.id,StringComparer.Ordinal)==true)
                     return new[]{definition.id};
 
-                if(MarketCatalogLayout.TryReadyShopProductGroups(owner.catalog,out _,out var groupById)&&
+                if(MarketCatalogLayout.TryReadyShopProductGroups(catalog,out _,out var groupById)&&
                     groupById.TryGetValue(definition.id,out var readyGroup))
                     return readyGroup.DefinitionIds.OrderBy(id=>id,StringComparer.Ordinal).ToArray();
 
                 var target=PartProductValue.Capture(definition);
                 string legacyKey=null;
                 var candidates=new List<string>();
-                foreach(var candidate in owner.catalog.parts)
+                foreach(var candidate in catalog.parts)
                 {
                     if(candidate.category!=definition.category||candidate.price!=definition.price)continue;
                     if(!target.TryProductEquivalent(PartProductValue.Capture(candidate),out bool equivalent))

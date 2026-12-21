@@ -162,6 +162,8 @@ GENERATED_DIRS = (
     "reports/save-refactor/S07AUX/diagnostic-schema8-refill-20261217/v3",
     "reports/save-refactor/S07LEASE/diagnostic-flush-20261219-010000-000-regressions",
     "reports/save-refactor/S10C/flush-package-20261219-010000-000",
+    "reports/save-refactor/S10C/schema8-oil-20261220-010000-000",
+    "reports/save-refactor/S10C/oil-package-20261220-010000-000",
     "reports/save-refactor/S10C/schema8-fuel-20261217-030000-000",
     "reports/save-refactor/S10C/fuel-package-20261217-030000-000",
     "reports/v8-backfire-matrix-20261020/copied-run",

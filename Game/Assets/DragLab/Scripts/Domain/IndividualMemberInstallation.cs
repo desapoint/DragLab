@@ -283,7 +283,7 @@ namespace DragLab.Domain
         static bool SameQuote(CartApplyQuote a,CartApplyQuote b)
             =>a!=null&&b!=null&&a.Cost==b.Cost&&a.Fee==b.Fee&&a.LocalUnits==b.LocalUnits&&a.ExpressUnits==b.ExpressUnits;
 
-        static IndividualMemberActiveHoldWitness[] ActiveHoldWitnesses(PlayerProfile profile,string definitionId,string[] shelfDefinitions)
+        internal static IndividualMemberActiveHoldWitness[] ActiveHoldWitnesses(PlayerProfile profile,string definitionId,string[] shelfDefinitions)
         {
             if(!CartReservations.Active(profile))return Array.Empty<IndividualMemberActiveHoldWitness>();
             var supply=profile.inventory.cart?.supply

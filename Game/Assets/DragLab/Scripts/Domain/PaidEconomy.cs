@@ -85,6 +85,12 @@ namespace DragLab.Domain.Mechanics
         { if (!MechanicsSchema.Finite(value) || value < 0 || value > int.MaxValue) throw new InvalidOperationException("Price outside supported currency range."); return checked((int)Math.Ceiling(value - 1e-9)); }
         internal static int RebuildCost(int shopPrice,double oilCapacity,OperatingPolicy policy)
             => checked(shopPrice + Money(oilCapacity * policy.oilPerLitre));
+        internal static int OilChangeCost(double capacity, OperatingPolicy policy, int filterCost)
+        {
+            if (!MechanicsSchema.Finite(capacity) || capacity <= 0 || filterCost < 0)
+                throw new InvalidOperationException("Invalid oil capacity or filter price.");
+            return checked(Money(capacity * policy.oilPerLitre) + policy.oilChangeLabour + filterCost);
+        }
         static double Quantity(double requested, double free)
         { if (!MechanicsSchema.Finite(requested) || requested < 0) throw new InvalidOperationException("Quantity must be finite and nonnegative."); return Math.Min(requested, Math.Max(0, free)); }
         internal static (double Litres, int Cost) FuelAmounts(double requested, double capacity, double current, double pricePerLitre)
@@ -156,7 +162,7 @@ namespace DragLab.Domain.Mechanics
             if (request.kind == PaymentKind.Fluids || request.kind == PaymentKind.OilChange || request.kind == PaymentKind.CoolantFlush) {
                 if (string.IsNullOrEmpty(car.engineAssemblyId)) throw new InvalidOperationException("No attached engine to service.");
                 if (request.kind == PaymentKind.Fluids) { a.oil = Quantity(request.litres, build.spec.fluids.oilCapacityLitres - car.fluids.oilLitres); a.coolant = Quantity(request.coolantLitres, build.spec.fluids.coolantCapacityLitres - car.fluids.coolantLitres); a.cost = Money(a.oil * policy.oilPerLitre + a.coolant * policy.coolantPerLitre); }
-                if (request.kind == PaymentKind.OilChange) { a.oil = build.spec.fluids.oilCapacityLitres; a.cost = checked(Money(a.oil * policy.oilPerLitre) + policy.oilChangeLabour + PartsMarket.Quote(p,ServiceOperations.OilFilter(p,car),1).cost); }
+                if (request.kind == PaymentKind.OilChange) { a.oil = build.spec.fluids.oilCapacityLitres; a.cost = OilChangeCost(a.oil, policy, PartsMarket.Quote(p,ServiceOperations.OilFilter(p,car),1).cost); }
                 if (request.kind == PaymentKind.CoolantFlush) { a.coolant = build.spec.fluids.coolantCapacityLitres; a.cost = CoolantFlushCost(a.coolant, policy.coolantPerLitre, policy.coolantFlushLabour); }
                 return a;
             }

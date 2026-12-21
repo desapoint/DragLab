@@ -2918,3 +2918,22 @@ The final batch `reports/save-refactor/S10C/flush-package-20261220-145042-218` p
 Read-only SQLite checks compared the primaries and backups with the schema-7 archives, including integrity digests and foreign keys. The inspected system went from 1 L to 7.5 L. The first two flushes charged $50 each and the worker charged $51 after a $1 labour increase. Oil, loss and leak history, selection, physical parts and mounts were preserved. The numeric-slot fixture retained the original radiator and charged $50 once.
 
 The isolated pilot exercised a real worker, stale quote rejection, duplicate submission, owner publication and reopening. Native menu activation and an interactive player run remain separate. Normal saves still use schema 7. Oil changes require a filter purchase and inventory exchange in the same transaction.
+
+## S10c schema 8 oil changes
+
+The scoped writer commits one oil service, including a full fill at the installed pan capacity, fresh oil condition, labour and a paid filter exchange. A filter held by a cart remains reserved. The transaction checks the first eligible equivalent shelf when the requested definition has no direct listing. Recovery authenticates the service payment and physical result before acknowledging a retry at the same commit. Later saves retain the operation even after the payment window rolls over.
+
+The Windows Editor batch `reports/save-refactor/S10C/oil-package-20261220-195829-153` passed 112 assertions. The sibling run directories use the same timestamp and each contains `verification.txt`.
+
+| Run prefix | Assertions |
+| --- | ---: |
+| `schema8-oil` | 23 |
+| `schema8-fuel` | 16 |
+| `schema8-member` | 32 |
+| `schema8-refill` | 41 |
+
+The Windows development build succeeded. The 2,458-file original-root manifests before and after the batch share SHA-256 `D17819F5AFB9C2FC3177AAEB4F5677F8DD2A07259C37875FA170AE33D15D202D`. The executable SHA-256 is `437691663C5FB21231524F4886E60A10B1841F13E42FBBC93EE39FBD827930CD` and the managed assembly SHA-256 is `19720C93FB579CA0B3559C820A0CBED4F073A0768E1AF8B9D9C9B0FFC7447E4D`. Git stores the tested text with LF line endings.
+
+Read-only SQLite inspection found matching primary and backup digests, passing integrity checks and no foreign-key violations in the main and alternate fixtures. The two initial payments were $83 from stock and $85 with express delivery. The upgraded filter under a numeric slot label cost $138 including service, and filling an empty slot with a purchased default filter cost $83. The retained filters kept their original condition. Independent high review approved the corrected shelf lookup and exact tune preservation.
+
+The test directly exercised storage on disposable saves. Ordinary selected saves remain on schema 7. Player activation, live worker publication for this command and gameplay testing remain separate. Next, check race checkpoints and settlement on the new authority.
