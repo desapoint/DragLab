@@ -39,6 +39,24 @@ namespace DragLab.Infrastructure
         public static bool HistoryLess(double next,double old){return next<old-Math.Max(1e-10,Math.Abs(old)*1e-12);}
         public static int FailureCount(CarSimulation car)
         {return car.mechanics.parts.Sum(p=>p.condition.tires!=null&&p.condition.tires.Length==4?p.condition.tires.Count(t=>t.Failed):((p.condition.failed?1:0)+(p.condition.elements==null?0:p.condition.elements.Count(e=>e.Failed))))+(car.state.engineFailed?1:0)+(car.state.drivetrainFailed?1:0);}
+        // The result and the still-open shutdown checkpoint have different lifetimes.
+        // Apply to a private candidate only. A newer resource tick always wins.
+        internal static bool StageFinish(PlayerProfile candidate, RunCheckpoint finish, RaceSimulation race)
+        {
+            if (race == null || !race.ResultReady || finish == null || finish.settled)
+                throw new InvalidOperationException("An open result checkpoint and a finished race are required.");
+            var entry = candidate.careerRuns.SingleOrDefault(r => r.runId == finish.runId);
+            var receipt = candidate.runCheckpoints.SingleOrDefault(r => r.runId == finish.runId);
+            if (entry == null || entry.complete || receipt == null || receipt.settled ||
+                entry.carId != finish.ownedVehicleId || receipt.ownedVehicleId != entry.carId)
+                throw new InvalidOperationException("The race result does not match an open entry for this car.");
+            long nextRevision = checked(candidate.revision + 1);
+            if (receipt.tick < finish.tick) MechanicsTransactions.ApplyCheckpoint(candidate, finish);
+            CareerProgression.Settle(candidate, finish.runId, race, false);
+            candidate.revision = nextRevision;
+            return race.player.state.finished && !race.player.state.disqualified && !entry.practice;
+        }
+
         public static bool RecoverInterrupted(PlayerProfile profile)
         {
             bool changed=false;

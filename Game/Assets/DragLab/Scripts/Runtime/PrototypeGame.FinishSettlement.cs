@@ -129,11 +129,10 @@ namespace DragLab.Runtime
             FinishMeasurement?.Invoke("settlement/catalog snapshot",catalogMilliseconds);
             foreach(var step in ValidateFinishCandidate(candidate,source.catalog,detachedCatalog))
                 yield return step;
-            var old=candidate.runCheckpoints.Find(r=>r.runId==liveRunId);
-            if(old==null||old.tick<tick)MechanicsTransactions.ApplyCheckpoint(candidate,checkpoint);
-            CareerProgression.Settle(candidate,liveRunId,session,false);candidate.revision=checked(revision+1);yield return "settlement/outcome";
+            bool advanceMarket=RunPersistence.StageFinish(candidate,checkpoint,session);
+            yield return "settlement/outcome";
             long market=WallStamp();
-            if(session.player.state.finished&&!session.player.state.disqualified&&!practiceRun)
+            if(advanceMarket)
                 foreach(var unused in VehicleListings.AfterRaceSteps(candidate,candidate.catalog))yield return unused;
             EmitWall("after-race stock generation including yields",market);
             foreach(var stage in NormalizeFinishCandidate(candidate))

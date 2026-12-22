@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c race finish and market refresh verified on schema 8.** Two simulated finishes exercised the third-race stock refresh, a reserved used listing, rollback, lost acknowledgement and interrupted braking. The Windows build and 71 checks passed independent review. Ordinary slots remain on schema 7. Garage metadata is next. [Finish evidence](save-refactor/EXECUTION.md#s10c-schema-8-race-finish-and-market-refresh).
+
 **S10c race checkpoint storage verified on schemas 7 and 8.** New SQLite checkpoints encode only the racing car on the worker. Recovery keeps individual wear and resources, and an unreadable checkpoint leaves the garage visible without granting a writer or settling the run. The Windows build and 501 checks passed independent review. Race finish compatibility is next. [Race checkpoint evidence](save-refactor/EXECUTION.md#s10c-schema-8-race-checkpoints).
 
 **S10c oil service storage verified on schema 8.** Oil, the filter exchange, stock and payment now commit together on a disposable schema 8 save. A Windows build and 112 checks passed independent review. Ordinary saves remain on schema 7. Race checkpoint compatibility is next. [Oil service evidence](save-refactor/EXECUTION.md#s10c-schema-8-oil-changes).
