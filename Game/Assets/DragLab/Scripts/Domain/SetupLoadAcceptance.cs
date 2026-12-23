@@ -68,9 +68,8 @@ namespace DragLab.Domain.Mechanics
             marketSeed = owner.inventory.market.seed;
             completedRuns = owner.vehicleStock.completedRuns;
             fittedParts = bindings.Select(binding => binding.PartId).ToHashSet(StringComparer.Ordinal);
-            wantedParts = setup.Parts.Select(part => part.Definition).ToHashSet(StringComparer.Ordinal);
-            wantedUnits = setup.Parts.SelectMany(part => (part.Wheels ?? Array.Empty<string>())
-                .Concat(part.Tires ?? Array.Empty<string>())).ToHashSet(StringComparer.Ordinal);
+            wantedParts = setup.Definitions.ToHashSet(StringComparer.Ordinal);
+            wantedUnits = setup.Units.ToHashSet(StringComparer.Ordinal);
             candidates = ReadCandidates(owner).Select(CandidateValue.Capture).ToArray();
             units = ReadUnits(owner).Select(UnitValue.Capture).ToArray();
             catalogSource = owner.catalog;
@@ -209,15 +208,38 @@ namespace DragLab.Domain.Mechanics
             BitConverter.DoubleToInt64Bits(a.cumulativeUsedLitres) == BitConverter.DoubleToInt64Bits(b.cumulativeUsedLitres) &&
             BitConverter.DoubleToInt64Bits(a.flowLitresPerSecond) == BitConverter.DoubleToInt64Bits(b.flowLitresPerSecond);
 
-        sealed class SetupValue
+        // One reviewed blueprint, shared by load, rename and delete. Keep the copied
+        // tune and ordered corner arrays private so later edits cannot alter the proof.
+        internal sealed class SetupValue
         {
-            internal string Id, Name, VehicleId; internal SetupScope Scope; internal Tune Tune;
-            internal SetupPartValue[] Parts;
-            internal static SetupValue Capture(SavedVehicleSetup s) => new SetupValue { Id=s.id, Name=s.name,
-                VehicleId=s.vehicleDefinitionId, Scope=s.scope, Tune=s.tune?.Copy(), Parts=s.parts.Select(SetupPartValue.Capture).ToArray() };
-            internal bool Matches(SavedVehicleSetup s) => s != null && Id == s.id && Name == s.name &&
-                VehicleId == s.vehicleDefinitionId && Scope == s.scope && ReservedBuildValues.SameTuneValues(Tune, s.tune) &&
-                Parts.SequenceEqual(s.parts.Select(SetupPartValue.Capture));
+            readonly string id, name, vehicleId;
+            readonly SetupScope scope;
+            readonly Tune tune;
+            readonly SetupPartValue[] parts;
+
+            SetupValue(SavedVehicleSetup source)
+            {
+                id = source.id;
+                name = source.name;
+                vehicleId = source.vehicleDefinitionId;
+                scope = source.scope;
+                tune = source.tune?.Copy();
+                parts = source.parts.Select(SetupPartValue.Capture).ToArray();
+            }
+
+            internal static SetupValue Capture(SavedVehicleSetup source) => new SetupValue(source);
+            internal IEnumerable<string> Definitions => parts.Select(part => part.Definition);
+            internal IEnumerable<string> Units => parts.SelectMany(part => (part.Wheels ?? Array.Empty<string>())
+                .Concat(part.Tires ?? Array.Empty<string>()));
+            internal bool Matches(SavedVehicleSetup s)
+            {
+                if (s == null || id != s.id || name != s.name || vehicleId != s.vehicleDefinitionId ||
+                    scope != s.scope || !ReservedBuildValues.SameTuneValues(tune, s.tune) ||
+                    s.parts == null || parts.Length != s.parts.Count) return false;
+                for (int i = 0; i < parts.Length; i++)
+                    if (!parts[i].Matches(s.parts[i])) return false;
+                return true;
+            }
         }
         sealed class BindingValue : IEquatable<BindingValue>
         {
@@ -225,11 +247,11 @@ namespace DragLab.Domain.Mechanics
             internal static BindingValue Capture(SlotBinding b)=>new BindingValue{Slot=b?.slot,PartId=b?.partInstanceId};
             public bool Equals(BindingValue b)=>b!=null&&Slot==b.Slot&&PartId==b.PartId;
         }
-        sealed class SetupPartValue : IEquatable<SetupPartValue>
+        sealed class SetupPartValue
         {
             internal string Slot, Definition; internal string[] Wheels, Tires;
             internal static SetupPartValue Capture(SetupPart p)=>new SetupPartValue{Slot=p.slot,Definition=p.definitionId,Wheels=p.wheelDefinitions?.ToArray(),Tires=p.tireDefinitions?.ToArray()};
-            public bool Equals(SetupPartValue x)=>x!=null&&Slot==x.Slot&&Definition==x.Definition&&Same(Wheels,x.Wheels)&&Same(Tires,x.Tires);
+            internal bool Matches(SetupPart x)=>x!=null&&Slot==x.slot&&Definition==x.definitionId&&Same(Wheels,x.wheelDefinitions)&&Same(Tires,x.tireDefinitions);
             static bool Same(string[] a, string[] b) => a == null || b == null ? a == b : a.SequenceEqual(b);
         }
         sealed class PlanValue

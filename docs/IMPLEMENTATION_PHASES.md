@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c garage metadata verified on schema 8.** The setup dialogs share the typed review used by setup loading. Car and engine names, paint, selection and saved setups survived rollback and restart checks. All 147 Editor assertions passed and Windows built from matching inputs. Ordinary slots remain on schema 7. Garage jobs are next. [Garage evidence](save-refactor/EXECUTION.md#s10c-schema-8-garage-metadata).
+
 **S10c race finish and market refresh verified on schema 8.** Two simulated finishes exercised the third-race stock refresh, a reserved used listing, rollback, lost acknowledgement and interrupted braking. The Windows build and 71 checks passed independent review. Ordinary slots remain on schema 7. Garage metadata is next. [Finish evidence](save-refactor/EXECUTION.md#s10c-schema-8-race-finish-and-market-refresh).
 
 **S10c race checkpoint storage verified on schemas 7 and 8.** New SQLite checkpoints encode only the racing car on the worker. Recovery keeps individual wear and resources, and an unreadable checkpoint leaves the garage visible without granting a writer or settling the run. The Windows build and 501 checks passed independent review. Race finish compatibility is next. [Race checkpoint evidence](save-refactor/EXECUTION.md#s10c-schema-8-race-checkpoints).

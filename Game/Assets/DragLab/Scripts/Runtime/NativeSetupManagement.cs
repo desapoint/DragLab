@@ -1,5 +1,4 @@
 using System;
-using UnityEngine;
 using UnityEngine.UIElements;
 using DragLab.Domain;
 using DragLab.Domain.Mechanics;
@@ -8,12 +7,12 @@ namespace DragLab.Runtime
 {
     public sealed partial class PrototypeGame
     {
-        internal bool ManageNativeSetup(string id,long revision,string expected,string name,bool delete)
+        internal bool ManageNativeSetup(string id,long revision,SetupLoadAcceptance.SetupValue expected,string name,bool delete)
         {
             if(BlockForPendingSave())return false;
             try{
                 if(screen!="Tuning"||pendingAction!=null||profile.revision!=revision)throw new InvalidOperationException("Saved setups changed. Reopen the dialog.");
-                var saved=profile.savedSetups.Find(s=>s.id==id);if(saved==null||JsonUtility.ToJson(saved)!=expected)throw new InvalidOperationException("Saved setup changed or no longer exists.");
+                var saved=profile.savedSetups.Find(s=>s.id==id);if(expected==null||!expected.Matches(saved))throw new InvalidOperationException("Saved setup changed or no longer exists.");
                 if(!delete&&SavedSetups.NormalizeName(name)==saved.name)return true;
                 var previousDraft=draft;
                 if(!MechanicsTransactions.TrySelected(profile,profile.catalog,revision,p=>{if(delete)SavedSetups.Delete(p,id);else SavedSetups.Rename(p,id,name);},true,out var committed,out var error)){notice=error;return false;}
@@ -37,7 +36,7 @@ namespace DragLab.Runtime
         void OpenSetupRename()
         {
             if(ModalOpen)return;var saved=game.Profile.savedSetups.Find(s=>s.id==setupSelectedId);if(saved==null)return;
-            string id=saved.id,expected=JsonUtility.ToJson(saved);long revision=game.Profile.revision;
+            string id=saved.id;var expected=SetupLoadAcceptance.SetupValue.Capture(saved);long revision=game.Profile.revision;
             var input=new TextField{name="setupRenameName",value=saved.name,maxLength=SavedSetups.NameLimit};input.AddToClassList("setting-text");
             var error=new Label{name="setupManageError",enableRichText=false};error.AddToClassList("car-critical");
             OpenDialog("Rename setup",null,new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Save",()=>{
@@ -49,7 +48,7 @@ namespace DragLab.Runtime
         void OpenSetupDelete()
         {
             if(ModalOpen)return;var saved=game.Profile.savedSetups.Find(s=>s.id==setupSelectedId);if(saved==null)return;
-            string id=saved.id,expected=JsonUtility.ToJson(saved);long revision=game.Profile.revision;
+            string id=saved.id;var expected=SetupLoadAcceptance.SetupValue.Capture(saved);long revision=game.Profile.revision;
             var error=new Label{name="setupManageError",enableRichText=false};error.AddToClassList("car-critical");
             OpenDialog("Delete setup",null,new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Delete",()=>{
                 if(!game.ManageNativeSetup(id,revision,expected,null,true)){error.text=game.NativeNotice;return;}CloseDialog();setupSelectedId=null;setupLibraryKey=null;RefreshSetupLibrary("Tuning");
