@@ -39,9 +39,12 @@ namespace DragLab.Runtime
             yield return Click(input, "navGarage"); yield return Click(input, "navBusiness");
             Check(shell.Root.Q("businessTab:Overview").ClassListContains("selected") && shell.Root.Q<ScrollView>("businessScroll").scrollOffset == Vector2.zero, "Fresh Business navigation resets Overview and scroll");
             Check(before == JsonUtility.ToJson(game.Profile) && disk.SequenceEqual(File.ReadAllBytes(ProfileStore.FilePath)), "Browsing jobs, car picker, recovery, Settings and Fixture presentation switch neither mutate nor save the profile");
-            var policy = game.BusinessPolicy; string policyJson = JsonUtility.ToJson(policy), costsJson = JsonUtility.ToJson(game.Costs);
-            Check(!game.CommitNativeBusiness(game.Profile.revision - 1, policyJson, costsJson, "Income", "", "") && before == JsonUtility.ToJson(game.Profile), "Stale Business review cannot publish cash");
-            Check(!game.CommitNativeBusiness(game.Profile.revision, policyJson + " ", costsJson, "Income", "", "") && before == JsonUtility.ToJson(game.Profile), "Changed captured Business terms require a new review");
+            var policy = game.BusinessPolicy;
+            var terms = new BusinessTerms(policy, game.Costs);
+            var different = game.Costs.Copy();
+            different.recoveryReward++;
+            Check(!game.CommitNativeBusiness(game.Profile.revision - 1, terms, "Income", "", "") && before == JsonUtility.ToJson(game.Profile), "Stale Business review cannot publish cash");
+            Check(!game.CommitNativeBusiness(game.Profile.revision, new BusinessTerms(policy, different), "Income", "", "") && before == JsonUtility.ToJson(game.Profile), "Changed captured Business terms require a new review");
             yield return Click(input, "businessClaim"); DialogScrollBounds("Business income");
             yield return Click(input, "dialogCancel"); Check(before == JsonUtility.ToJson(game.Profile), "Cancelled income review leaves the captured contract intact");
             yield return Click(input, "businessClaim");
@@ -53,7 +56,7 @@ namespace DragLab.Runtime
             int cash = game.Profile.cash; long revision = game.Profile.revision;
             yield return Click(input, "dialogConfirm");
             Check(!shell.ModalOpen && game.Profile.cash >= cash + 200 && game.Profile.business.bank < 1, "Confirmed income transfers actual accrued whole dollars and preserves the fractional remainder");
-            Check(!game.CommitNativeBusiness(revision, policyJson, costsJson, "Income", "", "") && ProfileStore.Load().cash == game.Profile.cash, "Repeated old claim cannot pay twice and the successful claim survives SQLite reload");
+            Check(!game.CommitNativeBusiness(revision, terms, "Income", "", "") && ProfileStore.Load().cash == game.Profile.cash, "Repeated old claim cannot pay twice and the successful claim survives SQLite reload");
             string carId = game.Profile.SelectedCar.instanceId, engineId = game.Profile.SelectedCar.engineAssemblyId;
             string physical = BusinessPhysicalState(); int level = game.Profile.garageLevel; cash = game.Profile.cash;
             yield return Click(input, "businessExpand"); yield return Capture("business-expand-review"); yield return Click(input, "dialogConfirm");
@@ -87,7 +90,7 @@ namespace DragLab.Runtime
             cash = game.Profile.cash; revision = game.Profile.revision;
             yield return Click(input, "businessJobClaim:" + job.id); yield return Click(input, "dialogConfirm");
             Check(game.Profile.cash == cash + job.reward && game.Profile.business.jobs.Count == 0 && string.IsNullOrEmpty(game.Profile.SelectedCar.garageJobId), "Claim pays the captured reward exactly once and releases the build");
-            Check(!game.CommitNativeBusiness(revision, policyJson, costsJson, "Finish", job.id, "") && game.Profile.cash == cash + job.reward, "Replaying a completed display job cannot duplicate rewards");
+            Check(!game.CommitNativeBusiness(revision, terms, "Finish", job.id, "") && game.Profile.cash == cash + job.reward, "Replaying a completed display job cannot duplicate rewards");
             yield return Click(input, "businessAssign:photo-session"); yield return Click(input, "dialogConfirm"); var cancelled = game.Profile.business.jobs.Single(); cash = game.Profile.cash;
             yield return Click(input, "businessJobCancel:" + cancelled.id); yield return Click(input, "dialogConfirm");
             Check(game.Profile.cash == cash && game.Profile.business.jobs.Count == 0 && string.IsNullOrEmpty(game.Profile.SelectedCar.garageJobId), "Explicit cancellation releases the original build with no reward");

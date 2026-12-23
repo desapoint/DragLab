@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c garage jobs verified on schema 8.** An active job retained its build and deadline across migration. Claims and cancellations reject mismatched hardware and duplicate receipts. Two Windows builds passed with 44 final job checks and 157 retained regressions. Prepared-engine offers and acquisition are next. [Job evidence](save-refactor/EXECUTION.md#s10c-schema-8-garage-jobs).
+
 **S10c garage metadata verified on schema 8.** The setup dialogs share the typed review used by setup loading. Car and engine names, paint, selection and saved setups survived rollback and restart checks. All 147 Editor assertions passed and Windows built from matching inputs. Ordinary slots remain on schema 7. Garage jobs are next. [Garage evidence](save-refactor/EXECUTION.md#s10c-schema-8-garage-metadata).
 
 **S10c race finish and market refresh verified on schema 8.** Two simulated finishes exercised the third-race stock refresh, a reserved used listing, rollback, lost acknowledgement and interrupted braking. The Windows build and 71 checks passed independent review. Ordinary slots remain on schema 7. Garage metadata is next. [Finish evidence](save-refactor/EXECUTION.md#s10c-schema-8-race-finish-and-market-refresh).

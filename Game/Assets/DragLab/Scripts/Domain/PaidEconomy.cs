@@ -17,6 +17,19 @@ namespace DragLab.Domain.Mechanics
         public double repairPriceFraction = .08, dealerSpread = .1;
         public double newVehiclePremium = .5;
         public int recoverySeconds = 60, recoveryReward = 250, recoveryCashLimit = 10000;
+        internal static bool SameValues(OperatingPolicy left, OperatingPolicy right)
+        {
+            if (left == null || right == null) return left == right;
+            return left.id == right.id && left.version == right.version && left.quoteSeconds == right.quoteSeconds &&
+                left.fuelPerLitre == right.fuelPerLitre && left.oilPerLitre == right.oilPerLitre &&
+                left.coolantPerLitre == right.coolantPerLitre && left.clutchOilPerLitre == right.clutchOilPerLitre &&
+                left.vehicleInspectionFee == right.vehicleInspectionFee && left.repairLabour == right.repairLabour &&
+                left.oilChangeLabour == right.oilChangeLabour && left.coolantFlushLabour == right.coolantFlushLabour &&
+                left.rebuildBaseLabour == right.rebuildBaseLabour && left.rebuildPerCylinder == right.rebuildPerCylinder &&
+                left.repairPriceFraction == right.repairPriceFraction && left.dealerSpread == right.dealerSpread &&
+                left.newVehiclePremium == right.newVehiclePremium && left.recoverySeconds == right.recoverySeconds &&
+                left.recoveryReward == right.recoveryReward && left.recoveryCashLimit == right.recoveryCashLimit;
+        }
         public void Validate()
         {
             if (string.IsNullOrWhiteSpace(id) || version < 1 || quoteSeconds < 1 || quoteSeconds > 86400 || vehicleInspectionFee<0 || repairLabour < 0 || oilChangeLabour < 0 || coolantFlushLabour < 0 || rebuildBaseLabour<0||rebuildPerCylinder<0||recoverySeconds < 1 || recoveryReward < 1 || recoveryCashLimit < 1) throw new InvalidOperationException("Invalid operating policy.");

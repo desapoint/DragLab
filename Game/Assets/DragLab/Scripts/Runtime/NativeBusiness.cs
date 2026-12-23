@@ -12,7 +12,10 @@ namespace DragLab.Runtime
     {
         VisualElement businessPage, businessContent;
         ScrollView businessScroll;
-        string businessTab = "Overview", businessCarId, businessKey;
+        string businessTab = "Overview", businessCarId;
+        BusinessTerms businessKey;
+        long businessRevision;
+        string displayedBusinessTab, displayedBusinessCarId;
         float businessNextTick;
         readonly List<RacingSurface> businessSurfaces = new List<RacingSurface>();
         readonly List<Action<long>> businessTimers = new List<Action<long>>();
@@ -53,10 +56,15 @@ namespace DragLab.Runtime
             businessNextTick = Time.unscaledTime + .5f;
             var p = game.Profile;
             if (!p.cars.Any(car => car.instanceId == businessCarId)) businessCarId = p.SelectedCar?.instanceId ?? p.cars.FirstOrDefault()?.instanceId;
-            string key = p.revision + "/" + businessTab + "/" + businessCarId + "/" + JsonUtility.ToJson(game.BusinessPolicy) + "/" + JsonUtility.ToJson(game.Costs);
-            if (businessKey != key)
+            var policy = game.BusinessPolicy;
+            var costs = game.Costs;
+            if (businessKey == null || businessRevision != p.revision || displayedBusinessTab != businessTab ||
+                displayedBusinessCarId != businessCarId || !businessKey.Matches(policy, costs))
             {
-                businessKey = key;
+                businessKey = new BusinessTerms(policy, costs);
+                businessRevision = p.revision;
+                displayedBusinessTab = businessTab;
+                displayedBusinessCarId = businessCarId;
                 foreach (var surface in businessSurfaces) surfaces.Remove(surface);
                 businessSurfaces.Clear(); businessTimers.Clear(); businessContent.Clear();
                 if (businessTab == "Overview") BuildBusinessOverview();
@@ -222,10 +230,10 @@ namespace DragLab.Runtime
         void ReviewBusiness(string title, string message, string operation, string target, string carId)
         {
             long revision = game.Profile.revision;
-            string policy = JsonUtility.ToJson(game.BusinessPolicy), costs = JsonUtility.ToJson(game.Costs);
+            var terms = new BusinessTerms(game.BusinessPolicy, game.Costs);
             var error = new Label { name = "businessCommitError" }; error.AddToClassList("car-critical");
             OpenDialog(title, message, new[] { new DialogAction("Cancel", CloseDialog), new DialogAction("Confirm", () => {
-                if (!game.CommitNativeBusiness(revision, policy, costs, operation, target, carId)) { error.text = game.NativeNotice; return; }
+                if (!game.CommitNativeBusiness(revision, terms, operation, target, carId)) { error.text = game.NativeNotice; return; }
                 CloseDialog(); businessKey = null; Refresh();
             }, true) }, populate: content => content.Add(error));
         }
@@ -233,12 +241,12 @@ namespace DragLab.Runtime
 
     public sealed partial class PrototypeGame
     {
-        internal bool CommitNativeBusiness(long revision, string policy, string costs, string operation, string target, string carId)
+        internal bool CommitNativeBusiness(long revision, BusinessTerms terms, string operation, string target, string carId)
         {
             try
             {
                 if ((screen != "Business" && screen != "Recovery") || pendingAction != null) throw new InvalidOperationException("Business page changed. Reopen the review.");
-                if (policy != JsonUtility.ToJson(BusinessPolicy) || costs != JsonUtility.ToJson(Costs)) throw new InvalidOperationException("Business terms changed. Reopen the review.");
+                if (terms == null || !terms.Matches(BusinessPolicy, Costs)) throw new InvalidOperationException("Business terms changed. Reopen the review.");
                 bool ok = CommitParts(revision, p => {
                     long now = RuntimeEntropy.UtcNow.Ticks;
                     switch (operation)

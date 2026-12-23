@@ -278,7 +278,7 @@ namespace DragLab.Domain.Mechanics
                 FilterDefinitionId != other.FilterDefinitionId || FilterPartId != other.FilterPartId ||
                 !SameJob(JobSnapshot, other.JobSnapshot) || targets.Length != other.targets.Length ||
                 parts.Length != other.parts.Length || supplies.Length != other.supplies.Length ||
-                !SamePolicy(PolicySnapshot, other.PolicySnapshot)) return false;
+                !OperatingPolicy.SameValues(PolicySnapshot, other.PolicySnapshot)) return false;
             if (CarFacts != null && !CarFacts.Same(other.CarFacts)) return false;
             if (EngineFacts != null && !EngineFacts.Same(other.EngineFacts)) return false;
             if (CartFacts != null && !CartFacts.Same(other.CartFacts)) return false;
@@ -304,7 +304,7 @@ namespace DragLab.Domain.Mechanics
             }
             return true;
         }
-        internal bool MatchesPolicy(OperatingPolicy policy)=>SamePolicy(PolicySnapshot,policy);
+        internal bool MatchesPolicy(OperatingPolicy policy)=>OperatingPolicy.SameValues(PolicySnapshot,policy);
         internal static OperatingPolicy CopyPolicy(OperatingPolicy policy)
         {
             if (policy == null) return null;
@@ -332,19 +332,6 @@ namespace DragLab.Domain.Mechanics
             };
         }
 
-        static bool SamePolicy(OperatingPolicy left, OperatingPolicy right)
-        {
-            if (left == null || right == null) return left == right;
-            return left.id == right.id && left.version == right.version && left.quoteSeconds == right.quoteSeconds &&
-                left.fuelPerLitre == right.fuelPerLitre && left.oilPerLitre == right.oilPerLitre &&
-                left.coolantPerLitre == right.coolantPerLitre && left.clutchOilPerLitre == right.clutchOilPerLitre &&
-                left.vehicleInspectionFee == right.vehicleInspectionFee && left.repairLabour == right.repairLabour &&
-                left.oilChangeLabour == right.oilChangeLabour && left.coolantFlushLabour == right.coolantFlushLabour &&
-                left.rebuildBaseLabour == right.rebuildBaseLabour && left.rebuildPerCylinder == right.rebuildPerCylinder &&
-                left.repairPriceFraction == right.repairPriceFraction && left.dealerSpread == right.dealerSpread &&
-                left.newVehiclePremium == right.newVehiclePremium && left.recoverySeconds == right.recoverySeconds &&
-                left.recoveryReward == right.recoveryReward && left.recoveryCashLimit == right.recoveryCashLimit;
-        }
         internal static EngineRebuildJob Copy(EngineRebuildJob job)
         {
             if (job == null) return null;

@@ -10,6 +10,11 @@ namespace DragLab.Domain.Mechanics
     {
         public string id, name; public int seconds, reward, reputationRequired, levelRequired=1;
         public float minimumHp; public bool restrictDrive; public DriveType drive;
+        internal GarageJobOffer Copy() => (GarageJobOffer)MemberwiseClone();
+        internal bool Matches(GarageJobOffer other) => other != null && id == other.id && name == other.name &&
+            seconds == other.seconds && reward == other.reward && reputationRequired == other.reputationRequired &&
+            levelRequired == other.levelRequired && minimumHp == other.minimumHp && restrictDrive == other.restrictDrive &&
+            drive == other.drive;
     }
     [Serializable] public sealed class GarageBusinessPolicy
     {
@@ -21,6 +26,45 @@ namespace DragLab.Domain.Mechanics
             new GarageJobOffer{id="dyno-display",name="Dyno exhibit (engine off display)",seconds=7200,reward=1200,minimumHp=200,reputationRequired=4,levelRequired=2},
             new GarageJobOffer{id="awd-show",name="AWD promotional display",seconds=14400,reward=2200,restrictDrive=true,drive=DriveType.AWD,reputationRequired=8,levelRequired=3}};
         public void Validate(){if(version!=1||hourlyRates==null||hourlyRates.Length!=4||capsHours==null||capsHours.Length!=4||upgradeCosts==null||upgradeCosts.Length!=3||jobSlots==null||jobSlots.Length!=4||hourlyRates.Any(v=>v<1||v>100000)||capsHours.Any(v=>v<1||v>168)||upgradeCosts.Any(v=>v<1)||jobSlots.Any(v=>v<1||v>8)||offers==null||offers.Select(o=>o?.id).Distinct().Count()!=offers.Count)throw new InvalidOperationException("Invalid business policy.");foreach(var o in offers)if(o==null||string.IsNullOrWhiteSpace(o.id)||string.IsNullOrWhiteSpace(o.name)||o.seconds<1||o.seconds>604800||o.reward<1||o.reputationRequired<0||o.levelRequired<1||o.levelRequired>4||!MechanicsSchema.Finite(o.minimumHp)||o.minimumHp<0||!Enum.IsDefined(typeof(DriveType),o.drive))throw new InvalidOperationException("Invalid garage job offer.");}
+    }
+    // Keep the original reviewed terms independent of mutable policy assets.
+    // Used both by the native page cache and by confirmations held open across ticks.
+    internal sealed class BusinessTerms
+    {
+        readonly int version;
+        readonly int[] rates, caps, upgrades, slots;
+        readonly GarageJobOffer[] offers;
+        readonly OperatingPolicy costs;
+
+        internal BusinessTerms(GarageBusinessPolicy policy, OperatingPolicy costs)
+        {
+            version = policy.version;
+            rates = (int[])policy.hourlyRates.Clone();
+            caps = (int[])policy.capsHours.Clone();
+            upgrades = (int[])policy.upgradeCosts.Clone();
+            slots = (int[])policy.jobSlots.Clone();
+            offers = policy.offers.Select(offer => offer.Copy()).ToArray();
+            this.costs = costs?.Copy();
+        }
+
+        internal bool Matches(GarageBusinessPolicy policy, OperatingPolicy prices)
+        {
+            if (policy == null || policy.version != version || policy.offers?.Count != offers.Length ||
+                !Same(rates, policy.hourlyRates) || !Same(caps, policy.capsHours) ||
+                !Same(upgrades, policy.upgradeCosts) || !Same(slots, policy.jobSlots) ||
+                !OperatingPolicy.SameValues(costs, prices)) return false;
+            for (int i = 0; i < offers.Length; i++)
+                if (!offers[i].Matches(policy.offers[i])) return false;
+            return true;
+        }
+
+        static bool Same(int[] expected, int[] current)
+        {
+            if (current == null || expected.Length != current.Length) return false;
+            for (int i = 0; i < expected.Length; i++)
+                if (expected[i] != current[i]) return false;
+            return true;
+        }
     }
     [Serializable] public sealed class AssignedGarageJob
     {
@@ -105,10 +149,18 @@ namespace DragLab.Domain.Mechanics
             p.stagedReservedBuildAssignments=(p.stagedReservedBuildAssignments??ReservedBuildContext.FromImportedResults(null))
                 .Append(ReservedBuildContext.FromCreatedJobs(p,new[]{created}));
         }
+        static bool BoundToBuild(OwnedCar car, AssignedGarageJob job)
+        {
+            return car != null && car.instanceId == job.carId && car.garageJobId == job.id &&
+                car.engineAssemblyId == job.engineId && job.partIds != null && car.installed?.slots != null &&
+                job.partIds.Length == car.installed.slots.Count &&
+                job.partIds.OrderBy(id => id, StringComparer.Ordinal).SequenceEqual(
+                    car.installed.slots.Select(binding => binding.partInstanceId).OrderBy(id => id, StringComparer.Ordinal));
+        }
         public static void Finish(PlayerProfile p,string jobId,long now,bool cancel=false)
         {
             Guard(p,now);var job=p.business.jobs.Find(j=>j.id==jobId)??throw new InvalidOperationException("Job already released or missing.");if(!cancel&&now<job.readyUtcTicks)throw new InvalidOperationException("Job is still running.");
-            var c=p.cars.Find(v=>v.instanceId==job.carId);if(c==null||c.garageJobId!=job.id||!Matches(p,c,job))throw new InvalidOperationException("Reserved job contents changed.");
+            var c=p.cars.Find(v=>v.instanceId==job.carId);if(!BoundToBuild(c,job)||p.economyReceipts.Any(r=>r.id==job.id)||!Matches(p,c,job))throw new InvalidOperationException("Reserved job contents changed.");
             int before=p.cash;if(!cancel)p.cash=checked(p.cash+job.reward);c.garageJobId="";p.business.jobs.Remove(job);PaidEconomy.Record(p,job.id,cancel?"Cancel garage job":"Garage job",job.carId,before,now);
         }
         public static string Validate(PlayerProfile p)
@@ -119,7 +171,7 @@ namespace DragLab.Domain.Mechanics
             Func<OwnedCar,AssignedGarageJob,string> checkReservedContents)
         {
             var s=p.business;if(s==null||s.version!=1||s.ratePerHour<1||s.ratePerHour>100000||s.capHours<1||s.capHours>168||s.jobs==null||s.jobs.Count>8||s.accruedThroughUtcTicks<1||s.accruedThroughUtcTicks>DateTime.MaxValue.Ticks||!MechanicsSchema.Finite(s.bank)||s.bank<0||s.bank>100000000)return "Invalid business state.";
-            var ids=new HashSet<string>();var cars=new HashSet<string>();foreach(var j in s.jobs){var c=p.cars.Find(v=>v.instanceId==j?.carId);if(j==null||string.IsNullOrEmpty(j.id)||!ids.Add(j.id)||!cars.Add(j.carId)||c==null||c.garageJobId!=j.id||c.engineAssemblyId!=j.engineId||j.partIds==null||!j.partIds.OrderBy(v=>v,StringComparer.Ordinal).SequenceEqual(c.installed.slots.Select(b=>b.partInstanceId).OrderBy(v=>v,StringComparer.Ordinal))||j.reward<1||j.startedUtcTicks<1||j.readyUtcTicks<=j.startedUtcTicks||j.readyUtcTicks>DateTime.MaxValue.Ticks||checkReservedContents(c,j)!=null||p.economyReceipts.Any(r=>r.id==j.id))return "Invalid/dangling garage reservation.";}
+            var ids=new HashSet<string>();var cars=new HashSet<string>();foreach(var j in s.jobs){var c=p.cars.Find(v=>v.instanceId==j?.carId);if(j==null||string.IsNullOrEmpty(j.id)||!ids.Add(j.id)||!cars.Add(j.carId)||!BoundToBuild(c,j)||j.reward<1||j.startedUtcTicks<1||j.readyUtcTicks<=j.startedUtcTicks||j.readyUtcTicks>DateTime.MaxValue.Ticks||checkReservedContents(c,j)!=null||p.economyReceipts.Any(r=>r.id==j.id))return "Invalid/dangling garage reservation.";}
             if(p.cars.Any(c=>!string.IsNullOrEmpty(c.garageJobId)&&!s.jobs.Any(j=>j.id==c.garageJobId&&j.carId==c.instanceId)))return "Missing job reservation.";return null;
         }
         private static string ValidateReservedBuildForQuery(PlayerProfile p,OwnedCar car,
