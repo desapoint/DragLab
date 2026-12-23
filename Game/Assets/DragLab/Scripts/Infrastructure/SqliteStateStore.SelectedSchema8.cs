@@ -295,6 +295,13 @@ namespace DragLab.Infrastructure
         internal static void CreateSchema8CodecStage(string path)
         {
             PrepareSelectedSchema8();
+            CreateEmptySchema8Stage(path);
+        }
+#endif
+
+        static void CreateEmptySchema8Stage(string path)
+        {
+            RequirePreparedSelectedSchema8();
             CreateEmptySchema7Stage(path);
             using var db = new SqliteNative(path, create: false);
             db.Exec("BEGIN IMMEDIATE");
@@ -302,12 +309,11 @@ namespace DragLab.Infrastructure
             {
                 if (!EmptyTypedBootstrap(db, Rows(db).Count, 0, 0) ||
                     ReadAllTypedRecords(db).Length != 0 || Schema4CheckoutTables.Read(db).Length != 0)
-                    throw new InvalidDataException("The schema 8 codec fixture requires an empty schema 7 stage.");
+                    throw new InvalidDataException("Schema 8 bootstrap requires an empty schema 7 stage.");
                 ApplySchema8Tables(db);
                 db.Exec("COMMIT");
             }
             finally { if (db.IsInTransaction) db.Exec("ROLLBACK"); }
         }
-#endif
     }
 }

@@ -32,9 +32,10 @@ namespace DragLab.Infrastructure
                     db.Exec("BEGIN");
                     try
                     {
-                        bool schema7 = !schema4Only && SelectedAuthorityFloor(Primary(path)) == SelectedSchema7Version;
-                        if (schema7) VerifySelectedCommandAuthority(db, Primary(path));
-                        var result = schema7 ? ReadSelectedSchema7InTransaction(db, catalog) :
+                        int floor = schema4Only ? CheckoutSchema : SelectedAuthorityFloor(Primary(path));
+                        if (floor >= SelectedSchema7Version) VerifySelectedCommandAuthority(db, Primary(path), allowSchema8: true);
+                        var result = floor == SelectedSchema8Version ? ReadSelectedSchema8InTransaction(db, catalog) :
+                            floor == SelectedSchema7Version ? ReadSelectedSchema7InTransaction(db, catalog) :
                             ReadSelectedAuthoritySnapshot(db, catalog, schema4Only);
                         // This reader observes a pinned WAL view. Reset intent and floor
                         // reconciliation belongs to the write-fenced reopen path.

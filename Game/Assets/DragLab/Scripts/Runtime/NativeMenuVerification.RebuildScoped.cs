@@ -21,7 +21,7 @@ namespace DragLab.Runtime
             if (!File.Exists(ProfileStore.FilePath))
                 throw new InvalidOperationException("S09c requires the isolated current-save fixture.");
             using (var db = new SqliteNative(ProfileStore.FilePath, true, create: false))
-                Check(db.Scalar("PRAGMA user_version") == SqliteStateStore.CurrentSelectedSchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Check(db.Scalar("PRAGMA user_version") == ProfileStore.SelectedFormat.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     "The scoped native fixture opens the current selected save schema.");
 
             using var clock = RuntimeEntropy.BeginScopedRebuildClock();

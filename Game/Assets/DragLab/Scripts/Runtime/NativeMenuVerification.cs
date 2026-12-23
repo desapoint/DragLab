@@ -102,6 +102,12 @@ namespace DragLab.Runtime
         {
 #if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
             yield return new WaitForSecondsRealtime(.5f);
+            int lifecycle = Array.IndexOf(Environment.GetCommandLineArgs(), "--draglab-schema8-lifecycle");
+            if (lifecycle >= 0)
+            {
+                yield return Schema8Lifecycle(Environment.GetCommandLineArgs()[lifecycle + 1]);
+                yield break;
+            }
             using (var input = new WindowsKeyboardProbe())
             {
                 Check(ProfileStore.FilePath == Path.Combine(folder, ExpectedSaveName), "Profile isolated from player assets");

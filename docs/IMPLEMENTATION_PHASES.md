@@ -1,5 +1,7 @@
 # Slice 2, Slice 3 and Slice 4 implementation phases
 
+**S10c packaged startup, recovery and checkout verified.** The Windows development player passed 50 lifecycle assertions and 72 interactive checkout checks on each of schemas 7 and 8. Ordinary slots stay on schema 7. Other packaged commands remain open before dealer writes. [Package evidence](save-refactor/EXECUTION.md#s10c-packaged-schema-8-startup-and-recovery).
+
 **S10c prepared-engine purchases verified on schema 8.** The dialog now reviews one seller configuration. Both new and used purchases survived rollback and restart, including a later swap and sale. All 183 Editor checks passed and Windows built from matching inputs. Packaged schema 8 command verification remains open before the dealer writer. [Engine evidence](save-refactor/EXECUTION.md#s10c-schema-8-prepared-engine-purchases).
 
 **S10c garage jobs verified on schema 8.** An active job retained its build and deadline across migration. Claims and cancellations reject mismatched hardware and duplicate receipts. Two Windows builds passed with 44 final job checks and 157 retained regressions. Prepared-engine offers and acquisition are next. [Job evidence](save-refactor/EXECUTION.md#s10c-schema-8-garage-jobs).

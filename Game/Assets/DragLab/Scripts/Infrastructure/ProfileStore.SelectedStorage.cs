@@ -53,10 +53,47 @@ namespace DragLab.Infrastructure
             else SqliteStateStore.WriteLegacy(path, snapshot, reset);
         }
 
+        // A paired, isolated development fixture is the only opt-in until the
+        // packaged command gates pass. The normal selected slot stays on schema 7.
+        internal static bool Schema8Verification
+        {
+            get
+            {
+#if UNITY_STANDALONE_WIN && DEVELOPMENT_BUILD && !UNITY_EDITOR
+                var args = Environment.GetCommandLineArgs();
+                if (!UnityEngine.Debug.isDebugBuild || Array.IndexOf(args, "--draglab-verify-schema8") < 0) return false;
+                int selected = Array.IndexOf(args, "--draglab-verify-current-save");
+                int fixture = Array.IndexOf(args, "--draglab-verify");
+                if (selected < 0 || fixture < 0 || selected + 1 >= args.Length || fixture + 1 >= args.Length ||
+                    Array.IndexOf(args, "--draglab-native-menu-verify") < 0)
+                    throw new InvalidOperationException("Schema 8 verification requires an isolated native fixture.");
+                string root = Path.GetFullPath(args[selected + 1]);
+                if (!string.Equals(root, Path.GetFullPath(args[fixture + 1]), StringComparison.OrdinalIgnoreCase) ||
+                    !Path.GetFileName(root).StartsWith("s10c-schema8-", StringComparison.Ordinal) ||
+                    !string.Equals(Path.GetFileName(Path.GetDirectoryName(root)), "player-fixtures", StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(Path.GetDirectoryName(FilePath), root, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(root, Path.GetFullPath(UnityEngine.Application.persistentDataPath), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Schema 8 verification must use matching disposable fixture paths.");
+                return true;
+#else
+                return false;
+#endif
+            }
+        }
+
+        internal static int SelectedFormat => Schema8Verification
+            ? SqliteStateStore.SelectedSchema8Version : SqliteStateStore.CurrentSelectedSchemaVersion;
+
+        static void PrepareSelectedStorage()
+        {
+            if (Schema8Verification) SqliteStateStore.PrepareSelectedSchema8();
+            else SqliteStateStore.PrepareSelectedSchema7();
+        }
+
         static SqliteStateStore.Snapshot CaptureSelectedSave(PlayerProfile profile, string build, SqliteStateStore.SaveTrace trace = null)
         {
-            SqliteStateStore.PrepareSelectedSchema7();
-            return SqliteStateStore.CaptureSchema4Legacy(profile, build, trace, SqliteStateStore.CurrentSelectedSchemaVersion);
+            PrepareSelectedStorage();
+            return SqliteStateStore.CaptureSchema4Legacy(profile, build, trace, SelectedFormat);
         }
 
 #if UNITY_EDITOR

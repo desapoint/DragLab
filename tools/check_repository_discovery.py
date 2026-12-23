@@ -53,6 +53,10 @@ GENERATED_DIRS = (
     "reports/roster-cel-v1/copied-verification",
     "reports/player-fixtures",
     "reports/player-fixtures/s10b-setup-load-activation-fixture",
+    "reports/player-fixtures/s10c-schema8-20261222-231226-533",
+    "reports/player-fixtures/s10c-schema7-checkout-20261222-231226-533",
+    "reports/player-fixtures/s10c-schema8-checkout-20261222-231226-533",
+    "reports/save-refactor/S10C/selected-package-20261222-231226-533",
     "reports/scene-fixtures",
     "reports/interface-screenshots",
     "reports/interface-comparison",
@@ -421,6 +425,7 @@ def check_launcher_preflights(root):
         ("Test-RaceAudio.ps1",),
         ("Export-UnityAudioReference.ps1",),
         ("Test-SliceThreeIntegration.ps1", "-NativeOnly", "-SkipBuild"),
+        ("Test-NativeMenu.ps1", "-TypedCheckoutOnly", "-Schema8", "-FixtureName", "s10c-schema8-checkout-fixture"),
         ("Save-PhaseCheckpoint.ps1", "-Phase", "3h"),
     )
     for name in ("check_repository_discovery.py", "repository_discovery.py",

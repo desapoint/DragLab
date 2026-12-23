@@ -34,7 +34,7 @@ namespace DragLab.Runtime
             Check(ProfileStore.FilePath == Path.Combine(folder, "save-slot-1.v4.sqlite3"),
                 "Direct inventory sale uses the isolated current save slot.");
             using (var db = new SqliteNative(ProfileStore.FilePath, true))
-                Check(db.Scalar("PRAGMA user_version") == SqliteStateStore.CurrentSelectedSchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Check(db.Scalar("PRAGMA user_version") == ProfileStore.SelectedFormat.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     "Direct inventory sale fixture uses the current selected schema.");
 
             yield return InventorySaleCancelAndCommitEngine(input, fixture, fixture.MountedEngineId, true);

@@ -137,7 +137,7 @@ namespace DragLab.Infrastructure
             if(!TryAcquireSelectedStorage(out string storageError))throw new IOException(storageError);
             bool schema4=SelectedUsesSchema4(loadPath);
             RaceCheckpointStore.Drain();MarkSelectedCheckpointVerifiedClean();SqliteStateStore.DrainBackups();SqliteStateStore.Prepare();SqliteStateStore.Invalidate();writeBlocked=false;Status=null;long now=DragLab.Domain.RuntimeEntropy.UtcNow.Ticks;var catalog=MechanicsTransactions.Catalog();
-            if(schema4)SqliteStateStore.PrepareSelectedSchema7();
+            if(schema4)PrepareSelectedStorage();
             if(schema4&&HasInterruptedIncompatibleReset(loadPath))
             {
                 writeBlocked=true;
@@ -152,7 +152,9 @@ namespace DragLab.Infrastructure
                 try{
                 bool recoveredBackup=false;
                 var state=schema4
-                    ? SqliteStateStore.LoadSelectedSchema7(loadPath,backupPath,catalog,out recoveredBackup)
+                    ? Schema8Verification
+                        ? SqliteStateStore.LoadSelectedSchema8(loadPath,catalog,out recoveredBackup)
+                        : SqliteStateStore.LoadSelectedSchema7(loadPath,backupPath,catalog,out recoveredBackup)
                     : SqliteStateStore.ReadState(path,
                     raw=>LegacyProfileDecoder.DecodeAndValidate(raw,catalog),
                     loaded=>{

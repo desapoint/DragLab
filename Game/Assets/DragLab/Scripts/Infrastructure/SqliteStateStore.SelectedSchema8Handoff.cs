@@ -12,6 +12,7 @@ namespace DragLab.Infrastructure
         internal const string SelectedSchema8CandidateSuffix = ".schema-8-candidate";
         internal const string SelectedSchema8AuthoritySuffix = ".schema-8-authority";
         const string SelectedSchema7RollbackSuffix = ".schema-7.bak";
+        const string SelectedSchema8FirstSuffix = ".schema-8-first";
         const string Schema8HandoffStage = "selected-schema8:";
 
         sealed class Schema8HandoffMark
@@ -26,6 +27,67 @@ namespace DragLab.Infrastructure
                 Source = source;
                 Target = target;
                 PendingDigest = pendingDigest;
+            }
+        }
+
+        sealed class Schema8BelowResetFloor : NotSupportedException
+        {
+            internal Schema8BelowResetFloor() : base("Schema 8 primary predates the committed reset floor.") { }
+        }
+
+        static void PublishFirstSchema8(string path)
+        {
+            foreach (string suffix in SelectedSaveFamilySuffixes)
+                if (suffix != SelectedSchema8FirstSuffix && suffix != SelectedSchema8AuthoritySuffix &&
+                    suffix != SelectedSchema8AuthoritySuffix + ".tmp" && File.Exists(path + suffix))
+                    throw new InvalidDataException("An existing save conflicts with the first schema 8 publication.");
+            if (File.Exists(path + SelectedSchema8AuthoritySuffix)) RequireEstablishedSelectedSchema8(path);
+            else AtomicText(path + SelectedSchema8AuthoritySuffix, "8");
+            File.Move(path + SelectedSchema8FirstSuffix, path);
+        }
+
+        internal static SqliteStateLoadResult LoadSelectedSchema8(string path, MechanicalCatalog catalog, out bool recovered)
+        {
+            path = Path.GetFullPath(path);
+            RequirePreparedSelectedSchema8();
+            recovered = false;
+            lock (gate)
+            {
+                string backup = path + ".bak";
+                if (File.Exists(path + SelectedSchema8FirstSuffix))
+                {
+                    var first = InspectSchema8HandoffArtifact(path + SelectedSchema8FirstSuffix, catalog, SelectedSchema8Version);
+                    if (first.Save.Commit != 1 || first.Save.Generation != 0)
+                        throw new InvalidDataException("Interrupted first save has unexpected clocks.");
+                    PublishFirstSchema8(path);
+                }
+                if (File.Exists(path + SelectedSchema8RecoverySuffix))
+                {
+                    recovered = true;
+                    RecoverSelectedSchema8(path, backup, catalog);
+                    return ReadSelectedSchema8Primary(path, catalog);
+                }
+                if (File.Exists(path + SelectedSchema8HandoffSuffix) || !File.Exists(path + SelectedSchema8AuthoritySuffix))
+                    return InstallSelectedSchema8(path, catalog);
+                RequireEstablishedSelectedSchema8(path);
+                if (IsDatabase(path))
+                {
+                    try
+                    {
+                        var loaded = ReadSelectedSchema8Primary(path, catalog);
+                        if (loaded.Commit == 1 && loaded.Generation == 0 && !File.Exists(backup))
+                            ScheduleBackup(path, SelectedSchema8Version);
+                        return loaded;
+                    }
+                    catch (Exception error) when (File.Exists(backup) &&
+                        (error is InvalidDataException || error is SqliteNative.DatabaseCorruptionException || error is Schema8BelowResetFloor))
+                    {
+                        // Recovery inspects the original header and clocks again before quarantine.
+                    }
+                }
+                recovered = true;
+                RecoverSelectedSchema8(path, backup, catalog);
+                return ReadSelectedSchema8Primary(path, catalog);
             }
         }
 
@@ -82,7 +144,7 @@ namespace DragLab.Infrastructure
                 });
                 if (save.LoadedProfile == null) throw new InvalidDataException("Schema 8 primary has no committed profile.");
                 if (save.Generation < Math.Max(initialFloor, ReadSelectedResetMarker(path)))
-                    throw new NotSupportedException("Schema 8 primary predates the committed reset floor.");
+                    throw new Schema8BelowResetFloor();
                 ResolveResetIntent(path, save.Generation, save.Commit);
                 if (save.Generation < Math.Max(initialFloor, ResetFloor(path)))
                     throw new NotSupportedException("Schema 8 primary predates the committed reset floor.");
@@ -104,7 +166,7 @@ namespace DragLab.Infrastructure
 
         static void RequireBeforeSelectedSchema8(string path)
         {
-            if (File.Exists(path + SelectedSchema8HandoffSuffix) || File.Exists(path + SelectedSchema8AuthoritySuffix) ||
+            if (File.Exists(path + SelectedSchema8FirstSuffix) || File.Exists(path + SelectedSchema8HandoffSuffix) || File.Exists(path + SelectedSchema8AuthoritySuffix) ||
                 File.Exists(path + SelectedSchema8RecoverySuffix))
                 throw new NotSupportedException("The selected save has a schema 8 handoff or established authority.");
         }

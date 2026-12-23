@@ -47,8 +47,15 @@ namespace DragLab.Infrastructure
                 }
                 if (current.Save != null)
                 {
-                    RequireSchema8RecoveryFloor(path, current.Identity);
-                    return current.Save;
+                    // A readable pre-reset owner is stale when the committed floor
+                    // has advanced. Only a later authenticated reset can replace it.
+                    if (current.Identity.Generation >= ReadSelectedResetMarker(path))
+                    {
+                        RequireSchema8RecoveryFloor(path, current.Identity);
+                        return current.Save;
+                    }
+                    if (candidate.Identity.Commit <= current.Identity.Commit)
+                        throw new NotSupportedException("Reset backup does not advance the pre-reset commit.");
                 }
                 RequireSchema8RecoveryFloor(path, candidate.Identity);
                 if (candidate.Identity.Generation < current.Generation || candidate.Identity.Generation == current.Generation &&

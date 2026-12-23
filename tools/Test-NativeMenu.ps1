@@ -1,4 +1,4 @@
-param([string]$FixtureName = 'native-menu-shell', [switch]$OnboardingOnly, [switch]$ClipBudgetOnly, [switch]$DealershipOnly, [switch]$InspectionOnly, [switch]$TuningOnly, [switch]$ShineOnly, [switch]$PartsOnly, [switch]$PurchaseOnly, [switch]$CartOnly, [switch]$WarningsOnly, [switch]$WorkshopOnly, [switch]$BlockOnly, [switch]$MaintenanceOnly, [switch]$MaintenanceBrokenOnly, [switch]$RebuildOnly, [switch]$RebuildScopedOnly, [switch]$PricingOnly, [switch]$FrameProbe, [switch]$ResponsivenessOnly, [switch]$AwdHardwareOnly, [switch]$PartBrandsOnly, [switch]$SqliteStateOnly, [switch]$DisposalOnly, [switch]$RaceSelectionOnly, [switch]$BusinessOnly, [switch]$SetupManagementOnly, [switch]$SetupLoadOnly, [switch]$RaceHudOnly, [switch]$TouchPedalsOnly, [switch]$MobileOnly, [switch]$FlickOnly, [switch]$QuickLeaveOnly, [switch]$EngineListeningOnly, [switch]$ListeningControlsOnly, [switch]$ResultsOnly, [switch]$FinishPacingOnly, [switch]$MarketBaselineOnly, [switch]$OwnedFittedOnly, [switch]$TireSwapOnly, [switch]$FinishExitOnly, [switch]$RacePauseOnly, [switch]$NavigationOnly, [switch]$ResetRequiredOnly, [string]$PlayerPath = '', [switch]$DeterministicCapture, [switch]$TypedRefillOnly, [switch]$TypedRefillF8Only, [switch]$TypedRefillLifecycleOnly, [switch]$BrowserPreparationOnly, [switch]$CartPreviewCharacterizationOnly, [switch]$CartPreviewDestinationsOnly, [switch]$CartPreviewPassiveEnvelopeOnly, [switch]$CartQueryWorkProbe, [switch]$CurrentSave, [switch]$TypedCheckoutOnly, [switch]$CheckoutWorkshopOnly, [switch]$MaintenanceWornOnly, [switch]$InventoryMoveOnly, [switch]$MemberInstallationOnly, [switch]$PreparedEngineSwapOnly, [switch]$InventorySaleOnly)
+param([string]$FixtureName = 'native-menu-shell', [switch]$OnboardingOnly, [switch]$ClipBudgetOnly, [switch]$DealershipOnly, [switch]$InspectionOnly, [switch]$TuningOnly, [switch]$ShineOnly, [switch]$PartsOnly, [switch]$PurchaseOnly, [switch]$CartOnly, [switch]$WarningsOnly, [switch]$WorkshopOnly, [switch]$BlockOnly, [switch]$MaintenanceOnly, [switch]$MaintenanceBrokenOnly, [switch]$RebuildOnly, [switch]$RebuildScopedOnly, [switch]$PricingOnly, [switch]$FrameProbe, [switch]$ResponsivenessOnly, [switch]$AwdHardwareOnly, [switch]$PartBrandsOnly, [switch]$SqliteStateOnly, [switch]$DisposalOnly, [switch]$RaceSelectionOnly, [switch]$BusinessOnly, [switch]$SetupManagementOnly, [switch]$SetupLoadOnly, [switch]$RaceHudOnly, [switch]$TouchPedalsOnly, [switch]$MobileOnly, [switch]$FlickOnly, [switch]$QuickLeaveOnly, [switch]$EngineListeningOnly, [switch]$ListeningControlsOnly, [switch]$ResultsOnly, [switch]$FinishPacingOnly, [switch]$MarketBaselineOnly, [switch]$OwnedFittedOnly, [switch]$TireSwapOnly, [switch]$FinishExitOnly, [switch]$RacePauseOnly, [switch]$NavigationOnly, [switch]$ResetRequiredOnly, [string]$PlayerPath = '', [switch]$DeterministicCapture, [switch]$TypedRefillOnly, [switch]$TypedRefillF8Only, [switch]$TypedRefillLifecycleOnly, [switch]$BrowserPreparationOnly, [switch]$CartPreviewCharacterizationOnly, [switch]$CartPreviewDestinationsOnly, [switch]$CartPreviewPassiveEnvelopeOnly, [switch]$CartQueryWorkProbe, [switch]$CurrentSave, [switch]$Schema8, [switch]$TypedCheckoutOnly, [switch]$CheckoutWorkshopOnly, [switch]$MaintenanceWornOnly, [switch]$InventoryMoveOnly, [switch]$MemberInstallationOnly, [switch]$PreparedEngineSwapOnly, [switch]$InventorySaleOnly)
 if ($RebuildOnly -and $RebuildScopedOnly) { throw 'Choose the historical -RebuildOnly fixture or the current-save -RebuildScopedOnly lane.' }
 if ($RebuildScopedOnly) { $CurrentSave = $true; $DeterministicCapture = $true }
 $ErrorActionPreference = 'Stop'
@@ -17,9 +17,17 @@ if (($CartPreviewCharacterizationOnly -or $CartPreviewDestinationsOnly) -and -no
     throw 'Cart preview characterization requires -DeterministicCapture for its isolated clock and identity observations.'
 }
 $taskRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+& python -B (Join-Path $PSScriptRoot 'check_repository_discovery.py') --preflight
+if ($LASTEXITCODE -ne 0) { throw 'Repository discovery failed. Fix the discovery rules before creating native fixture output.' }
 . (Join-Path $PSScriptRoot 'InterfaceScreenshots.ps1')
 $taskFixture = [IO.Path]::GetFullPath((Join-Path $taskRoot ('reports/player-fixtures/' + $FixtureName)))
 if (-not $taskFixture.StartsWith((Join-Path $taskRoot 'reports/player-fixtures/'), [StringComparison]::OrdinalIgnoreCase)) { throw 'Fixture must stay inside reports/player-fixtures.' }
+if ($Schema8) {
+    if ($FixtureName -cnotmatch '^s10c-schema8-[a-z0-9-]+$' -or (Test-Path -LiteralPath $taskFixture)) {
+        throw 'Schema 8 requires a fresh s10c-schema8-<run> fixture name.'
+    }
+    $CurrentSave = $true
+}
 $taskSuite = @($PSBoundParameters.Keys | Where-Object { $_ -like '*Only' -and $PSBoundParameters[$_] } | Sort-Object)
 $taskScreenshotSuite = if ($taskSuite.Count) { 'native-' + ($taskSuite -join '-') } else { 'native-menus' }
 $taskScreenshots = Start-InterfaceScreenshotRun $taskRoot $taskFixture $taskScreenshotSuite
@@ -28,6 +36,7 @@ $taskPlayer = Join-Path $taskRoot 'Game/Builds/Windows/DragLab.exe'
 if ($PlayerPath) { $taskPlayer = [IO.Path]::GetFullPath($PlayerPath) }
 $taskArgs = @('-screen-fullscreen','0','-screen-width','1280','-screen-height','720','-logFile',('"' + (Join-Path $taskFixture 'player.log') + '"'),'--draglab-verify',('"' + $taskFixture + '"'),'--draglab-native-menu-verify')
 if ($CurrentSave) { $taskArgs += @('--draglab-verify-current-save', ('"' + $taskFixture + '"')) }
+if ($Schema8) { $taskArgs += '--draglab-verify-schema8' }
 if ($ResetRequiredOnly) {
     $taskArgs += '--draglab-reset-required-only-verify'
     $taskSaveName = if ($CurrentSave) { 'save-slot-1.v4.sqlite3' } else { 'save-slot-1.sqlite3' }
@@ -115,4 +124,16 @@ try {
     }
     $taskPassed = $taskProcess.ExitCode -eq 0 -and (Test-Path -LiteralPath $taskReport) -and (Get-Item -LiteralPath $taskReport).LastWriteTimeUtc -ge $taskScreenshots.Started
     if (-not $taskPassed) { throw "Native menu check failed; inspect $taskFixture/player.log" }
+    if ($Schema8) {
+        # An older player can ignore the opt-in flag and pass the same UI checks on schema 7.
+        $taskPassed = $false
+        $taskSave = Join-Path $taskFixture 'save-slot-1.v4.sqlite3'
+        $taskAuthority = $taskSave + '.schema-8-authority'
+        if (-not (Test-Path -LiteralPath $taskSave -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $taskAuthority -PathType Leaf) -or
+            [IO.File]::ReadAllText($taskAuthority, [Text.Encoding]::UTF8).Trim() -cne '8') {
+            throw "Missing schema 8 authority in $taskFixture. Check the player build."
+        }
+        $taskPassed = $true
+    }
 } finally { Complete-InterfaceScreenshotRun $taskScreenshots $taskPassed $taskReport }
