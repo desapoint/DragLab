@@ -644,19 +644,16 @@ namespace DragLab.Domain.Mechanics
         }
         public static int Available(PlayerProfile p,PartDefinition d) => Math.Max(0,(Stock(p,d)?.units??0)-CartReservations.Held(p,d,true));
         public static int EnginePrice(EngineOffer offer) => checked(offer.price+(offer.quantity==0&&!offer.used?(int)Math.Ceiling(offer.price*.1):0));
-        public static string BuyEngine(PlayerProfile p,string id,int expectedPrice)
+        public static string BuyEngine(PlayerProfile p, string id, int expectedPrice)
         {
-            if(p.runCheckpoints.Any(r=>!r.settled))throw new InvalidOperationException("Close the active run first.");
-            var offer=p.inventory.market.engines.Find(o=>o.id==id)??throw new InvalidOperationException("Engine stock changed.");
-            int price=EnginePrice(offer);if(offer.used&&offer.quantity==0||price!=expectedPrice||p.cash<price||offer.parts.Any(i=>p.reputation<p.catalog.Find(i.definitionId).reputationRequired))throw new InvalidOperationException("Engine unavailable, price changed or insufficient cash/REP.");
-            var engine=JsonUtility.FromJson<EngineAssemblyInstance>(JsonUtility.ToJson(offer.engine));string newId=offer.used?engine.instanceId:MechanicsOwnership.NewId("engine");engine.instanceId=newId;engine.slots.Clear();
-            foreach(var original in offer.parts){var item=JsonUtility.FromJson<PartInstance>(JsonUtility.ToJson(original));string old=item.instanceId;item.instanceId=offer.used?item.instanceId:MechanicsOwnership.NewId("part");item.ownerId=newId;
-                foreach(var element in item.condition.elements)element.id=item.instanceId+element.id.Substring(old.Length);
-                foreach(var tire in item.condition.tires)if(!string.IsNullOrEmpty(tire.id))tire.id=item.instanceId+tire.id.Substring(old.Length);
-                p.parts.Add(item);engine.slots.Add(new SlotBinding{slot=item.slot,partInstanceId=item.instanceId});
-            }
-            p.engines.Add(engine);p.cash-=price;if(offer.quantity>0)offer.quantity--;if(offer.used)p.inventory.market.engines.Remove(offer);return newId;
+            // The standalone entry point owns its revision. The native adapter
+            // advances the transaction candidate itself after Review.Apply.
+            long revision = checked(p.revision + 1);
+            string acquired = EnginePurchaseReview.Capture(p, id, expectedPrice).Apply(p, p, RuntimeEntropy.UtcNow.Ticks);
+            p.revision = revision;
+            return acquired;
         }
+
         public static string Validate(PlayerProfile p)
             =>Validate(p,CartApplyCatalogReaders.Live(p.catalog));
         internal static string Validate(PlayerProfile p,ICartCatalogRead profileCatalog,
@@ -745,7 +742,7 @@ namespace DragLab.Domain.Mechanics
             return true;
         }
 
-        static HashSet<string> ExistingMarketIdentitySet(PlayerProfile p)
+        internal static HashSet<string> ExistingMarketIdentitySet(PlayerProfile p)
         {
             // The source LINQ expression validates all source arguments before the
             // HashSet starts enumerating; preserve that exception order without

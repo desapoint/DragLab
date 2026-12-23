@@ -114,6 +114,8 @@ namespace DragLab.Runtime
             Current = Read();
         }
 
+        internal void Reload() => Current = Read();
+
         internal PlayerProfile Read(bool backup = false)
         {
             var state = backup ? SqliteStateStore.ReadSelectedSchema8(path + ".bak", catalog)

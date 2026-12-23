@@ -169,6 +169,8 @@ GENERATED_DIRS = (
     "reports/save-refactor/S10C/schema8-reservations-20261222-020000-000",
     "reports/save-refactor/S10C/schema8-jobs-20261222-020000-000",
     "reports/save-refactor/S10C/jobs-package-20261222-020000-000",
+    "reports/save-refactor/S10C/schema8-engines-20261222-020000-000",
+    "reports/save-refactor/S10C/engines-package-20261222-020000-000",
     "reports/save-refactor/S10C/garage-package-20261221-010000-000",
     "reports/save-refactor/S10C/finish-package-20261221-010000-000",
     "reports/save-refactor/S10C/schema8-race-20261221-010000-000",

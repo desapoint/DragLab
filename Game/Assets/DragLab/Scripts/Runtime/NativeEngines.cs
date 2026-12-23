@@ -98,12 +98,12 @@ namespace DragLab.Runtime
         void OpenEngineMarketPurchase(string id)
         {
             var offer=game.Profile.inventory.market.engines.Find(o=>o.id==id);if(offer==null)return;
-            long revision=game.Profile.revision;int price=PartsMarket.EnginePrice(offer);string snapshot=JsonUtility.ToJson(offer);
+            long revision=game.Profile.revision;int price=PartsMarket.EnginePrice(offer);EnginePurchaseReview review=null;
             var error=new Label{name="enginePurchaseError",enableRichText=false};error.AddToClassList("car-critical");bool valid=true;
-            try{PartsMarket.BuyEngine(EngineWorkshop.Copy(game.Profile),id,price);}catch(Exception e){valid=false;error.text=e.Message;}
+            try{review=EnginePurchaseReview.Capture(game.Profile,id,price);}catch(Exception e){valid=false;error.text=e.Message;}
             OpenDialog("Buy engine",DisplayUnits.Money(price)+" · Balance "+DisplayUnits.Money(game.Profile.cash)+(offer.quantity==0?" · Express delivery included (+10%)":""),new[]{new DialogAction("Cancel",CloseDialog),new DialogAction("Buy",()=>{
                 if(game.CartCount>0){error.text="Checkout or clear the cart first.";return;}
-                if(!game.CommitEngineAction(revision,p=>{var current=p.inventory.market.engines.Find(o=>o.id==id);if(current==null||!SnapshotEquality.Serialized(snapshot,current))throw new InvalidOperationException("Engine offer changed. Review again.");PartsMarket.BuyEngine(p,id,price);})){error.text=game.NativeNotice;return;}
+                if(!game.CommitEngineAction(revision,p=>review.Apply(game.Profile,p,RuntimeEntropy.UtcNow.Ticks))){error.text=game.NativeNotice;return;}
                 CloseDialog();engineViewKey=null;partsStateKey=null;Refresh();
             },true)},populate:content=>{
                 content.Add(new Label(game.Profile.catalog.Spec(offer.model).displayName+" · stock configuration · store in garage"){enableRichText=false});

@@ -257,7 +257,7 @@ namespace DragLab.Runtime
             SqliteStateStore.DrainBackups();
         }
 
-        static TypedCheckoutWriteCommand PrepareCheckoutFixture(SqliteStateLoadResult initial, TypedSaveSlotBinding binding,
+        internal static TypedCheckoutWriteCommand PrepareCheckoutFixture(SqliteStateLoadResult initial, TypedSaveSlotBinding binding,
             PartCartLine[] rows, string id, PreparedEngineSwap swap, out ScopedCartPayment payment, out CheckoutDurableBaseline baseline)
         {
             var owner = initial.LoadedProfile;
@@ -265,16 +265,26 @@ namespace DragLab.Runtime
             long issued = checked(owner.lastEconomyUtcTicks + 1024);
             var input = CartQueryInput.Capture(rows);
             var policy = ValuationPolicy.Defaults();
-            var query = OrderedCartQueryProjection.Evaluate(owner, carId, input, ReservedBuildContext.FromImportedResults(null),
-                CartQueryPurpose.TotalOnly, CartQueryOutputRequest.None, policy, new CartQueryClockInput(issued), true, false,
-                includeReadProvenance: false);
-            if (query.RequestError != null || query.TotalResult == null || !query.TotalResult.Success || !query.TotalResult.HasTotal)
-                throw new InvalidDataException(id + " cannot quote cart / " + (query.RequestError?.ErrorMessage ?? query.TotalResult?.ErrorMessage));
-            payment = ScopedCartPayment.Apply(owner, carId, input, query.TotalResult, policy, issued, issued + 1, swap: swap);
+            CartQueryTotalResult total;
+            if (rows.Length == 0 && swap != null)
+            {
+                // Mirror TypedCheckoutQuote.Issue for a stand-alone engine swap.
+                total = new CartQueryTotalResult(total: 0, effectiveNowTicks: issued);
+            }
+            else
+            {
+                var query = OrderedCartQueryProjection.Evaluate(owner, carId, input, ReservedBuildContext.FromImportedResults(null),
+                    CartQueryPurpose.TotalOnly, CartQueryOutputRequest.None, policy, new CartQueryClockInput(issued), true, false,
+                    includeReadProvenance: false);
+                if (query.RequestError != null || query.TotalResult == null || !query.TotalResult.Success || !query.TotalResult.HasTotal)
+                    throw new InvalidDataException(id + " cannot quote cart / " + (query.RequestError?.ErrorMessage ?? query.TotalResult?.ErrorMessage));
+                total = query.TotalResult;
+            }
+            payment = ScopedCartPayment.Apply(owner, carId, input, total, policy, issued, issued + 1, swap: swap);
             baseline = SqliteStateStore.ReadCheckoutBaseline(binding, initial.OwnerReceipt, CheckoutBaselineRequest.FromPayment(carId, payment));
             var swapTerms = swap == null ? null : new CheckoutEngineSwap(swap.EngineId, swap.TargetCarId, swap.ExpectedOutgoingId);
             var intent = new CheckoutReceiptIntentBody(carId, id, issued, checked(issued + TimeSpan.TicksPerSecond),
-                query.TotalResult.Total, CartRowsSnapshot.Capture(rows), swapTerms);
+                total.Total, CartRowsSnapshot.Capture(rows), swapTerms);
             return CheckoutCommandAssembly.Prepare(intent, id, payment, baseline, CheckoutCommandAssembly.CaptureHeldDealerPresence(owner, baseline));
         }
 
